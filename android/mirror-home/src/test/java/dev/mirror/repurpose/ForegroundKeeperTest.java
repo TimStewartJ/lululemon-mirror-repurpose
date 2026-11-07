@@ -53,6 +53,21 @@ public final class ForegroundKeeperTest {
     }
 
     @Test
+    public void softwareOnlyFirmwareRequiresGpioBacklightGateBeforePoweringOffPanel() {
+        // Stock firmware (ro.mirror.software_only unset, non-silvering) gates gpio1000 in LightsService.
+        assertEquals(true, AutomationManager.canPowerOffBacklightHardware("", "msm8916_64", ""));
+        // Rebuilt CAF / MMB29M images (lulu-mirror-software-only or Silvering) without LightsService
+        // gpio1000 gating keep an active #000000 shutter instead of powering off PWM alone.
+        assertEquals(false, AutomationManager.canPowerOffBacklightHardware("1", "msm8916_64", ""));
+        assertEquals(false, AutomationManager.canPowerOffBacklightHardware("1", "msm8916_64", "0"));
+        assertEquals(false, AutomationManager.canPowerOffBacklightHardware("", "silvering", ""));
+        assertEquals(false, AutomationManager.canPowerOffBacklightHardware("", "silvering", "0"));
+        // Updated MMB29M builds with LightsService gpio1000 gating power the inverter off.
+        assertEquals(true, AutomationManager.canPowerOffBacklightHardware("1", "msm8916_64", "1"));
+        assertEquals(true, AutomationManager.canPowerOffBacklightHardware("", "silvering", "1"));
+    }
+
+    @Test
     public void aDisplaySomeoneTurnedOffStaysOff() {
         // A phone's power key, or a developer over ADB: they can turn it on again.
         assertEquals(
