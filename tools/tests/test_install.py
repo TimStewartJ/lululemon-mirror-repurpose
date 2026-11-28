@@ -85,6 +85,20 @@ class ThermalGate(unittest.TestCase):
         unlisted["deviceTreeNodes"]["soc/qcom,msm-thermal"]["listed"] = False
         self.assertEqual(verdict(unlisted), install.INCOMPLETE)
 
+    def test_a_tree_that_could_not_be_read_at_all_is_not_settled(self):
+        # The project's unit over Wi-Fi: neither tree can be listed and the usual node cannot be reached by name.
+        refused = [{"path": "/proc/device-tree", "reason": "folder cannot be listed"},
+                   {"path": "/sys/firmware/devicetree/base", "reason": "folder cannot be listed"}]
+        for log in (None, LOG):
+            with self.subTest(log=log):
+                result = install.evaluate_thermal(thermal(listed=False, nodes={}, unreadable=refused), log)
+                self.assertEqual(result["verdict"], install.INCOMPLETE, result)
+                self.assertEqual(result["stops"], [])
+        # A listed tree without the node is a Stop: there the node is known to be absent.
+        self.assertEqual(verdict(thermal(nodes={})), install.STOP)
+        self.assertEqual(verdict(thermal(nodes={}), None), install.STOP)
+        self.assertEqual(verdict(thermal(enabled="N", listed=False, nodes={}), None), install.STOP)
+
     def test_polling_must_be_frequent_enough(self):
         self.assertEqual(verdict(thermal({**THROTTLING, "qcom,poll-ms": "05265c00"})), install.STOP)
         no_poll = {key: value for key, value in THROTTLING.items() if key != "qcom,poll-ms"}
