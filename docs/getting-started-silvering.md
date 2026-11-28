@@ -51,9 +51,10 @@ Lost for good once `system` is written:
   platform-tools **35.0.1** exactly: `fastboot --version` must say
   `35.0.1-11580240`. The installer refuses any other fastboot, because older
   ones erase a partition before writing it. The examples are PowerShell.
-- **A build host**: Linux with Docker, git, curl and Python 3.6 or newer,
-  about 120 GB free, on the same private network. The build container takes
-  at most 6 CPUs and 24 GB of memory (`CPUS` and `MEMORY` change that).
+- **A build host**: Linux with Docker, git, curl, rsync, e2fsprogs
+  (`e2fsck`) and Python 3.6 or newer, about 120 GB free, on the same
+  private network. The build container takes at most 6 CPUs and 24 GB of
+  memory (`CPUS` and `MEMORY` change that).
 - A data-capable USB cable, the unit within reach (its VOL- button and
   power), and a private WPA-PSK Wi-Fi network.
 - Time: about 25 GB of sources to fetch once. The first build takes one to
@@ -97,7 +98,9 @@ Add `--board-label` with the revision printed on the board (such as
 `RevP21`) if you know it. The command only reads. It names the profile the
 unit's kernel matches and says whether Silvering can be installed.
 
-**Expected:** `Silvering can be installed: yes`. Anything else: **Stop**. A
+**Expected:** `Silvering can be installed: yes`, from a checkout of a tagged
+release (a `yes` from any other checkout is not a release's word). Anything
+else: **Stop**. A
 board without an installable profile gets a report instead of a flash: open
 a [board report](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/new?template=board-report.yml)
 with `report.json`. It holds no serial number, network name, key or account.
@@ -127,22 +130,24 @@ firmware, the kernel modules for its kernel, and its audio, Wi-Fi and input
 settings. The project never hosts them. They come from your unit, and they
 stay private: never commit, publish or share them.
 
-On the flashing computer, with Windows' own `curl.exe`:
+On the flashing computer, with Windows' own `curl.exe`. The token goes to
+curl through its input (`-H '@-'`), so it never appears on a command line:
 
 ```powershell
 $unit = "$env:USERPROFILE\mirror-unit"
 New-Item -ItemType Directory -Force $unit | Out-Null
 $client = Get-Content .secrets\mirror-background-video.json | ConvertFrom-Json
 $api = "http://$($client.host):$($client.port)/api/v1/device/files"
-curl.exe -fS -H "Authorization: Bearer $($client.token)" -o "$unit\system.tar" "${api}?root=/system"
-curl.exe -fS -H "Authorization: Bearer $($client.token)" -o "$unit\ramdisk.tar" "${api}?root=/"
+"Authorization: Bearer $($client.token)" | curl.exe -fsS -H '@-' -o "$unit\system.tar" "${api}?root=/system"
+"Authorization: Bearer $($client.token)" | curl.exe -fsS -H '@-' -o "$unit\ramdisk.tar" "${api}?root=/"
 ```
 
 The first copy takes about ten minutes (750 MB at about 1.2 MB/s on the
 project's unit). Each one ends with `MIRROR-FILES.json`, which counts what
-was sent and lists what could not be read. A copy without it was cut off,
-and the build refuses it. On a curl error, run that copy again; only one
-runs at a time (a second answers 409).
+was sent and lists what could not be read. A `/system` copy without it was
+cut off, and the build refuses it; the ramdisk copy is checked below. On a
+curl error, run that copy again; only one runs at a time (a second answers
+409).
 
 On the build host, make a private folder for the unit:
 
@@ -152,28 +157,60 @@ chmod 700 ~/silvering ~/silvering/units ~/silvering/units/PROFILE
 ```
 
 Copy both files into it from the flashing computer (`BUILD_HOST` is the
-build host's name or address), then unpack the ramdisk on the build host:
+build host's name or address):
 
 ```powershell
 scp "$unit\system.tar" "$unit\ramdisk.tar" BUILD_HOST:silvering/units/PROFILE/
 ```
 
+On the build host, check that the ramdisk copy is whole and holds the
+unit's SELinux labels in full (`userdata.sh` labels the new `userdata` with
+them in stage 9), then unpack it:
+
 ```sh
+python3 - ~/silvering/units/PROFILE/ramdisk.tar <<'EOF'
+import json, sys, tarfile
+tar = tarfile.open(sys.argv[1])
+if "MIRROR-FILES.json" not in tar.getnames():
+    sys.exit("Stop: no MIRROR-FILES.json, the copy was cut off")
+report = json.load(tar.extractfile("MIRROR-FILES.json"))
+if report.get("schema") != "mirror-files/1" or report.get("root") != "/":
+    sys.exit("Stop: not a copy of the ramdisk")
+if "file_contexts" not in tar.getnames() or "/file_contexts" in {e["path"] for e in report["skipped"]}:
+    sys.exit("Stop: file_contexts was not read in full")
+print("ramdisk copy whole")
+EOF
 mkdir ~/silvering/units/PROFILE/ramdisk
 tar -xf ~/silvering/units/PROFILE/ramdisk.tar -C ~/silvering/units/PROFILE/ramdisk
 ```
 
+On a `Stop` line, copy the ramdisk again.
+
 ## 5. Prepare the build host
 
-Check out the same revision as the flashing computer, outside `~/silvering`,
-and fetch the sources (Qualcomm's public CAF release
-`LA.BR.1.2.7-01010-8x16.0`, which the factory image was built from):
+Build on the same commit as the flashing computer's checkout: the image
+carries that commit in its fingerprint, and the recipe's manifest pins the
+sources. On the flashing computer:
+
+```powershell
+git rev-parse HEAD
+```
+
+On the build host, check out that commit (`COMMIT`, the full hash just
+printed), outside `~/silvering`, and fetch the sources (Qualcomm's public
+CAF release `LA.BR.1.2.7-01010-8x16.0`, which the factory image was built
+from):
 
 ```sh
 git clone https://github.com/TimStewartJ/lululemon-mirror-repurpose.git ~/mirror-repurpose
-cd ~/mirror-repurpose/silvering
+cd ~/mirror-repurpose
+git checkout --detach COMMIT
+git rev-parse HEAD
+cd silvering
 ./sync.sh
 ```
+
+`git rev-parse HEAD` must print `COMMIT` again.
 
 On the flashing computer, build Mirror Home and the OTA supervisor with your
 release key:
@@ -209,15 +246,15 @@ them up now**, private keys and certificates together. Every later system
 image for this unit must carry the same platform key; with another key,
 `userdata` has to be erased again. The build log (in `~/silvering/logs/`)
 shows `verified signers of N apps`, then names the image's folder as
-`/images/IMAGE`, which is `~/silvering/images/IMAGE` on the host. It holds
-`system.img`, `system.img.sha256` and `unit.json`.
+`/images/TEST_IMAGE`, which is `~/silvering/images/TEST_IMAGE` on the host.
+It holds `system.img`, `system.img.sha256` and `unit.json`.
 
 **Never write this test image.** List what the unit would lose: files the
 transfer could not read, which are either absent from the image or carried
 in the build's own version:
 
 ```sh
-python3 - ~/silvering/images/IMAGE/unit.json <<'EOF'
+python3 - ~/silvering/images/TEST_IMAGE/unit.json <<'EOF'
 import json, sys
 unit = json.load(open(sys.argv[1]))
 for path, reason in unit["unread"] + unit["unreadBuildCopy"]:
@@ -242,12 +279,17 @@ SYSTEM_TAR=~/silvering/units/PROFILE/system.tar \
 ```
 
 The build refuses unless the files it could not read are exactly the ones
-listed.
+listed. Its log names a new folder, `/images/IMAGE`; that one, and only
+that one, holds the image you will write. Note its hash:
+
+```sh
+cat ~/silvering/images/IMAGE/system.img.sha256
+```
 
 ## 7. Check the image on the flashing computer
 
-Copy `system.img` and `system.img.sha256` (not `unit.json`) into a new, empty
-folder:
+Copy `system.img` and `system.img.sha256` from `IMAGE` (never from
+`TEST_IMAGE`, and not `unit.json`) into a new, empty folder:
 
 ```powershell
 $images = "$env:USERPROFILE\mirror-images"
@@ -258,8 +300,9 @@ python tools\install.py plan --images $images
 
 It hashes the image, walks every chunk of it and checks that it is a whole
 ext4 file system. **Expected:** exit 4, `incomplete`, with no `Stop` line:
-the unit is not in fastboot yet and `userdata.img` is not built. Any `Stop`
-line: **Stop**.
+the unit is not in fastboot yet and `userdata.img` is not built. The
+`system.img` sha256 it prints must be the one noted at the end of stage 6;
+if it is not, or there is any `Stop` line: **Stop**.
 
 ## 8. At the unit: the last checks
 
@@ -365,7 +408,7 @@ written. Ctrl-C stops it before its next step, never during a write.
 |---|---|---|
 | 0 | Both written; the unit is restarting. | Stage 11. |
 | 1 | Nothing was sent: the unit's journal could not be used, or another run holds the unit. | Read the message and run it again. |
-| 3 | Nothing was written, and no earlier attempt left a write unfinished. | The unit is unchanged: `fastboot -s $serial reboot` and **Stop**. |
+| 3 | Nothing was written, and no earlier attempt left a write unfinished. | Do what it says. If the bootloader refused the write, the unit is unchanged: `fastboot -s $serial reboot` and **Stop**. If it names another cause (another fastboot program still running, a cable or transfer that failed), deal with that and run it again; do not restart the unit for it. |
 | 6 | A partition may hold part of an image, or only `system` is written. | Keep the unit in fastboot, do not power it off, and run `flash` again: it writes `system`, then `userdata`. |
 | 7 | Both written, but the restart was not seen. | Check the cable, `fastboot devices` and `adb devices` before any power action. |
 | 8 | Written and restarting, but the journal could not be completed. | Stage 11; keep the message. |
@@ -385,8 +428,18 @@ adb -s $serial shell pm path dev.mirror.repurpose.updater
 ```
 
 `get-state` must answer `device`, not `unauthorized`. Wait until
-`sys.boot_completed` is `1` and `pm path` names the supervisor. Then, before
-anything else:
+`sys.boot_completed` is `1` and `pm path` names the supervisor. Keep the
+logs of this first boot now, before any restart: they describe only this
+boot, and they may name the unit, so keep them private:
+
+```powershell
+$logs = "$env:USERPROFILE\mirror-first-boot"
+New-Item -ItemType Directory -Force $logs | Out-Null
+adb -s $serial logcat -b all -d > "$logs\logcat.txt"
+adb -s $serial shell dmesg > "$logs\dmesg.txt"
+```
+
+Then, before anything else:
 
 ```powershell
 python tools\install.py verify --images $images --serial $serial
@@ -398,7 +451,7 @@ the unit) and only reads.
 
 | Exit | What it means | What to do |
 |---|---|---|
-| 5 | No difference, but the entries it lists could not be read in full. | The best answer today: the factory policy keeps some files from adb's shell, and no tool on the unit prints file capabilities. Go on only if the list holds such entries (daemons such as `wpa_supplicant`, folders such as `lost+found`) and nothing Mirror Home or the supervisor needs. |
+| 5 | No difference, but what it lists was not compared. | The best answer today: the factory policy keeps some files from adb's shell, and no tool on the unit prints file capabilities. Go on only if all of its advice holds: the listed entries are such files (daemons such as `wpa_supplicant`, folders such as `lost+found`) and nothing Mirror Home or the supervisor needs, the limits it lists are acceptable, and no ext4 error was logged for `/system` before the check. If it reports a kernel error it cannot place, run it again first (and write nothing on that alone). Read a long list in full with `--json`. |
 | 3 | `/system` differs from `system.img` in two readings. | **Stop**, and do what it advises. It advises writing again (`adb -s $serial reboot bootloader`, then stage 10 with the same folder, then this stage) only when the difference is established and the journal records this folder as the last installation. |
 | 4 | Nothing was compared: no unit runs Android with ADB authorized. | Check the cable and `adb devices`. |
 | 1 | Nothing concluded. | Run it again. |
@@ -458,8 +511,8 @@ has the details). Then set up OTA updates and check them over Wi-Fi:
   the supervisor restore the release before it.
 
 `adb tcpip 5555` gives ADB over Wi-Fi until the next restart; Silvering has
-no lasting way in over Wi-Fi yet. Keep `adb -s $serial logcat -b all -d` and
-`adb -s $serial shell dmesg` from the first boot if anything misbehaves.
+no lasting way in over Wi-Fi yet. Keep stage 11's first-boot logs with what
+you saw if anything misbehaves.
 
 ## If it does not start
 
