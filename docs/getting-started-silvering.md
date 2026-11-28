@@ -423,20 +423,28 @@ every attempt on a unit from the same Windows account.
 ```powershell
 adb -s $serial wait-for-device
 adb -s $serial get-state
-adb -s $serial shell getprop sys.boot_completed
-adb -s $serial shell pm path dev.mirror.repurpose.updater
 ```
 
-`get-state` must answer `device`, not `unauthorized`. Wait until
-`sys.boot_completed` is `1` and `pm path` names the supervisor. Keep the
-logs of this first boot now, before any restart: they describe only this
-boot, and they may name the unit, so keep them private:
+`get-state` must answer `device`, not `unauthorized`. Save this boot's logs
+at once, before waiting for anything and before any restart: they describe
+only this boot. Each attempt gets a folder of its own, outside the images
+folder, so a later boot never replaces them; they may name the unit, so
+keep them private:
 
 ```powershell
-$logs = "$env:USERPROFILE\mirror-first-boot"
-New-Item -ItemType Directory -Force $logs | Out-Null
+$logs = "$env:USERPROFILE\mirror-boot-logs\$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory $logs | Out-Null
 adb -s $serial logcat -b all -d > "$logs\logcat.txt"
 adb -s $serial shell dmesg > "$logs\dmesg.txt"
+```
+
+Then wait until `sys.boot_completed` is `1` and `pm path` names the
+supervisor (if the boot never completes, see
+[If it does not start](#if-it-does-not-start)):
+
+```powershell
+adb -s $serial shell getprop sys.boot_completed
+adb -s $serial shell pm path dev.mirror.repurpose.updater
 ```
 
 Then, before anything else:
@@ -511,16 +519,17 @@ has the details). Then set up OTA updates and check them over Wi-Fi:
   the supervisor restore the release before it.
 
 `adb tcpip 5555` gives ADB over Wi-Fi until the next restart; Silvering has
-no lasting way in over Wi-Fi yet. Keep stage 11's first-boot logs with what
-you saw if anything misbehaves.
+no lasting way in over Wi-Fi yet. Keep stage 11's boot logs with what you
+saw if anything misbehaves.
 
 ## If it does not start
 
 `aboot` is untouched, so fastboot is still there: hold VOL- while powering
 on, then `fastboot -s $serial getvar all`, and write a corrected `system`
 (or a fresh `userdata`) with stages 9 to 11. If ADB comes up but the boot
-never completes, run stage 11's `verify` first: a `system` that differs from
-its image is the first thing to rule out. Never write `boot`: the locked
+never completes, first save its logs as stage 11 does (a new folder), then
+run stage 11's `verify`: a `system` that differs from its image is the first
+thing to rule out. Restart the unit only after both. Never write `boot`: the locked
 bootloader starts only a boot image signed for the board, which this project
 neither has nor hosts, and an owner who overwrote it has reported a unit that
 stays in fastboot.
