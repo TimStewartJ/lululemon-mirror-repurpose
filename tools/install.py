@@ -344,7 +344,13 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
 
     nodes = candidates
     bound = driver_nodes(nodes, stops)
-    if len(bound) != 1:
+    if not nodes and not listed:
+        # Neither listed nor reached by name: absence is not established (Mirror Home cannot even stat
+        # the usual node on the project's unit), so this is unsettled rather than a Stop.
+        unresolved.append(f"No {THERMAL_NODE} node could be read: the device tree could not be listed and the "
+                          "usual node could not be reached by name"
+                          + (" (read it over USB with --serial)" if kernel_log is None else ""))
+    elif len(bound) != 1:
         stops.append(f"Expected one enabled device-tree node compatible with {THERMAL_NODE}, found "
                      f"{sorted(map(label, bound)) or 'none'} among {sorted(map(label, nodes)) or 'no nodes'}")
     else:
