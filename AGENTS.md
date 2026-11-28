@@ -29,6 +29,7 @@ what you were asked to, and ask the owner before anything in the last column.
 | `python tools/validate.py mirror` | | `tools/otactl.py provision`, `recover-token`, `deprovision`, `push`, `rollback`, `grant-permission`, `revoke-permission` |
 | `python tools/otactl.py status`, `permissions` | | anything with `adb install`, `adb shell pm`, `settings put`, `fastboot flash` or `fastboot erase` |
 | `python tools/journal.py`, `logs`, `save DIR` | | the REST API's `PUT`, `POST` and `DELETE`, except the board and moments when asked |
+| `python tools/install.py thermal`, `plan` (asks fastboot only `getvar`), `verify` | | `python tools/install.py flash` (writes `system` and `userdata`) |
 
 `tools/mirrorctl.py backup` reads the unit and writes only on this computer.
 `tools/mirrorctl.py forward` sets up an ADB port forward and changes nothing
@@ -45,10 +46,12 @@ mirror's glass.) It replaces only the `system` and `userdata`
 partitions and keeps each board's own signed bootloader, boot image and
 kernel, so secure boot does not stand in its way; the image must instead
 match the board's kernel, which is what [board profiles](profiles/README.md)
-record. **It does not exist yet**: no image has been built or accepted, so
-no unit can install it today. [OS replacement](docs/os-replacement.md)
+record. **No unit runs it yet**: images build, but none has been written to
+a unit or accepted in a profile, so no unit can install it today.
+[OS replacement](docs/os-replacement.md)
 describes a different, blocked idea (a new kernel or Linux), not Silvering.
-Its build recipe, in progress, is in [silvering/](silvering/README.md).
+Its build recipe is in [silvering/](silvering/README.md), and the owner's
+guide, a draft, in [Getting started with Silvering](docs/getting-started-silvering.md).
 **MirrorOS** is the factory firmware a unit came with; `identify.py`
 reports its version as `android.mirrorOsVersion`.
 
