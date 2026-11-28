@@ -1,0 +1,484 @@
+# Getting started with Silvering (draft)
+
+**Draft: no unit can follow this guide yet.** Silvering images build, but
+none has been written to a unit. The project's own Mirror is to be the
+first. Until then no [board profile](../profiles/README.md) names a
+Silvering image (`install` is `null` in each), so every unit stops at
+stage 2. To run Mirror Home today, follow
+[Getting started](getting-started.md), which keeps the factory Android.
+
+Silvering is this project's rebuilt Android 6.0.1 for MIRROR units, with
+Mirror Home as HOME and the OTA supervisor built in
+([recipe](../silvering/README.md)). This guide takes one unit from its
+factory Android to Silvering; the installer, `tools/install.py`, makes the
+checks and the only two writes. Once owners have followed it on the
+project's unit and on one other, it replaces
+[Getting started](getting-started.md). The reasons behind each step are in
+the maintainer's runbook, [FIRST-FLASH.md](../silvering/FIRST-FLASH.md).
+
+Run each command on its own and read its answer before the next. Every
+**Stop** means: write down what you saw, leave the unit as it is, and do not
+look for a way around it (no `fastboot oem`, no unlock, no other partition).
+Open an issue with what you saw.
+
+## What is written, kept and lost
+
+| Part of the unit | What happens |
+|---|---|
+| `system` | Written with your Silvering image. |
+| `userdata` | Written with an empty file system that holds only your computer's ADB key. |
+| `boot`, `aboot`, `recovery` and every other partition | Never written. The board's signed bootloader, boot image and kernel stay, so secure boot does not stand in the way. The installer has no command that writes them. |
+
+Lost for good once `system` is written:
+
+- Everything in `userdata`: Mirror Home's pairings, layout, board, photos
+  and films, and Android's saved Wi-Fi networks.
+- The factory system (MirrorOS). The project keeps no copy, and the unit
+  does not let one be read. The way back from a Silvering that does not
+  start is another Silvering image, written through fastboot
+  ([If it does not start](#if-it-does-not-start)).
+- The factory files that the factory's security policy keeps from every
+  reader (stage 6). They cannot be copied, so Silvering runs without them.
+
+## What you need
+
+- **A Mirror whose board has an installable profile** (stage 2): the
+  Qualcomm APQ8016/MSM8916 generation on its factory Android 6.0.1. Later
+  NXP i.MX8 units are not supported ([Supported devices](supported-devices.md)).
+- **A flashing computer** on Windows with what
+  [Getting started stage 1](getting-started.md#1-confirm-scope-and-prepare-the-computer)
+  lists (Git, Python 3.9 or newer, JDK 17, the Android SDK), and Android
+  platform-tools **35.0.1** exactly: `fastboot --version` must say
+  `35.0.1-11580240`. The installer refuses any other fastboot, because older
+  ones erase a partition before writing it. The examples are PowerShell.
+- **A build host**: Linux with Docker, git, curl and Python 3.6 or newer,
+  about 120 GB free, on the same private network. The build container takes
+  at most 6 CPUs and 24 GB of memory (`CPUS` and `MEMORY` change that).
+- A data-capable USB cable, the unit within reach (its VOL- button and
+  power), and a private WPA-PSK Wi-Fi network.
+- Time: about 25 GB of sources to fetch once. The first build takes one to
+  two hours, later ones minutes.
+- **Memory that does not flip bits.** Nothing between the flashing computer
+  and the partition checks the image end to end. A computer whose memory
+  runs above its rated speed can change a bit of an image in passing; the
+  project's own did, in 5 of 45 copies (2026-11-26). Run the memory at its
+  rated speed. Stage 11 checks what was written.
+
+## 1. Mirror Home on the factory Android
+
+Follow [Getting started](getting-started.md) stages 1 to 5: authorize USB,
+check the firmware, sign and install Mirror Home, pair a browser and join
+Wi-Fi. Build Mirror Home from the same checkout as this guide: 2.2.0 and
+earlier cannot read the unit's files (stage 4) or its heat protection
+(stage 3). Stages 6 to 8 are not needed: on Silvering, Mirror Home is HOME
+and the supervisor is built in.
+
+Keep the release key from stage 4 (`keystore.properties` and the key file it
+names). The same key signs the Mirror Home and the supervisor built into
+your image, and every OTA update after it.
+
+Pair a command-line client with a code from **Settings > Paired devices >
+Show code** in the paired browser. `MIRROR_IP` is the address Settings shows:
+
+```powershell
+.\tools\background-video.ps1 --host MIRROR_IP pair --code PAIRING_CODE --name "Installer"
+```
+
+This saves `.secrets\mirror-background-video.json` (host, port and the
+client's token), which the next stages read. Keep it private.
+
+## 2. Identify the board
+
+```powershell
+python tools\identify.py --mirror .secrets\mirror-background-video.json --output build\identify\report.json
+```
+
+Add `--board-label` with the revision printed on the board (such as
+`RevP21`) if you know it. The command only reads. It names the profile the
+unit's kernel matches and says whether Silvering can be installed.
+
+**Expected:** `Silvering can be installed: yes`. Anything else: **Stop**. A
+board without an installable profile gets a report instead of a flash: open
+a [board report](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/new?template=board-report.yml)
+with `report.json`. It holds no serial number, network name, key or account.
+Today every unit stops here.
+
+Note the profile's name (such as `msm8916-g52cbf28`): the stages below call
+it `PROFILE`.
+
+## 3. Heat protection, over Wi-Fi
+
+Silvering has no `thermal-engine`, the factory's heat daemon (which does not
+stay running on the factory Android either). The kernel must protect the
+chip by itself.
+
+```powershell
+python tools\install.py thermal --mirror .secrets\mirror-background-video.json
+```
+
+**Expected:** exit 4, `incomplete`: everything Mirror Home can read passes,
+and the rest (the kernel log and the device tree) is read over USB in
+stage 8. Exit 3: **Stop**.
+
+## 4. Copy the board's files
+
+The image needs the board's own files: Qualcomm's libraries, daemons and
+firmware, the kernel modules for its kernel, and its audio, Wi-Fi and input
+settings. The project never hosts them. They come from your unit, and they
+stay private: never commit, publish or share them.
+
+On the flashing computer, with Windows' own `curl.exe`:
+
+```powershell
+$unit = "$env:USERPROFILE\mirror-unit"
+New-Item -ItemType Directory -Force $unit | Out-Null
+$client = Get-Content .secrets\mirror-background-video.json | ConvertFrom-Json
+$api = "http://$($client.host):$($client.port)/api/v1/device/files"
+curl.exe -fS -H "Authorization: Bearer $($client.token)" -o "$unit\system.tar" "${api}?root=/system"
+curl.exe -fS -H "Authorization: Bearer $($client.token)" -o "$unit\ramdisk.tar" "${api}?root=/"
+```
+
+The first copy takes about ten minutes (750 MB at about 1.2 MB/s on the
+project's unit). Each one ends with `MIRROR-FILES.json`, which counts what
+was sent and lists what could not be read. A copy without it was cut off,
+and the build refuses it. On a curl error, run that copy again; only one
+runs at a time (a second answers 409).
+
+On the build host, make a private folder for the unit:
+
+```sh
+mkdir -p ~/silvering/units/PROFILE ~/silvering/apps
+chmod 700 ~/silvering ~/silvering/units ~/silvering/units/PROFILE
+```
+
+Copy both files into it from the flashing computer (`BUILD_HOST` is the
+build host's name or address), then unpack the ramdisk on the build host:
+
+```powershell
+scp "$unit\system.tar" "$unit\ramdisk.tar" BUILD_HOST:silvering/units/PROFILE/
+```
+
+```sh
+mkdir ~/silvering/units/PROFILE/ramdisk
+tar -xf ~/silvering/units/PROFILE/ramdisk.tar -C ~/silvering/units/PROFILE/ramdisk
+```
+
+## 5. Prepare the build host
+
+Check out the same revision as the flashing computer, outside `~/silvering`,
+and fetch the sources (Qualcomm's public CAF release
+`LA.BR.1.2.7-01010-8x16.0`, which the factory image was built from):
+
+```sh
+git clone https://github.com/TimStewartJ/lululemon-mirror-repurpose.git ~/mirror-repurpose
+cd ~/mirror-repurpose/silvering
+./sync.sh
+```
+
+On the flashing computer, build Mirror Home and the OTA supervisor with your
+release key:
+
+```powershell
+.\gradlew.bat :android:mirror-home:assembleRelease
+.\tools\ota.ps1 build-supervisor
+```
+
+The first `build-supervisor` makes `.secrets\mirror-ota-bootstrap.txt`;
+later builds reuse it. Back it up privately: setting up OTA after the flash
+(stage 12) needs the one your image's supervisor was built with. The
+supervisor must be 1.4.1 or later; older ones refuse updates on Silvering.
+
+Copy both apps to the build host under the names the build looks for:
+
+```powershell
+scp .\android\mirror-home\build\outputs\apk\release\mirror-home-release.apk BUILD_HOST:silvering/apps/MirrorHome.apk
+scp .\android\ota-updater\build\outputs\apk\release\ota-updater-release.apk BUILD_HOST:silvering/apps/MirrorUpdater.apk
+```
+
+## 6. Build the image
+
+First a test image, to learn which of the unit's files it cannot have:
+
+```sh
+cd ~/mirror-repurpose/silvering
+SYSTEM_TAR=~/silvering/units/PROFILE/system.tar ALLOW_UNREAD=1 ./build.sh
+```
+
+The first build makes this host's signing keys in `~/silvering/keys`. **Back
+them up now**, private keys and certificates together. Every later system
+image for this unit must carry the same platform key; with another key,
+`userdata` has to be erased again. The build log (in `~/silvering/logs/`)
+shows `verified signers of N apps`, then names the image's folder as
+`/images/IMAGE`, which is `~/silvering/images/IMAGE` on the host. It holds
+`system.img`, `system.img.sha256` and `unit.json`.
+
+**Never write this test image.** List what the unit would lose: files the
+transfer could not read, which are either absent from the image or carried
+in the build's own version:
+
+```sh
+python3 - ~/silvering/images/IMAGE/unit.json <<'EOF'
+import json, sys
+unit = json.load(open(sys.argv[1]))
+for path, reason in unit["unread"] + unit["unreadBuildCopy"]:
+    print(path)
+EOF
+```
+
+On the project's unit this lists 65 files, among them `qseecomd`
+(TrustZone), `time_daemon` (the clock), and `rmt_storage` and `tftp_server`
+(the modem's storage). Neither Mirror Home nor `adb` may read them under the
+factory policy, and once `system` is written they are gone. What Silvering
+lacks without them is not known until it runs. Decide whether to go on
+without them. **Stop** if not.
+
+If you go on, save that list, one path per line, as
+`~/silvering/units/PROFILE/unread-approved.txt`, and build the image you will
+write:
+
+```sh
+SYSTEM_TAR=~/silvering/units/PROFILE/system.tar \
+    ALLOW_UNREAD=~/silvering/units/PROFILE/unread-approved.txt ./build.sh
+```
+
+The build refuses unless the files it could not read are exactly the ones
+listed.
+
+## 7. Check the image on the flashing computer
+
+Copy `system.img` and `system.img.sha256` (not `unit.json`) into a new, empty
+folder:
+
+```powershell
+$images = "$env:USERPROFILE\mirror-images"
+New-Item -ItemType Directory $images | Out-Null
+scp BUILD_HOST:silvering/images/IMAGE/system.img BUILD_HOST:silvering/images/IMAGE/system.img.sha256 $images
+python tools\install.py plan --images $images
+```
+
+It hashes the image, walks every chunk of it and checks that it is a whole
+ext4 file system. **Expected:** exit 4, `incomplete`, with no `Stop` line:
+the unit is not in fastboot yet and `userdata.img` is not built. Any `Stop`
+line: **Stop**.
+
+## 8. At the unit: the last checks
+
+From here the unit is on the USB cable and you stay with it. Factory Android
+is running, and ADB is authorized from stage 1.
+
+```powershell
+adb devices
+$serial = 'SERIAL'
+```
+
+`adb devices` must list exactly one unit as `device`. Put its serial in
+`$serial`; every command below names it.
+
+**Storage.** Read how the boot image mounts `system` and `userdata`:
+
+```powershell
+adb -s $serial shell cat /fstab.qcom
+adb -s $serial shell getprop ro.vold.forceencryption
+```
+
+Go on only if the `/system` line is `ext4 ro,...` with the flag `wait` and
+no `verify`, the `/data` line has `encryptable=footer` (not
+`forceencrypt`), and `ro.vold.forceencryption` is empty or `0`. Anything
+else, or a file that cannot be read: **Stop**.
+
+**Heat protection, over USB:**
+
+```powershell
+python tools\install.py thermal --serial $serial
+```
+
+**Expected:** exit 5, `review`: every automatic check passed. Read the
+kernel lines it lists. Go on only if they show the driver's limits
+registered with no error. Any other exit, or a line you cannot account
+for: **Stop**. No answer is a plain pass yet: which kernel messages prove
+the limits were registered is not known for any board.
+
+**The way back, by hand.** Show now that fastboot can be reached without ADB,
+because a Silvering that does not start offers no ADB. Power the unit off,
+then hold VOL- while powering it on:
+
+```powershell
+fastboot devices
+fastboot -s $serial reboot
+```
+
+`fastboot devices` must list the unit, and `reboot` must bring the factory
+Android back. **Stop** if either fails. Then power it off again and hold VOL-
+while powering it on: it stays in fastboot for the next stages.
+
+## 9. Plan and the userdata image
+
+```powershell
+python tools\install.py plan --images $images --serial $serial
+```
+
+It asks the bootloader only the two partitions' sizes. **Stop** on any
+`Stop` line (a `system.img` larger than its partition, say). **Expected:**
+exit 4 and a `userdata.sh` command with the userdata size in hex.
+
+Build `userdata.img` on the build host with the public half of this
+computer's ADB key, so that the new system trusts this computer from its
+first boot:
+
+```powershell
+scp "$env:USERPROFILE\.android\adbkey.pub" BUILD_HOST:silvering/units/PROFILE/
+```
+
+```sh
+mkdir -p ~/silvering/units/PROFILE/userdata && cd ~/silvering/units/PROFILE/userdata
+FILE_CONTEXTS=~/silvering/units/PROFILE/ramdisk/file_contexts \
+    ~/mirror-repurpose/silvering/userdata.sh 0xSIZE ../adbkey.pub userdata.img
+```
+
+Use the size exactly as the plan printed it, with `0x`. The script checks
+the new file system and writes `userdata.img.sha256` beside it. Copy both
+into the images folder and plan again:
+
+```powershell
+scp BUILD_HOST:silvering/units/PROFILE/userdata/userdata.img BUILD_HOST:silvering/units/PROFILE/userdata/userdata.img.sha256 $images
+python tools\install.py plan --images $images --serial $serial
+```
+
+**Expected:** exit 0, `ready`, and the two writes it allows: `system`, then
+`userdata`.
+
+## 10. Write
+
+```powershell
+python tools\install.py flash --images $images --serial $serial
+```
+
+It runs the plan again and goes on only if it answers `ready` with this unit
+the only one fastboot lists. It shows the two writes with each image's
+sha256 and lists what it cannot check itself (stage 8's checks and the
+approved list from stage 6). It writes nothing until you type exactly
+`write system and userdata`. It then writes `system`, then `userdata`, from
+private copies of the checked images, and restarts the unit once both are
+written. Ctrl-C stops it before its next step, never during a write.
+
+| Exit | What it means | What to do |
+|---|---|---|
+| 0 | Both written; the unit is restarting. | Stage 11. |
+| 1 | Nothing was sent: the unit's journal could not be used, or another run holds the unit. | Read the message and run it again. |
+| 3 | Nothing was written, and no earlier attempt left a write unfinished. | The unit is unchanged: `fastboot -s $serial reboot` and **Stop**. |
+| 6 | A partition may hold part of an image, or only `system` is written. | Keep the unit in fastboot, do not power it off, and run `flash` again: it writes `system`, then `userdata`. |
+| 7 | Both written, but the restart was not seen. | Check the cable, `fastboot devices` and `adb devices` before any power action. |
+| 8 | Written and restarting, but the journal could not be completed. | Stage 11; keep the message. |
+
+Every command and answer goes to the unit's journal on this computer,
+`~\.mirror-install\flash-<hash of the serial>.jsonl`. Each run reads it
+first, so its advice accounts for what earlier runs left on the unit. Run
+every attempt on a unit from the same Windows account.
+
+## 11. First boot: check what was written
+
+```powershell
+adb -s $serial wait-for-device
+adb -s $serial get-state
+adb -s $serial shell getprop sys.boot_completed
+adb -s $serial shell pm path dev.mirror.repurpose.updater
+```
+
+`get-state` must answer `device`, not `unauthorized`. Wait until
+`sys.boot_completed` is `1` and `pm path` names the supervisor. Then, before
+anything else:
+
+```powershell
+python tools\install.py verify --images $images --serial $serial
+```
+
+It compares the unit's `/system` with `system.img` entry by entry (type,
+mode, owner, size, link target, SELinux label, and each file's hash, made on
+the unit) and only reads.
+
+| Exit | What it means | What to do |
+|---|---|---|
+| 5 | No difference, but the entries it lists could not be read in full. | The best answer today: the factory policy keeps some files from adb's shell, and no tool on the unit prints file capabilities. Go on only if the list holds such entries (daemons such as `wpa_supplicant`, folders such as `lost+found`) and nothing Mirror Home or the supervisor needs. |
+| 3 | `/system` differs from `system.img` in two readings. | **Stop**, and do what it advises. It advises writing again (`adb -s $serial reboot bootloader`, then stage 10 with the same folder, then this stage) only when the difference is established and the journal records this folder as the last installation. |
+| 4 | Nothing was compared: no unit runs Android with ADB authorized. | Check the cable and `adb devices`. |
+| 1 | Nothing concluded. | Run it again. |
+| 0 | Every entry is as written. | No unit can answer this yet. |
+
+## 12. Device owner, pairing, Wi-Fi and OTA
+
+Make the supervisor the device owner, and give Mirror Home the one
+permission its Wi-Fi setup needs (an app built into `/system` gets no
+permission at install):
+
+```powershell
+adb -s $serial shell dpm set-device-owner dev.mirror.repurpose.updater/.OtaDeviceAdminReceiver
+adb -s $serial shell pm grant dev.mirror.repurpose android.permission.ACCESS_FINE_LOCATION
+```
+
+**Stop** if Android refuses the device owner; do not reset anything to force
+it.
+
+Pair a browser through USB. `tools\mirror.ps1` checks for the factory
+firmware and refuses Silvering, so forward the port with `adb` itself:
+
+```powershell
+adb -s $serial forward tcp:18787 tcp:8787
+```
+
+Open `http://127.0.0.1:18787`, enter the six-digit code on the glass, then
+in **Settings > Wi-Fi** give the network name and password. Wait for a Wi-Fi
+address and open `http://MIRROR_IP:8787/` from the same network
+([Getting started stage 5](getting-started.md#5-pair-a-browser-and-configure-wi-fi)
+has the details). Then set up OTA updates and check them over Wi-Fi:
+
+```powershell
+.\tools\ota.ps1 --host MIRROR_IP provision --serial $serial
+.\tools\ota.ps1 status
+```
+
+**Expected:** `provisioned: true`, then a status answer over Wi-Fi.
+
+## 13. Checks before the cable comes out
+
+- **Cold boot.** Power the unit off and on. Mirror Home comes up by itself,
+  Wi-Fi reconnects, ADB answers, and the paired browser still works.
+- **Heat.** With a film playing (**Display > Background videos > Upload
+  MP4**), read every zone every ten seconds for ten minutes:
+
+  ```powershell
+  1..60 | ForEach-Object { adb -s $serial shell 'cat /sys/class/thermal/thermal_zone*/temp'; Start-Sleep 10 }
+  ```
+
+  A zone reports degrees or thousandths of a degree. Power the unit off if
+  any zone passes 90 °C, or if a reading cannot be taken.
+- **Sleep and wake, and audio**, from the paired browser.
+- **An OTA update and a rollback**: build Mirror Home with a higher version
+  code and `.\tools\ota.ps1 push` it, then push a
+  [failure-injection build](ota-updates.md#failure-injection-build) and see
+  the supervisor restore the release before it.
+
+`adb tcpip 5555` gives ADB over Wi-Fi until the next restart; Silvering has
+no lasting way in over Wi-Fi yet. Keep `adb -s $serial logcat -b all -d` and
+`adb -s $serial shell dmesg` from the first boot if anything misbehaves.
+
+## If it does not start
+
+`aboot` is untouched, so fastboot is still there: hold VOL- while powering
+on, then `fastboot -s $serial getvar all`, and write a corrected `system`
+(or a fresh `userdata`) with stages 9 to 11. If ADB comes up but the boot
+never completes, run stage 11's `verify` first: a `system` that differs from
+its image is the first thing to rule out. Never write `boot`: the locked
+bootloader starts only a boot image signed for the board, which this project
+neither has nor hosts, and an owner who overwrote it has reported a unit that
+stays in fastboot.
+
+## What the installer does not do yet
+
+This guide is a draft of the M5 installer's guide. Today these steps are by
+hand, and the installer will take them over:
+
+- `plan` and `flash` do not check the unit's profile, nor that the image was
+  built from this unit's files: stage 2 is the only gate.
+- Copying the board's files (stage 4) and building the image (stages 5 and
+  6) are commands you run yourself.
+- Stage 8's storage check, stage 12 and stage 13.

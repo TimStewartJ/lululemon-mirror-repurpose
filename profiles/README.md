@@ -1,8 +1,9 @@
 # Board profiles
 
-**Silvering** is the project's planned rebuilt Android 6.0.1, with Mirror
-Home built in. It is not built yet. It writes only `system` and `userdata`
-and keeps the board's signed boot image and kernel.
+**Silvering** is the project's rebuilt Android 6.0.1, with Mirror Home
+built in. Its images build, but none has been written to a unit yet
+([draft guide](../docs/getting-started-silvering.md)). It writes only
+`system` and `userdata` and keeps the board's signed boot image and kernel.
 
 A MIRROR keeps its own signed boot image and kernel whatever runs above them,
 so anything installed in place of the factory Android must fit that kernel.

@@ -5,7 +5,9 @@ Mirror Home built in. It writes only `system` and `userdata` and keeps the
 board's own signed boot image and kernel (see [board profiles](../profiles/README.md)).
 
 **Work in progress.** These files fetch the sources and build them in a pinned
-container. No Silvering image has been built or accepted on a unit yet.
+container. Images build, but none has been written to a unit yet. Owners
+will follow [Getting started with Silvering](../docs/getting-started-silvering.md)
+(a draft until then).
 
 ## Where the sources come from
 

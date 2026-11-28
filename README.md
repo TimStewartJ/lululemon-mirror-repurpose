@@ -21,6 +21,11 @@ branches; it is not a claim of clean-room stock-device validation.
 
 Already installed? Use the [User guide](docs/user-guide.md).
 
+**Silvering**, the project's own rebuilt Android with Mirror Home built in,
+is not installable yet: no unit runs it. Its guide,
+[Getting started with Silvering](docs/getting-started-silvering.md), is a
+draft until it has been followed on a unit.
+
 Not sure what you have, or your unit won't authorize ADB? Run
 `python tools/identify.py` with the Mirror on USB. It reads the unit without
 changing anything and writes a report you can attach to a

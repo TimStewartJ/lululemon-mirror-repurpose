@@ -2,7 +2,9 @@
 
 How a unit goes from its factory system to Silvering in one sitting with a
 USB cable. Written for the project's own Mirror (profile `msm8916-g52cbf28`);
-the installer (M5) will script the same steps. **Nothing here is run without
+owners follow the same steps, through the installer, in
+[Getting started with Silvering](../docs/getting-started-silvering.md), and
+this runbook keeps the reasons behind them. **Nothing here is run without
 the owner's go-ahead to flash.** Every **Stop** below means: write down what was
 seen, leave the unit as it is, and do not look for a way around it (no
 `fastboot oem`, no unlock, no other partition).
