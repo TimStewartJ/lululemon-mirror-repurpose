@@ -1153,6 +1153,9 @@ def read_unit(tools: identify.Tools, serial: str) -> dict | None:
 
 
 UNIT_READING, UNIT_SEEN = "unit reading", "unit seen"
+# Every event a journal holds; anything else is a line that was damaged.
+JOURNAL_EVENTS = {"flash stage", "plan", "not confirmed", "confirmed", "refused", "read", "write", "answer",
+                  "not sent", "restart", UNIT_READING, UNIT_SEEN}
 
 
 def journal_unit(journal: pathlib.Path) -> tuple[dict | None, str | None]:
@@ -1161,19 +1164,20 @@ def journal_unit(journal: pathlib.Path) -> tuple[dict | None, str | None]:
     could not read the kernel or platform, leaves the unit unknown, and so does a line after it that
     cannot be read (it may have been a later reading)."""
     try:
-        text = journal.read_bytes().decode("utf-8", errors="replace")
+        raw = journal.read_bytes()
     except FileNotFoundError:
         return None, "it has not been seen running Android over USB on this computer"
     except OSError as error:
         return None, f"its journal on this computer cannot be read ({safe(str(error))})"
     last, damaged_after = None, False
-    for line in text.splitlines():
+    for line in raw.split(b"\n"):
         try:
-            entry = json.loads(line)
-        except ValueError:
+            entry = json.loads(line.decode("utf-8")) if line.strip() else {"event": "flash stage"}
+        except ValueError:  # bytes that are not UTF-8, or not JSON
             entry = None
-        if not isinstance(entry, dict) or not isinstance(entry.get("event"), str):
-            damaged_after = damaged_after or bool(line.strip())
+        if not isinstance(entry, dict) or entry.get("event") not in JOURNAL_EVENTS:
+            # Whatever this line was, it may have been a later reading.
+            damaged_after = True
         elif entry["event"] in (UNIT_READING, UNIT_SEEN):
             last, damaged_after = entry, False
     if last is None:
@@ -1185,17 +1189,26 @@ def journal_unit(journal: pathlib.Path) -> tuple[dict | None, str | None]:
     kernel, platform, at = last.get("kernelRelease"), last.get("platform"), last.get("at")
     if kernel is None or platform is None:
         return None, "the last time it ran Android over USB, its kernel or platform could not be read"
+    try:
+        when = datetime.datetime.fromisoformat(at) if isinstance(at, str) else None
+    except ValueError:
+        when = None
     if not isinstance(kernel, str) or not KERNEL_RELEASE.fullmatch(kernel) or not isinstance(platform, str) \
-            or not PLATFORM.fullmatch(platform) or not isinstance(at, str):
+            or not PLATFORM.fullmatch(platform) or when is None or when.tzinfo is None:
         return None, "its journal's last reading in Android is not one this installer writes"
     return {"kernelRelease": kernel, "platform": platform, "seenAt": at}, None
 
 
-def record_unit(tools: identify.Tools, serial: str, journal_path: pathlib.Path, stops: list[str]) -> dict | None:
+def record_unit(tools: identify.Tools, serial: str, journal_path: pathlib.Path, folder: pathlib.Path,
+                stops: list[str]) -> dict | None:
     """Reads the unit running Android (``read_unit``) and keeps the reading in its journal: first that a
     reading begins, then what it found, each synced before the next step, so that a reading that is
     not kept whole never leaves an earlier one standing. None (and a Stop) if the journal cannot be
     used; then the unit was not read, or its reading is not kept."""
+    problem = journal_problem(journal_path, folder.resolve())
+    if problem:
+        stops.append(f"{problem}, so the unit's reading cannot be kept")
+        return None
     try:
         journal = Journal(journal_path, serial)
     except UnitHeld:
@@ -1207,10 +1220,25 @@ def record_unit(tools: identify.Tools, serial: str, journal_path: pathlib.Path, 
         return None
     try:
         journal.record(UNIT_READING)
+    except OSError as error:
+        journal.release()
+        stops.append(f"This unit's journal {journal_path} could not record a reading ({safe(str(error))}), so "
+                     "the unit was not read")
+        return None
+    try:
         seen = read_unit(tools, serial)
+        if any(serial in (value or "") for value in seen.values()):
+            # The journal never holds the serial: hiding it would change what the gate compares.
+            stops.append("This unit's serial appears in its kernel release or platform, so its reading cannot be "
+                         "kept without it")
+            return None
         journal.record(UNIT_SEEN, kernelRelease=seen["kernelRelease"], platform=seen["platform"])
         return seen
     except OSError as error:
+        try:  # a reading whose line may stand though it was not kept whole must not count
+            journal.record(UNIT_READING)
+        except OSError:
+            pass
         stops.append(f"This unit's reading could not be kept in its journal {journal_path} "
                      f"({safe(str(error))}): the fastboot stages will not go by it")
         return None
@@ -1225,8 +1253,7 @@ def without_android(journal: pathlib.Path) -> str:
         # As the flash stage replays it: a line that cannot be read counts as a write of system that may
         # not have finished, until a later installation completes.
         state, _ = replay(journal.read_bytes().decode("utf-8", errors="replace"))
-        safe_to_start = UNKNOWN not in state.partitions.values() \
-            and (state.partitions[WRITABLE[0]] != WRITTEN or state.partitions[WRITABLE[1]] == WRITTEN)
+        safe_to_start = set(state.partitions.values()) in ({None}, {WRITTEN})
     except FileNotFoundError:
         safe_to_start = True
     except OSError:
@@ -1303,7 +1330,7 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
         unresolved.append("The unit is running Android. This stage does not restart it: power it off, then "
                           "hold VOL- while powering it on, which also shows the way back works by hand")
         if state == "android" and read_android:
-            seen = record_unit(tools, found, journal_of(found), stops)
+            seen = record_unit(tools, found, journal_of(found), folder, stops)
             if seen is not None:
                 if seen["kernelRelease"] is None or seen["platform"] is None:
                     unresolved.append("The unit's kernel release or platform could not be read over ADB (uname -r, "
@@ -1598,7 +1625,9 @@ def replay(text: str) -> tuple[UnitState, int]:
             entry = json.loads(line)
         except ValueError:
             entry = None
-        if isinstance(entry, dict) and isinstance(entry.get("event"), str):
+        if isinstance(entry, dict) and isinstance(entry.get("event"), str) and not (
+                entry["event"] == "write" and entry.get("partition") not in WRITABLE
+                or entry["event"] in ("answer", "not sent") and entry.get("partition") not in (None, *WRITABLE)):
             state.apply(entry)
         elif line.strip():
             # Whatever this line was, it may have been a write of system that did not finish:

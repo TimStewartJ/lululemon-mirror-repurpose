@@ -991,6 +991,63 @@ class Plan(unittest.TestCase):
         seen_in_journal(self.journal)
         self.assertEqual(self.plan()["verdict"], install.READY, "a later whole reading counts")
 
+    def test_a_damaged_or_unknown_line_after_a_reading_and_a_time_without_its_offset_leave_the_unit_unknown(self):
+        for what, after in (("bytes that are not UTF-8", b'{"at": "x", "event": "unit s\xffen"}\n'),
+                            ("an event no journal holds", b'{"at": "x", "event": "unit seeX"}\n'),
+                            ("a known event with bytes that are not UTF-8", b'{"at": "x", "event": "read", "output": "\xff"}\n'),
+                            ("a list", b"[]\n")):
+            with self.subTest(what):
+                seen_in_journal(self.journal)
+                with self.journal.open("ab") as stream:
+                    stream.write(after)
+                self.assertIsNone(install.journal_unit(self.journal)[0])
+                self.assertEqual(self.plan()["verdict"], install.INCOMPLETE)
+        for at in ("", "2026-11-29T17:00:01", 5):
+            with self.subTest(at=at):
+                with self.journal.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"at": at, "event": install.UNIT_SEEN, **SEEN}) + "\n")
+                self.assertIn("not one this installer writes", install.journal_unit(self.journal)[1])
+        seen_in_journal(self.journal)
+        self.assertEqual(self.plan()["verdict"], install.READY)
+
+    def test_the_android_reading_never_writes_into_the_images_or_keeps_the_serial(self):
+        running = {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}
+        tools, _ = self.unit(**running)
+        folder = self.folder({"system.img": SYSTEM})
+        checksum = (folder / "system.img.sha256").read_bytes()
+        outside = self.journals / "alias.jsonl"
+        os.link(folder / "system.img.sha256", outside)
+        for journal in (folder / "system.img.sha256", outside):
+            with self.subTest(journal=journal.name), \
+                    unittest.mock.patch.object(install, "default_journal", lambda serial: journal):
+                result = install.make_plan(tools, folder, None)
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertIn("reading cannot be kept", result["stops"][0])
+                self.assertEqual((folder / "system.img.sha256").read_bytes(), checksum)
+        result = self.plan(kernel=(0, f"3.10.49-{SERIAL}\n"), **running)
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertTrue(any("serial appears" in stop for stop in result["stops"]), result)
+        self.assertNotIn(SERIAL, self.journal.read_text(encoding="utf-8"))
+        self.assertIn("did not finish", install.journal_unit(self.journal)[1])
+
+    def test_a_reading_whose_line_was_written_but_not_synced_does_not_count(self):
+        running = {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}
+        calls = []
+
+        def fsync(descriptor):
+            calls.append(descriptor)
+            if len(calls) == 2:
+                raise OSError("sync failed")
+
+        with unittest.mock.patch("os.fsync", fsync):
+            result = self.plan(**running)
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertEqual(len(calls), 3)
+        lines = self.journal.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line)["event"] for line in lines[-3:]],
+                         [install.UNIT_READING, install.UNIT_SEEN, install.UNIT_READING])
+        self.assertIn("did not finish", install.journal_unit(self.journal)[1])
+
     def test_without_a_reading_a_unit_mid_write_is_never_sent_to_android(self):
         self.journal.unlink()
         self.assertTrue(any("run this stage once with the unit running Android" in item
@@ -999,6 +1056,11 @@ class Plan(unittest.TestCase):
         for what, lines in (("a write not answered", [{"event": "flash stage"}, {"event": "plan", "images": images},
                                                       {"event": "write", "partition": "system"}]),
                             ("a write without its stage", [{"event": "write", "partition": "system"}]),
+                            ("only userdata written", [{"event": "write", "partition": "userdata"},
+                                                       {"event": "answer", "partition": "userdata",
+                                                        "outcome": install.WRITTEN}]),
+                            ("a write naming no partition", [{"event": "write"}]),
+                            ("a write naming a list", [{"event": "write", "partition": ["system"]}]),
                             ("a line that cannot be read", ["{cut"])):
             with self.subTest(what):
                 self.journal.write_text("".join((line if isinstance(line, str) else json.dumps(line)) + "\n"
