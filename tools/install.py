@@ -1170,12 +1170,8 @@ def journal_unit(journal: pathlib.Path) -> tuple[dict | None, str | None]:
     except OSError as error:
         return None, f"its journal on this computer cannot be read ({safe(str(error))})"
     last, damaged_after = None, False
-    for line in raw.split(b"\n"):
-        try:
-            entry = json.loads(line.decode("utf-8")) if line.strip() else {"event": "flash stage"}
-        except ValueError:  # bytes that are not UTF-8, or not JSON
-            entry = None
-        if not isinstance(entry, dict) or entry.get("event") not in JOURNAL_EVENTS:
+    for entry in journal_entries(raw):
+        if entry is None:
             # Whatever this line was, it may have been a later reading.
             damaged_after = True
         elif entry["event"] in (UNIT_READING, UNIT_SEEN):
@@ -1252,7 +1248,7 @@ def without_android(journal: pathlib.Path) -> str:
     try:
         # As the flash stage replays it: a line that cannot be read counts as a write of system that may
         # not have finished, until a later installation completes.
-        state, _ = replay(journal.read_bytes().decode("utf-8", errors="replace"))
+        state, _ = replay(journal.read_bytes())
         safe_to_start = set(state.partitions.values()) in ({None}, {WRITTEN})
     except FileNotFoundError:
         safe_to_start = True
@@ -1617,19 +1613,34 @@ class UnitHeld(Exception):
     """Another flash stage on this computer holds the unit."""
 
 
-def replay(text: str) -> tuple[UnitState, int]:
-    """A journal's lines replayed into what the unit holds, and how many lines could not be read."""
-    state, damaged = UnitState(), 0
-    for line in text.splitlines():
+def journal_entries(raw: bytes) -> list[dict | None]:
+    """A journal's entries, one per line that is not blank; None for a line that was damaged: not UTF-8,
+    not a JSON object, an event no journal holds, or a write or answer naming no partition it could
+    write."""
+    entries: list[dict | None] = []
+    for line in raw.split(b"\n"):
+        if not line.strip():
+            continue
         try:
-            entry = json.loads(line)
+            entry = json.loads(line.decode("utf-8"))
         except ValueError:
             entry = None
-        if isinstance(entry, dict) and isinstance(entry.get("event"), str) and not (
-                entry["event"] == "write" and entry.get("partition") not in WRITABLE
-                or entry["event"] in ("answer", "not sent") and entry.get("partition") not in (None, *WRITABLE)):
+        if not isinstance(entry, dict) or not isinstance(entry.get("event"), str) \
+                or entry["event"] not in JOURNAL_EVENTS \
+                or entry["event"] == "write" and entry.get("partition") not in WRITABLE \
+                or entry["event"] in ("answer", "not sent") and entry.get("partition") not in (None, *WRITABLE):
+            entry = None
+        entries.append(entry)
+    return entries
+
+
+def replay(raw: bytes) -> tuple[UnitState, int]:
+    """A journal's lines replayed into what the unit holds, and how many lines could not be read."""
+    state, damaged = UnitState(), 0
+    for entry in journal_entries(raw):
+        if entry is not None:
             state.apply(entry)
-        elif line.strip():
+        else:
             # Whatever this line was, it may have been a write of system that did not finish:
             # count it as one, until a later installation completes.
             damaged += 1
@@ -1677,8 +1688,8 @@ class Journal:
             raise UnitHeld() from None
         try:
             new_file = not path.exists()
-            text = path.read_bytes().decode("utf-8", errors="replace") if not new_file else ""
-            self.state, self.damaged = replay(text)
+            raw = path.read_bytes() if not new_file else b""
+            self.state, self.damaged = replay(raw)
             self.stream = path.open("a", encoding="utf-8")
             if new_file:
                 hand_back(self.stream.fileno())
@@ -1687,7 +1698,7 @@ class Journal:
                 sync_folder(path.parent)
                 if new_folder:
                     sync_folder(path.parent.parent)
-            if text and not text.endswith("\n"):
+            if raw and not raw.endswith(b"\n"):
                 self.stream.write("\n")  # the next entry starts a line of its own
         except BaseException:
             self.release()
