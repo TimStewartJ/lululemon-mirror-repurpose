@@ -26,12 +26,12 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               ``--first-flash PROFILE``. A board without a profile gets a
               hardware report (tools/identify.py), not a flash. The unit must
               run that kernel on the profile's platform: read over ADB while it
-              runs Android, and kept on this computer beside its journal
-              (named by a hash of the serial; a reading that could not be
-              completed replaces it, so an older one never stands), since in
-              fastboot neither can be read. A flash keeps it in the journal
-              too, so a retry in fastboot still knows the unit. In fastboot the
-              plan is never ready without one of them.
+              runs Android and kept in the unit's journal on this computer
+              (named by a hash of the serial), since in fastboot neither can be
+              read. The journal first records that a reading begins, then what
+              it found; only the latest reading counts, so one that could not
+              be completed or kept leaves the unit unknown. In fastboot the plan
+              is never ready without a whole latest reading.
     flash     CHANGES THE UNIT: the plan again, which must answer ready with
               this unit the only one fastboot lists; then, once a person at the
               terminal types the confirmation exactly, the plan's two writes one
@@ -1113,7 +1113,9 @@ def evaluate_profile(system: dict | None, profiles: list[dict], first_flash: str
     profile = found[0]
     name, accepted, observed = profile["id"], profile["install"] is not None, profile["evidence"] == "observed"
     summary = {"id": name, "kernelRelease": release, "platform": profile["match"]["platform"],
-               "evidence": profile["evidence"], "installable": accepted and observed, "firstFlash": False}
+               "evidence": profile["evidence"],
+               "installable": accepted and observed and bool(profile["match"].get("moduleMachine")),
+               "firstFlash": False}
     if not observed:
         stops.append(f"system.img was made for kernel {release}, profile {name}, which comes from an owner's report "
                      "and has not been seen by this project: it gets no flash")
@@ -1150,102 +1152,89 @@ def read_unit(tools: identify.Tools, serial: str) -> dict | None:
     return {"kernelRelease": answers[0], "platform": answers[1]}
 
 
-UNIT_RECORD = "mirror-install-unit/1"
-MAX_UNIT_RECORD = 4096
+UNIT_READING, UNIT_SEEN = "unit reading", "unit seen"
 
 
-def unit_record_path(serial: str) -> pathlib.Path:
-    """Where this computer keeps what a unit said it was the last time it ran Android over USB, beside its
-    journal and named by the same hash of the serial: in fastboot nothing else can tell the board."""
-    return invoking_home() / ".mirror-install" / f"unit-{hashlib.sha256(serial.encode()).hexdigest()[:16]}.json"
-
-
-def write_unit_record(serial: str, seen: dict) -> None:
-    """Keeps what the unit said, also when part of it could not be read (as None): a later reading that
-    could not be completed must not leave an earlier one standing."""
-    path = unit_record_path(serial)
-    made = not path.parent.exists()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if made:
-        hand_back(path.parent)
-        sync_folder(path.parent.parent)  # the folder's name, which the unit's journal will rely on too
-    record = {"schema": UNIT_RECORD, "kernelRelease": seen["kernelRelease"], "platform": seen["platform"],
-              "seenAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
-    descriptor, temporary = tempfile.mkstemp(prefix=".unit-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(record, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-            hand_back(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        pathlib.Path(temporary).unlink(missing_ok=True)
-        raise
-    sync_folder(path.parent)
-
-
-def unit_seen(value) -> dict:
-    """A unit as a record or journal keeps it; raises ValueError unless it is a whole reading."""
-    if not isinstance(value, dict) or value.get("schema", UNIT_RECORD) != UNIT_RECORD:
-        raise ValueError("it is not a record this installer writes")
-    kernel, platform, seen_at = value.get("kernelRelease"), value.get("platform"), value.get("seenAt")
-    if isinstance(seen_at, str) and (kernel is None or platform is None):
-        raise ValueError("the last time this unit ran Android over USB, its kernel or platform could not be read")
-    try:
-        when = datetime.datetime.fromisoformat(seen_at) if isinstance(seen_at, str) else None
-    except ValueError:
-        when = None
-    if not isinstance(kernel, str) or not KERNEL_RELEASE.fullmatch(kernel) or not isinstance(platform, str) \
-            or not PLATFORM.fullmatch(platform) or when is None or when.tzinfo is None:
-        raise ValueError("it is not a record this installer writes")
-    return {"kernelRelease": kernel, "platform": platform, "seenAt": seen_at}
-
-
-def read_unit_record(serial: str) -> dict | None:
-    """The unit's record, or None if there is none; raises ValueError if it cannot be read, is not one,
-    or says the last reading could not be completed."""
-    try:
-        with unit_record_path(serial).open("rb") as stream:
-            raw = stream.read(MAX_UNIT_RECORD + 1)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise ValueError(str(error)) from None
-    try:
-        record = json.loads(raw.decode("utf-8")) if len(raw) <= MAX_UNIT_RECORD else None
-    except ValueError:
-        record = None
-    return unit_seen(record)
-
-
-def journal_unit(journal: pathlib.Path) -> dict | None:
-    """The unit as the last plan of a flash attempt in its journal saw it, or None: a flash keeps it there
-    before any write, so that a retry in fastboot still knows the unit if its record is gone."""
+def journal_unit(journal: pathlib.Path) -> tuple[dict | None, str | None]:
+    """What the unit's journal last saw it run in Android: (the reading, None), or (None, why there is
+    none to go by). Only the latest reading counts: one that began and was not recorded as finished, or
+    could not read the kernel or platform, leaves the unit unknown, and so does a line after it that
+    cannot be read (it may have been a later reading)."""
     try:
         text = journal.read_bytes().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-    found = None
+    except FileNotFoundError:
+        return None, "it has not been seen running Android over USB on this computer"
+    except OSError as error:
+        return None, f"its journal on this computer cannot be read ({safe(str(error))})"
+    last, damaged_after = None, False
     for line in text.splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(entry, dict) and entry.get("event") == "plan" and entry.get("unit") is not None:
-            try:
-                found = unit_seen(entry["unit"])
-            except ValueError:
-                found = None
-    return found
+            entry = None
+        if not isinstance(entry, dict) or not isinstance(entry.get("event"), str):
+            damaged_after = damaged_after or bool(line.strip())
+        elif entry["event"] in (UNIT_READING, UNIT_SEEN):
+            last, damaged_after = entry, False
+    if last is None:
+        return None, "it has not been seen running Android over USB on this computer"
+    if damaged_after:
+        return None, "a line of its journal after its last reading in Android cannot be read"
+    if last["event"] == UNIT_READING:
+        return None, "its last reading in Android did not finish"
+    kernel, platform, at = last.get("kernelRelease"), last.get("platform"), last.get("at")
+    if kernel is None or platform is None:
+        return None, "the last time it ran Android over USB, its kernel or platform could not be read"
+    if not isinstance(kernel, str) or not KERNEL_RELEASE.fullmatch(kernel) or not isinstance(platform, str) \
+            or not PLATFORM.fullmatch(platform) or not isinstance(at, str):
+        return None, "its journal's last reading in Android is not one this installer writes"
+    return {"kernelRelease": kernel, "platform": platform, "seenAt": at}, None
 
 
-def without_android(journal: pathlib.Path, serial: str) -> str:
+def record_unit(tools: identify.Tools, serial: str, journal_path: pathlib.Path, stops: list[str]) -> dict | None:
+    """Reads the unit running Android (``read_unit``) and keeps the reading in its journal: first that a
+    reading begins, then what it found, each synced before the next step, so that a reading that is
+    not kept whole never leaves an earlier one standing. None (and a Stop) if the journal cannot be
+    used; then the unit was not read, or its reading is not kept."""
+    try:
+        journal = Journal(journal_path, serial)
+    except UnitHeld:
+        stops.append("Another installer stage on this computer holds this unit's journal: wait for it to end")
+        return None
+    except (OSError, ValueError) as error:
+        stops.append(f"This unit's journal {journal_path} cannot be used ({safe(str(error))}), so its reading "
+                     "cannot be kept for the fastboot stages")
+        return None
+    try:
+        journal.record(UNIT_READING)
+        seen = read_unit(tools, serial)
+        journal.record(UNIT_SEEN, kernelRelease=seen["kernelRelease"], platform=seen["platform"])
+        return seen
+    except OSError as error:
+        stops.append(f"This unit's reading could not be kept in its journal {journal_path} "
+                     f"({safe(str(error))}): the fastboot stages will not go by it")
+        return None
+    finally:
+        journal.release()
+
+
+def without_android(journal: pathlib.Path) -> str:
     """What to do when the unit's kernel is not known in fastboot: start Android to read it, unless its
-    journal shows a write that may not have finished."""
-    if journal_installation(serial, journal)[1] in ("unfinished", "damaged"):
-        return ("its journal on this computer shows a write that may not have finished, so do not start Android: "
-                "keep the unit in fastboot and Stop (getting-started-silvering.md, If it does not start)")
+    journal shows (or cannot rule out) a write that may not have finished."""
+    try:
+        # As the flash stage replays it: a line that cannot be read counts as a write of system that may
+        # not have finished, until a later installation completes.
+        state, _ = replay(journal.read_bytes().decode("utf-8", errors="replace"))
+        safe_to_start = UNKNOWN not in state.partitions.values() \
+            and (state.partitions[WRITABLE[0]] != WRITTEN or state.partitions[WRITABLE[1]] == WRITTEN)
+    except FileNotFoundError:
+        safe_to_start = True
+    except OSError:
+        safe_to_start = False
+    if not safe_to_start:
+        return ("its journal on this computer shows a write that may not have finished, or cannot be read, so do "
+                "not start Android: keep the unit in fastboot and Stop (getting-started-silvering.md, If it does "
+                "not start)")
     return ("run this stage once with the unit running Android over USB (getting-started-silvering.md, stage 8), "
             "then come back to fastboot")
 
@@ -1273,9 +1262,11 @@ def make_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None, f
 
 
 def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None, first_flash: str | None = None,
-                 journal_of: Callable[[str], pathlib.Path] | None = None) -> tuple[dict, list[str], dict]:
+                 journal_of: Callable[[str], pathlib.Path] | None = None,
+                 read_android: bool = True) -> tuple[dict, list[str], dict]:
     """The plan, with what the folder held and each image as checked (for ``unchanged``). ``journal_of``
-    gives the unit's journal (by default the one in the home folder)."""
+    gives the unit's journal (by default the one in the home folder); ``read_android`` is False for the
+    flash stage, which holds that journal and goes on only in fastboot."""
     journal_of = journal_of or default_journal
     stops: list[str] = []
     unresolved: list[str] = []
@@ -1300,17 +1291,10 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
             except RuntimeError as error:
                 stops.append(str(error))
         journal = journal_of(found)
-        try:
-            seen = read_unit_record(found)
-            if seen is None:
-                seen = journal_unit(journal)
-                if seen is None:
-                    unresolved.append("This unit has not been seen running Android over USB on this computer, and "
-                                      f"in fastboot its kernel cannot be read: {without_android(journal, found)}")
-        except ValueError as error:
-            unresolved.append(f"This unit's record on this computer cannot be used ({safe(str(error))}): "
-                              f"{without_android(journal, found)}")
-        if seen:
+        seen, why = journal_unit(journal)
+        if seen is None:
+            unresolved.append(f"In fastboot this unit's kernel cannot be read, and {why}: {without_android(journal)}")
+        else:
             compare_unit(seen, images.get("system"), profile, f"ran Android ({seen['seenAt']}) with", stops,
                          profile_notes)
     elif state == "none":
@@ -1318,17 +1302,13 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
     else:
         unresolved.append("The unit is running Android. This stage does not restart it: power it off, then "
                           "hold VOL- while powering it on, which also shows the way back works by hand")
-        if state == "android":
-            seen = read_unit(tools, found)
-            try:
-                write_unit_record(found, seen)
-            except OSError as error:
-                unresolved.append(f"What this unit runs could not be recorded for the fastboot stages: "
-                                  f"{safe(str(error))}")
-            if seen["kernelRelease"] is None or seen["platform"] is None:
-                unresolved.append("The unit's kernel release or platform could not be read over ADB (uname -r, "
-                                  "getprop ro.board.platform); until both are, fastboot stages are not ready")
-            compare_unit(seen, images.get("system"), profile, "runs", stops, profile_notes)
+        if state == "android" and read_android:
+            seen = record_unit(tools, found, journal_of(found), stops)
+            if seen is not None:
+                if seen["kernelRelease"] is None or seen["platform"] is None:
+                    unresolved.append("The unit's kernel release or platform could not be read over ADB (uname -r, "
+                                      "getprop ro.board.platform); until both are, fastboot stages are not ready")
+                compare_unit(seen, images.get("system"), profile, "runs", stops, profile_notes)
     notes = profile_notes + evaluate_plan(images, sizes, stops, unresolved)
     userdata_command = None
     if "userdata" in sizes and "userdata" not in images and USERDATA_RANGE[0] <= sizes["userdata"] <= USERDATA_RANGE[1]:
@@ -1610,6 +1590,24 @@ class UnitHeld(Exception):
     """Another flash stage on this computer holds the unit."""
 
 
+def replay(text: str) -> tuple[UnitState, int]:
+    """A journal's lines replayed into what the unit holds, and how many lines could not be read."""
+    state, damaged = UnitState(), 0
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        if isinstance(entry, dict) and isinstance(entry.get("event"), str):
+            state.apply(entry)
+        elif line.strip():
+            # Whatever this line was, it may have been a write of system that did not finish:
+            # count it as one, until a later installation completes.
+            damaged += 1
+            state.apply({"event": "write", "partition": WRITABLE[0]})
+    return state, damaged
+
+
 def lock(handle, release: bool = False) -> None:
     """Takes (or gives back) an exclusive lock on an open file; raises OSError if another process holds it."""
     if os.name == "nt":
@@ -1651,18 +1649,7 @@ class Journal:
         try:
             new_file = not path.exists()
             text = path.read_bytes().decode("utf-8", errors="replace") if not new_file else ""
-            for line in text.splitlines():
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    entry = None
-                if isinstance(entry, dict) and isinstance(entry.get("event"), str):
-                    self.state.apply(entry)
-                elif line.strip():
-                    # Whatever this line was, it may have been a write of system that did not finish:
-                    # count it as one, until a later installation completes.
-                    self.damaged += 1
-                    self.state.apply({"event": "write", "partition": WRITABLE[0]})
+            self.state, self.damaged = replay(text)
             self.stream = path.open("a", encoding="utf-8")
             if new_file:
                 hand_back(self.stream.fileno())
@@ -2017,7 +2004,8 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
                 raise Stop("another fastboot program may be running on this computer, perhaps one left by an "
                            "earlier run that was stopped: wait until none is")
             tools = recording(tools, journal, serial)
-            result, names, images = checked_plan(tools, folder, serial, first_flash, lambda _: journal_path)
+            result, names, images = checked_plan(tools, folder, serial, first_flash, lambda _: journal_path,
+                                                 read_android=False)
             print_plan(result, show_writes=False)
             journal.record("plan", verdict=result["verdict"], stops=result["stops"],
                            unresolved=result["unresolved"], images=result["images"],

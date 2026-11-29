@@ -277,7 +277,11 @@ def match_profile(report: dict, profiles: list[dict]) -> dict:
             )
         if found["install"] is None:
             notes.append("No Silvering image has been accepted for this profile yet, so it cannot be installed.")
-    installable = bool(found and found["install"] is not None and found["evidence"] == "observed")
+        elif not found["match"].get("moduleMachine"):
+            notes.append("This profile does not say which modules its kernel loads (match.moduleMachine), so it "
+                         "cannot be installed.")
+    installable = bool(found and found["install"] is not None and found["evidence"] == "observed"
+                       and found["match"].get("moduleMachine"))
     return {
         "profile": found["id"] if found else None,
         "evidence": found["evidence"] if found else None,

@@ -356,10 +356,10 @@ python tools\install.py plan --images $images --serial $serial
 **Expected:** exit 4 with the line `This unit runs kernel ... on platform
 ..., the kernel system.img was made for`. A `Stop` line (such as `holds
 another board's files`): **Stop**. In fastboot neither the kernel nor the
-platform can be read, so `plan` keeps what it read here on this computer,
-beside the unit's journal (`~\.mirror-install`, named by a hash of the
-serial), and in fastboot `plan` and `flash` go on only for a unit recorded
-running the image's kernel.
+platform can be read, so `plan` keeps what it read in the unit's journal on
+this computer (`~\.mirror-install`, named by a hash of the serial), and in
+fastboot `plan` and `flash` go on only if the latest reading there ran the
+image's kernel.
 
 **The way back, by hand.** Show now that fastboot can be reached without ADB,
 because a Silvering that does not start offers no ADB. Power the unit off,
