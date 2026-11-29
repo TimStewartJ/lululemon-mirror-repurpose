@@ -353,10 +353,13 @@ for:
 python tools\install.py plan --images $images --serial $serial
 ```
 
-**Expected:** exit 4 with the line `This unit runs kernel ..., the kernel
-system.img was made for`. A `Stop` line (such as `holds another board's
-files`): **Stop**. In fastboot the kernel cannot be read, so this is the one
-check that ties this unit to the image.
+**Expected:** exit 4 with the line `This unit runs kernel ... on platform
+..., the kernel system.img was made for`. A `Stop` line (such as `holds
+another board's files`): **Stop**. In fastboot neither the kernel nor the
+platform can be read, so `plan` keeps what it read here on this computer,
+beside the unit's journal (`~\.mirror-install`, named by a hash of the
+serial), and in fastboot `plan` and `flash` go on only for a unit recorded
+running the image's kernel.
 
 **The way back, by hand.** Show now that fastboot can be reached without ADB,
 because a Silvering that does not start offers no ADB. Power the unit off,
@@ -367,8 +370,10 @@ fastboot devices
 fastboot -s $serial reboot
 ```
 
-`fastboot devices` must list the unit, and `reboot` must bring the factory
-Android back. **Stop** if either fails. Then power it off again and hold VOL-
+`fastboot devices` must list the unit under the same serial `adb devices`
+gave (`$serial`): the installer knows the unit in fastboot by it. If the
+serial differs, or `reboot` does not bring the factory Android back:
+**Stop**. Then power it off again and hold VOL-
 while powering it on: it stays in fastboot for the next stages.
 
 ## 9. Plan and the userdata image
@@ -556,9 +561,9 @@ stays in fastboot.
 This guide is a draft of the M5 installer's guide. Today these steps are by
 hand, and the installer will take them over:
 
-- `plan` and `flash` check the image's profile, and the unit's kernel only
-  while it runs Android (stage 8); nothing yet checks that the image was
-  built from this unit's own files.
+- `plan` and `flash` check the image's profile and that the unit was seen
+  running its kernel (stage 8); nothing yet checks that the image was built
+  from this unit's own files.
 - Copying the board's files (stage 4) and building the image (stages 5 and
   6) are commands you run yourself.
 - Stage 8's storage check, stage 12 and stage 13.
