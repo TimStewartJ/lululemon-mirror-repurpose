@@ -995,7 +995,7 @@ class Plan(unittest.TestCase):
         for what, after in (("bytes that are not UTF-8", b'{"at": "x", "event": "unit s\xffen"}\n'),
                             ("an event no journal holds", b'{"at": "x", "event": "unit seeX"}\n'),
                             ("a known event with bytes that are not UTF-8", b'{"at": "x", "event": "read", "output": "\xff"}\n'),
-                            ("a list", b"[]\n")):
+                            ("a list", b"[]\n"), ("an event that is a list", b'{"event": []}\n')):
             with self.subTest(what):
                 seen_in_journal(self.journal)
                 with self.journal.open("ab") as stream:
@@ -1061,6 +1061,10 @@ class Plan(unittest.TestCase):
                                                         "outcome": install.WRITTEN}]),
                             ("a write naming no partition", [{"event": "write"}]),
                             ("a write naming a list", [{"event": "write", "partition": ["system"]}]),
+                            ("a write whose event name was damaged", [{"event": "flash stage"},
+                                                                      {"event": "plan", "images": images},
+                                                                      {"event": "writd", "partition": "system"}]),
+                            ("an event that is a list", [{"event": []}]),
                             ("a line that cannot be read", ["{cut"])):
             with self.subTest(what):
                 self.journal.write_text("".join((line if isinstance(line, str) else json.dumps(line)) + "\n"
