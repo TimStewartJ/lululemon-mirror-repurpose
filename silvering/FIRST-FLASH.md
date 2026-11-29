@@ -170,8 +170,11 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    3.10.49-perf-g52cbf28 on platform msm8916, the kernel system.img was made
    for` (exit 4). A Stop: **Stop**. In fastboot neither can be read, so it
    keeps them on this computer beside the unit's journal, named by the same
-   hash of the serial; in fastboot `plan` and `flash` are never ready without
-   that record, and Stop if it names another kernel. This rests on fastboot
+   hash of the serial (a reading that could not be completed replaces an
+   earlier one); `flash` also keeps them in the journal before any write, so
+   a retry in fastboot knows the unit without starting Android. In fastboot
+   `plan` and `flash` are never ready without one of them, and Stop if it
+   names another kernel. This rests on fastboot
    listing the unit under the serial ADB gave (CAF's bootloader gives both
    from the eMMC's serial number; step 3 checks it).
 

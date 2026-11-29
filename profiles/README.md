@@ -32,9 +32,12 @@ other profile is `reported`, so nothing can be installed yet.
 `tools/install.py plan` and `flash` hold every image to this. They read the
 kernel an image was made for from the vermagic of its Wi-Fi module
 (`/system/lib/modules/wlan.ko`) and refuse it unless that kernel is an
-`observed` profile's with an accepted image. The one exception is that
-profile's first flash, which must be named with `--first-flash <profile>`
-(the maintainer's runbook, [FIRST-FLASH.md](../silvering/FIRST-FLASH.md)).
+`observed` profile's with an accepted image, and the module is built for the
+machine the profile names in `match.moduleMachine` (`aarch64` or `arm`, from
+the ELF header of the unit's own `wlan.ko`; a profile without it gets no
+image). The one exception is that profile's first flash, which must be named
+with `--first-flash <profile>` (the maintainer's runbook,
+[FIRST-FLASH.md](../silvering/FIRST-FLASH.md)).
 
 ## Identify a unit
 
