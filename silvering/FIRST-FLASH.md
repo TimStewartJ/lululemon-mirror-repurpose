@@ -165,10 +165,15 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 
    **Image and unit.** `python tools\install.py plan --images <folder>
    --serial <serial> --first-flash msm8916-g52cbf28` with the unit still in
-   Android reads its kernel release (`uname -r`, nothing else) and must
-   print `This unit runs kernel 3.10.49-perf-g52cbf28, the kernel system.img
-   was made for` (exit 4). A Stop: **Stop**. In fastboot the kernel cannot be
-   read, so this is the check that ties the unit to the image.
+   Android reads its kernel release and platform (`uname -r`, `getprop
+   ro.board.platform`, nothing else) and must print `This unit runs kernel
+   3.10.49-perf-g52cbf28 on platform msm8916, the kernel system.img was made
+   for` (exit 4). A Stop: **Stop**. In fastboot neither can be read, so it
+   keeps them on this computer beside the unit's journal, named by the same
+   hash of the serial; in fastboot `plan` and `flash` are never ready without
+   that record, and Stop if it names another kernel. This rests on fastboot
+   listing the unit under the serial ADB gave (CAF's bootloader gives both
+   from the eMMC's serial number; step 3 checks it).
 
    **Thermal protection (Stop until shown).** Silvering has no
    `thermal-engine`. The factory's does not stay up (above), but it may set
@@ -209,7 +214,8 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    off if any zone passes 90 °C (a zone reports degrees or thousandths of a
    degree) or if a reading cannot be taken.
 3. **Fastboot by hand.** Power off, hold VOL- while powering on;
-   `fastboot devices` shows the unit. Then:
+   `fastboot devices` shows the unit, under the same serial `adb devices`
+   gave in step 1 (**Stop** if not: the installer knows the unit by it). Then:
 
    ```sh
    fastboot -s <serial> getvar partition-size:system
@@ -266,8 +272,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    this step: it runs the plan again and goes on only on `ready` with this
    unit the only one `fastboot devices` lists, shows the two writes with each
    image's sha256, lists what it cannot check itself (the last gate over ADB,
-   the thermal review, the unit's kernel checked in Android, the way back by
-   hand, the approved unread list), and
+   the thermal review, the way back by hand, the approved unread list), and
    writes nothing until a person at the terminal types exactly `write system
    and userdata` (without a terminal it never asks). It then copies both
    images into a new folder beside the images folder, hashing each copy and

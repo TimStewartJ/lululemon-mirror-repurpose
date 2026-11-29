@@ -459,19 +459,21 @@ VERMAGIC = f"{KERNEL} SMP preempt mod_unload modversions aarch64"
 WLAN_TARGET = "/system/lib/modules/pronto/pronto_wlan.ko"
 
 
-def module(vermagic=VERMAGIC, elf_class=2, modinfo=1, vermagics=1) -> bytes:
+def module(vermagic=VERMAGIC, elf_class=2, modinfo=1, vermagics=1, machine=None, kind=1, terminated=True) -> bytes:
     """A little-endian ELF kernel module as a kernel build leaves it: ``modinfo`` .modinfo sections, each
-    with ``vermagics`` vermagic strings."""
-    info = b"license=GPL v2\0" + f"vermagic={vermagic}\0".encode() * vermagics + b"name=wlan\0"
+    with ``vermagics`` vermagic strings (the last one without its NUL unless ``terminated``)."""
+    info = b"license=GPL v2\0name=wlan\0" + f"vermagic={vermagic}\0".encode() * vermagics
+    info = info if terminated else info[:-1]
     names = b"\0.shstrtab\0.modinfo\0"
     header, entry = (64, "<IIQQQQIIQQ") if elf_class == 2 else (52, "<10I")
     headers_at = header + len(info) + len(names)
     sections = [(0, 0, 0, 0), (1, 3, header + len(info), len(names))] + [(11, 1, header, len(info))] * modinfo
-    table = b"".join(struct.pack(entry, name, kind, 0, 0, offset, size, 0, 0, 1, 0)
-                     for name, kind, offset, size in sections)
+    table = b"".join(struct.pack(entry, name, section, 0, 0, offset, size, 0, 0, 1, 0)
+                     for name, section, offset, size in sections)
     layout = "<HHIQQQIHHHHHH" if elf_class == 2 else "<HHIIIIIHHHHHH"
+    machine = (183 if elf_class == 2 else 40) if machine is None else machine
     elf = b"\x7fELF" + bytes([elf_class, 1, 1]) + bytes(9) + struct.pack(
-        layout, 1, 183, 1, 0, 0, headers_at, 0, header, 0, 0, struct.calcsize(entry), len(sections), 1)
+        layout, kind, machine, 1, 0, 0, headers_at, 0, header, 0, 0, struct.calcsize(entry), len(sections), 1)
     return elf + info + names + table
 
 
@@ -504,6 +506,8 @@ PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "
            "sources": ["test"], "board": {"labels": [], "soc": "test"},
            "match": {"kernelRelease": KERNEL, "platform": "msm8916"}, "mirrorOsVersions": [],
            "install": {"accepted": "test"}, "notes": ""}
+REAL_BOARD_PROFILES = install.board_profiles
+REAL_UNIT_RECORD_PATH = install.unit_record_path
 
 
 def use_profiles(test: unittest.TestCase, *profiles: dict) -> None:
@@ -512,9 +516,23 @@ def use_profiles(test: unittest.TestCase, *profiles: dict) -> None:
     test.addCleanup(patcher.stop)
 
 
+def keep_unit_records(test: unittest.TestCase, seen=None) -> pathlib.Path:
+    """Unit records in a folder of the test's own (never the home folder), with one for SERIAL saying it ran
+    ``seen`` (by default the test kernel on msm8916; none if False)."""
+    folder = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, folder)
+    patcher = unittest.mock.patch.object(install, "unit_record_path", lambda serial: folder / f"unit-{serial}.json")
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    if seen is not False:
+        install.write_unit_record(SERIAL, seen or {"kernelRelease": KERNEL, "platform": "msm8916"})
+    return folder
+
+
 class Plan(unittest.TestCase):
     def setUp(self):
         use_profiles(self, PROFILE)
+        self.records = keep_unit_records(self)
 
     def folder(self, files, hashes=True):
         directory = pathlib.Path(tempfile.mkdtemp())
@@ -526,7 +544,7 @@ class Plan(unittest.TestCase):
         return directory
 
     def unit(self, sizes=None, version=install.FASTBOOT_VERSION, adb="", fastboot=f"{SERIAL}\tfastboot\n",
-             kernel=(0, f"{KERNEL}\r\n")):
+             kernel=(0, f"{KERNEL}\r\n"), platform=(0, "msm8916\r\n")):
         sizes = {"system": "0x0000000000040000", "userdata": f"{USERDATA_PARTITION:x}"} if sizes is None else sizes
         asked = []
 
@@ -536,6 +554,8 @@ class Plan(unittest.TestCase):
             if tool == "adb":
                 if rest == ["-s", SERIAL, "shell", "uname", "-r"]:
                     return kernel[0], kernel[1], ""
+                if rest == ["-s", SERIAL, "shell", "getprop", "ro.board.platform"]:
+                    return platform[0], platform[1], ""
                 self.assertEqual(rest, ["devices"])
                 return 0, "List of devices attached\n" + adb, ""
             self.assertTrue(tool.endswith(("fastboot", "fastboot.exe")), tool)
@@ -558,7 +578,8 @@ class Plan(unittest.TestCase):
         result = install.make_plan(tools, folder, None, first_flash)
         for arguments in asked:
             # Nothing but questions reaches the unit.
-            self.assertTrue(arguments[1:] in (["devices"], ["--version"], ["-s", SERIAL, "shell", "uname", "-r"])
+            self.assertTrue(arguments[1:] in (["devices"], ["--version"], ["-s", SERIAL, "shell", "uname", "-r"],
+                                              ["-s", SERIAL, "shell", "getprop", "ro.board.platform"])
                             or arguments[3] == "getvar", arguments)
         return result
 
@@ -784,13 +805,15 @@ class Plan(unittest.TestCase):
     def test_the_image_is_made_for_the_kernel_its_wifi_module_names(self):
         result = self.plan()
         self.assertEqual(result["verdict"], install.READY, result)
-        self.assertEqual(result["profile"], {"id": "msm8916-gtest", "kernelRelease": KERNEL, "evidence": "observed",
-                                             "installable": True, "firstFlash": False})
+        self.assertEqual(result["profile"], {"id": "msm8916-gtest", "kernelRelease": KERNEL, "platform": "msm8916",
+                                             "evidence": "observed", "installable": True, "firstFlash": False})
         system = result["images"]["system"]
         self.assertEqual((system["kernelRelease"], system["vermagic"], system["module"]),
                          (KERNEL, VERMAGIC, "/system/lib/modules/pronto/pronto_wlan.ko"))
         for what, image in {"a relative link": system_image(target="pronto/pronto_wlan.ko"),
-                            "a 32-bit module": system_image(module(elf_class=1))}.items():
+                            "a link back up and down": system_image(target="../modules/./pronto/pronto_wlan.ko"),
+                            "doubled slashes": system_image(target="//system//lib/modules/pronto//pronto_wlan.ko"),
+                            "a 32-bit ARM module": system_image(module(elf_class=1))}.items():
             with self.subTest(what):
                 result = self.plan({"system.img": image, "userdata.img": USERDATA})
                 self.assertEqual(result["verdict"], install.READY, result)
@@ -799,12 +822,22 @@ class Plan(unittest.TestCase):
     def test_an_image_whose_kernel_cannot_be_told_is_a_stop(self):
         bad = {"no wlan.ko": (system_image(target=None), "holds no /system/lib/modules/wlan.ko"),
                "a link out of /system": (system_image(target="/vendor/lib/modules/wlan.ko"), "links outside"),
-               "a link above the root": (system_image(target="../../../../wlan.ko"), "links outside"),
+               "a link to /systemx": (system_image(target="/systemx/lib/modules/pronto/pronto_wlan.ko"),
+                                      "links outside"),
+               "a link above the root": (system_image(target="../../../../wlan.ko"), "leads above /system"),
                "a link to itself": (system_image(target="wlan.ko"), "more than 8 links"),
+               "a link to a folder": (system_image(target="pronto"), "is a folder"),
+               "a file with a slash after it": (system_image(target=WLAN_TARGET + "/"), "is not a folder"),
+               "a file with .. after it": (system_image(target="pronto/pronto_wlan.ko/../pronto_wlan.ko"),
+                                           "is not a folder"),
                "no ELF file": (system_image(b"not a module" * 8), "not an ELF file"),
+               "a module for another machine": (system_image(module(machine=62)), "not a relocatable ARM module"),
+               "a 64-bit file marked ARM": (system_image(module(machine=40)), "not a relocatable ARM module"),
+               "a shared object": (system_image(module(kind=3)), "not a relocatable ARM module"),
                "no .modinfo": (system_image(module(modinfo=0)), "0 .modinfo sections"),
                "two .modinfo": (system_image(module(modinfo=2)), "2 .modinfo sections"),
                "two vermagics": (system_image(module(vermagics=2)), "2 vermagic strings"),
+               "a vermagic not ended in its section": (system_image(module(terminated=False)), "0 vermagic strings"),
                "no release": (system_image(module(vermagic=" SMP preempt")), "does not begin with a kernel release")}
         for what, (image, reason) in bad.items():
             with self.subTest(what):
@@ -834,6 +867,8 @@ class Plan(unittest.TestCase):
                 self.assertEqual(len(result["stops"]), 1, result["stops"])
                 self.assertIn(reason, result["stops"][0])
                 self.assertEqual(result["writes"], [])
+        with unittest.mock.patch.object(install, "board_profiles", return_value=[{**PROFILE, "evidence": "reported"}]):
+            self.assertFalse(self.plan()["profile"]["installable"])
         with unittest.mock.patch.object(install, "board_profiles", return_value=[first]):
             result = self.plan(first_flash="msm8916-gtest")
         self.assertEqual(result["verdict"], install.READY, result)
@@ -841,25 +876,74 @@ class Plan(unittest.TestCase):
         self.assertIn("FIRST FLASH", result["notes"][0])
         self.assertIn("/units/msm8916-gtest/ramdisk/", self.plan({"system.img": SYSTEM})["userdataCommand"])
 
-    def test_a_unit_running_android_must_run_the_kernel_the_image_was_made_for(self):
+    def test_a_unit_running_android_must_run_the_kernel_the_image_was_made_for_and_is_recorded(self):
+        (self.records / f"unit-{SERIAL}.json").unlink()
         running = {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}
         result = self.plan(**running)
         self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-        self.assertEqual(result["unitKernel"], KERNEL)
-        self.assertIn(f"This unit runs kernel {KERNEL}, the kernel system.img was made for", result["notes"])
-        result = self.plan(kernel=(0, "3.10.49-perf-g52cbf28\n"), **running)
-        self.assertEqual(result["verdict"], install.STOP, result)
-        self.assertIn("another board's files", result["stops"][0])
+        self.assertEqual((result["unit"]["kernelRelease"], result["unit"]["platform"]), (KERNEL, "msm8916"))
+        self.assertIn(f"This unit runs kernel {KERNEL} on platform msm8916, the kernel system.img was made for",
+                      result["notes"])
+        self.assertEqual(install.read_unit_record(SERIAL)["kernelRelease"], KERNEL)
+        for what, unit, reason in (("another kernel", {"kernel": (0, "3.10.49-perf-g52cbf28\n")}, "another board's"),
+                                   ("another platform", {"platform": (0, "msm8996\n")}, "is for platform msm8916")):
+            with self.subTest(what):
+                result = self.plan(**unit, **running)
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertIn(reason, result["stops"][0])
         for answer in ((1, ""), (0, "uname: not found\n"), (0, "")):
             with self.subTest(answer=answer):
+                (self.records / f"unit-{SERIAL}.json").unlink(missing_ok=True)
                 result = self.plan(kernel=answer, **running)
                 self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-                self.assertIsNone(result["unitKernel"])
+                self.assertIsNone(result["unit"])
                 self.assertTrue(any("uname -r" in item for item in result["unresolved"]), result)
+                self.assertIsNone(install.read_unit_record(SERIAL))
         tools, asked = self.unit(fastboot="", adb=f"{SERIAL}\tunauthorized\n")
         install.make_plan(tools, self.folder({"system.img": SYSTEM}), None)
         self.assertNotIn("shell", [word for arguments in asked for word in arguments])
-        self.assertTrue(any("cannot be read" in note for note in self.plan()["notes"]))
+
+    def test_in_fastboot_only_a_unit_seen_running_the_images_kernel_is_ready(self):
+        result = self.plan()
+        self.assertEqual(result["verdict"], install.READY, result)
+        self.assertTrue(any(note.startswith("This unit ran Android (") and f"with kernel {KERNEL} on platform "
+                            "msm8916, the kernel system.img was made for" in note for note in result["notes"]), result)
+        install.write_unit_record(SERIAL, {"kernelRelease": "3.10.49-perf-g52cbf28", "platform": "msm8916"})
+        result = self.plan()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("another board's files", result["stops"][0])
+        self.assertEqual(result["writes"], [])
+        record = self.records / f"unit-{SERIAL}.json"
+        for what, content in (("none", None), ("not JSON", b"{"), ("another schema", b'{"schema": "x"}'),
+                              ("too long", b" " * 5000)):
+            with self.subTest(what):
+                record.unlink(missing_ok=True)
+                if content is not None:
+                    record.write_bytes(content)
+                result = self.plan()
+                self.assertEqual(result["verdict"], install.INCOMPLETE, result)
+                self.assertEqual(result["writes"], [])
+                self.assertTrue(any("running Android over USB" in item for item in result["unresolved"]), result)
+        # The real record lies beside the unit's journal, named by the same hash, never by the serial.
+        self.assertEqual(REAL_UNIT_RECORD_PATH(SERIAL).parent, install.default_journal(SERIAL).parent)
+        self.assertNotIn(SERIAL, str(REAL_UNIT_RECORD_PATH(SERIAL)))
+
+    def test_profiles_that_do_not_fit_their_schema_are_a_stop(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for what, content in (("install false", json.dumps({**PROFILE, "install": False})),
+                              ("no match", json.dumps({key: value for key, value in PROFILE.items() if key != "match"})),
+                              ("not JSON", "{")):
+            with self.subTest(what), unittest.mock.patch.object(install, "board_profiles", REAL_BOARD_PROFILES), \
+                    unittest.mock.patch.object(identify, "PROFILES", folder):
+                (folder / "msm8916-gtest.json").write_text(content, encoding="utf-8")
+                result = self.plan(first_flash="msm8916-gtest")
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertTrue(any("board profiles cannot be used" in stop for stop in result["stops"]), result)
+                self.assertIsNone(result["profile"])
+        profiles = {profile["id"]: profile for profile in REAL_BOARD_PROFILES()}
+        self.assertEqual((profiles["msm8916-g52cbf28"]["evidence"], profiles["msm8916-g52cbf28"]["install"]),
+                         ("observed", None))
 
 
 def step(message, answer):
@@ -891,6 +975,7 @@ class Flash(unittest.TestCase):
         self.default_journal = install.default_journal
         install.SILENCED.clear()
         use_profiles(self, PROFILE)
+        keep_unit_records(self)
         patcher = unittest.mock.patch.object(install, "default_journal",
                                              side_effect=AssertionError("the home journal was used"))
         patcher.start()
@@ -1005,6 +1090,21 @@ class Flash(unittest.TestCase):
                       prompts[0])
         plan = [entry for entry in self.entries() if entry["event"] == "plan"][0]
         self.assertEqual(plan["profile"]["firstFlash"], True)
+
+    def test_the_copy_fastboot_sends_must_name_the_kernel_the_gate_passed(self):
+        real, calls = install.image_kernel, []
+
+        def changed_after_the_check(file_system):
+            found = real(file_system)
+            calls.append(found)
+            return found if len(calls) == 1 else {**found, "kernelRelease": "3.10.49-perf-gother"}
+
+        with unittest.mock.patch.object(install, "image_kernel", changed_after_the_check):
+            code, printed, prompts = self.flash()
+        self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.sent, [])
+        self.assertIn("was made for kernel 3.10.49-perf-gother, not", printed)
 
     def test_nothing_is_written_without_the_exact_words(self):
         for typed in ("", "yes", "write system", "WRITE SYSTEM AND USERDATA", f" {install.CONFIRMATION}",
