@@ -507,8 +507,9 @@ PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "
            "match": {"kernelRelease": KERNEL, "platform": "msm8916", "moduleMachine": "aarch64"}, "mirrorOsVersions": [],
            "install": {"accepted": "test"}, "notes": ""}
 REAL_BOARD_PROFILES = install.board_profiles
-REAL_UNIT_RECORD_PATH = install.unit_record_path
 REAL_DEFAULT_JOURNAL = install.default_journal
+REAL_JOURNAL_UNIT = install.journal_unit
+SEEN = {"kernelRelease": KERNEL, "platform": "msm8916"}
 
 
 def use_profiles(test: unittest.TestCase, *profiles: dict) -> None:
@@ -517,27 +518,27 @@ def use_profiles(test: unittest.TestCase, *profiles: dict) -> None:
     test.addCleanup(patcher.stop)
 
 
-def keep_unit_records(test: unittest.TestCase, seen=None) -> pathlib.Path:
-    """Unit records in a folder of the test's own (never the home folder), with one for SERIAL saying it ran
-    ``seen`` (by default the test kernel on msm8916; none if False)."""
-    folder = pathlib.Path(tempfile.mkdtemp())
-    test.addCleanup(shutil.rmtree, folder)
-    patcher = unittest.mock.patch.object(install, "unit_record_path", lambda serial: folder / f"unit-{serial}.json")
-    patcher.start()
-    test.addCleanup(patcher.stop)
-    if seen is not False:
-        install.write_unit_record(SERIAL, seen or {"kernelRelease": KERNEL, "platform": "msm8916"})
-    return folder
+def seen_in_journal(journal: pathlib.Path, finished=True, **seen) -> None:
+    """Adds a reading of the unit in Android to its journal, as `plan` keeps it: by default the test
+    kernel on msm8916; not ``finished``, only that it began."""
+    lines = [{"at": "2026-11-29T17:00:00+00:00", "event": install.UNIT_READING}]
+    if finished:
+        lines.append({"at": "2026-11-29T17:00:01+00:00", "event": install.UNIT_SEEN, **SEEN, **seen})
+    with journal.open("a", encoding="utf-8") as stream:
+        stream.write("".join(json.dumps(line) + "\n" for line in lines))
 
 
 class Plan(unittest.TestCase):
     def setUp(self):
         use_profiles(self, PROFILE)
-        self.records = keep_unit_records(self)
+        self.journals = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.journals)
         patcher = unittest.mock.patch.object(install, "default_journal",
-                                             lambda serial: self.records / f"flash-{serial}.jsonl")
+                                             lambda serial: self.journals / f"flash-{serial}.jsonl")
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.journal = install.default_journal(SERIAL)
+        seen_in_journal(self.journal)
 
     def folder(self, files, hashes=True):
         directory = pathlib.Path(tempfile.mkdtemp())
@@ -895,15 +896,18 @@ class Plan(unittest.TestCase):
         self.assertIn("FIRST FLASH", result["notes"][0])
         self.assertIn("/units/msm8916-gtest/ramdisk/", self.plan({"system.img": SYSTEM})["userdataCommand"])
 
-    def test_a_unit_running_android_must_run_the_kernel_the_image_was_made_for_and_is_recorded(self):
-        (self.records / f"unit-{SERIAL}.json").unlink()
+    def test_a_unit_running_android_must_run_the_kernel_the_image_was_made_for_and_is_kept_in_its_journal(self):
+        self.journal.unlink()
         running = {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}
         result = self.plan(**running)
         self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-        self.assertEqual((result["unit"]["kernelRelease"], result["unit"]["platform"]), (KERNEL, "msm8916"))
+        self.assertEqual(result["unit"], SEEN)
         self.assertIn(f"This unit runs kernel {KERNEL} on platform msm8916, the kernel system.img was made for",
                       result["notes"])
-        self.assertEqual(install.read_unit_record(SERIAL)["kernelRelease"], KERNEL)
+        entries = [json.loads(line) for line in self.journal.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([entry["event"] for entry in entries], [install.UNIT_READING, install.UNIT_SEEN])
+        self.assertNotIn(SERIAL, self.journal.read_text(encoding="utf-8"))
+        self.assertEqual(install.journal_unit(self.journal)[0]["kernelRelease"], KERNEL)
         cases = (("another kernel", {"kernel": (0, "3.10.49-perf-g52cbf28\n")}, "another board's"),
                  ("another kernel, its platform unread", {"kernel": (0, "3.10.0+\n"), "platform": (0, "\n")},
                   "another board's"),
@@ -917,81 +921,96 @@ class Plan(unittest.TestCase):
                 self.assertIn(reason, result["stops"][0])
         for answer in ({"kernel": (1, "")}, {"kernel": (0, "uname: not found\n")}, {"platform": (0, "\n\n")}):
             with self.subTest(answer=answer):
-                install.write_unit_record(SERIAL, {"kernelRelease": KERNEL, "platform": "msm8916"})
+                seen_in_journal(self.journal)
                 result = self.plan(**answer, **running)
                 self.assertEqual(result["verdict"], install.INCOMPLETE, result)
                 self.assertTrue(any("uname -r" in item for item in result["unresolved"]), result)
                 # The earlier, whole reading no longer stands for the unit in fastboot.
-                with self.assertRaises(ValueError) as raised:
-                    install.read_unit_record(SERIAL)
-                self.assertIn("could not be read", str(raised.exception))
+                self.assertIn("could not be read", install.journal_unit(self.journal)[1])
                 self.assertEqual(self.plan()["verdict"], install.INCOMPLETE)
         tools, asked = self.unit(fastboot="", adb=f"{SERIAL}\tunauthorized\n")
         install.make_plan(tools, self.folder({"system.img": SYSTEM}), None)
         self.assertNotIn("shell", [word for arguments in asked for word in arguments])
 
-    def test_in_fastboot_only_a_unit_seen_running_the_images_kernel_is_ready(self):
+    def test_a_reading_that_cannot_be_kept_is_a_stop_and_leaves_the_unit_unknown(self):
+        running = {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}
+        record = install.Journal.record
+
+        def failing(journal, event, **fields):
+            if event == install.UNIT_SEEN:
+                raise OSError("disk full")
+            record(journal, event, **fields)
+
+        with unittest.mock.patch.object(install.Journal, "record", failing):
+            result = self.plan(**running)
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("could not be kept in its journal", result["stops"][0])
+        self.assertFalse(any("This unit runs kernel" in note for note in result["notes"]), result)
+        self.assertIn("did not finish", install.journal_unit(self.journal)[1])
+        self.assertEqual(self.plan()["verdict"], install.INCOMPLETE)
+        with unittest.mock.patch.object(install, "Journal", side_effect=install.UnitHeld()):
+            result = self.plan(**running)
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("holds this unit's journal", result["stops"][0])
+
+    def test_in_fastboot_only_a_unit_whose_latest_reading_ran_the_images_kernel_is_ready(self):
         result = self.plan()
         self.assertEqual(result["verdict"], install.READY, result)
-        self.assertTrue(any(note.startswith("This unit ran Android (") and f"with kernel {KERNEL} on platform "
-                            "msm8916, the kernel system.img was made for" in note for note in result["notes"]), result)
-        install.write_unit_record(SERIAL, {"kernelRelease": "3.10.49-perf-g52cbf28", "platform": "msm8916"})
+        self.assertEqual(result["unit"], {**SEEN, "seenAt": "2026-11-29T17:00:01+00:00"})
+        self.assertTrue(any(note.startswith("This unit ran Android (2026-11-29T17:00:01+00:00) with kernel "
+                                            f"{KERNEL} on platform msm8916") for note in result["notes"]), result)
+        seen_in_journal(self.journal, kernelRelease="3.10.49-perf-g52cbf28")
         result = self.plan()
         self.assertEqual(result["verdict"], install.STOP, result)
         self.assertIn("another board's files", result["stops"][0])
         self.assertEqual(result["writes"], [])
-        record = self.records / f"unit-{SERIAL}.json"
-        good = {"schema": install.UNIT_RECORD, "kernelRelease": KERNEL, "platform": "msm8916",
-                "seenAt": "2026-11-29T17:00:00+00:00"}
-        bad = {"none": None, "not JSON": b"{", "another schema": {**good, "schema": "x"}, "too long": b" " * 5000,
-               "no platform": {key: value for key, value in good.items() if key != "platform"},
-               "a number for a kernel": {**good, "kernelRelease": 3}, "an empty time": {**good, "seenAt": ""},
-               "a time without its offset": {**good, "seenAt": "2026-11-29T17:00:00"}}
-        for what, content in bad.items():
+        def cut_off():
+            with self.journal.open("a", encoding="utf-8") as stream:
+                stream.write("{cut off\n")
+
+        android, stay = "run this stage once with the unit running Android", "do not start Android"
+        later = [("a reading that did not finish", lambda: seen_in_journal(self.journal, finished=False), android),
+                 ("a platform not read", lambda: seen_in_journal(self.journal, platform=None), android),
+                 ("a number for a kernel", lambda: seen_in_journal(self.journal, kernelRelease=3), android),
+                 # A line that cannot be read may have been a write of system: the unit stays in fastboot.
+                 ("a line that cannot be read", cut_off, stay),
+                 ("no journal", self.journal.unlink, android)]
+        for what, after, advice in later:
             with self.subTest(what):
-                record.unlink(missing_ok=True)
-                if content is not None:
-                    record.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+                seen_in_journal(self.journal)
+                after()
                 result = self.plan()
                 self.assertEqual(result["verdict"], install.INCOMPLETE, result)
                 self.assertEqual(result["writes"], [])
-                self.assertTrue(any("running Android over USB" in item for item in result["unresolved"]), result)
-        record.write_text(json.dumps(good))
+                self.assertTrue(any(item.startswith("In fastboot this unit's kernel cannot be read") and advice in item
+                                    for item in result["unresolved"]), result)
+        seen_in_journal(self.journal, platform=None)
+        seen_in_journal(self.journal)
         self.assertEqual(self.plan()["verdict"], install.READY)
-        # The real record lies beside the unit's journal, named by the same hash, never by the serial.
-        self.assertEqual(REAL_UNIT_RECORD_PATH(SERIAL).parent, REAL_DEFAULT_JOURNAL(SERIAL).parent)
-        self.assertNotIn(SERIAL, str(REAL_UNIT_RECORD_PATH(SERIAL)))
+        cut_off()
+        seen_in_journal(self.journal)
+        self.assertEqual(self.plan()["verdict"], install.READY, "a later whole reading counts")
 
-    def test_without_its_record_a_unit_is_known_from_its_journal_and_never_sent_to_android_mid_write(self):
-        (self.records / f"unit-{SERIAL}.json").unlink()
-        journal = install.default_journal(SERIAL)
-        seen = {"kernelRelease": KERNEL, "platform": "msm8916", "seenAt": "2026-11-29T17:00:00+00:00"}
-        plan = {"event": "plan", "images": {name: {"sha256": "a" * 64} for name in install.WRITABLE}, "unit": seen}
-        journal.write_text("\n".join(json.dumps(entry) for entry in (
-            {"event": "flash stage"}, plan, {"event": "write", "partition": "system"})) + "\n")
-        result = self.plan()
-        self.assertEqual(result["verdict"], install.READY, result)
-        self.assertEqual(result["unit"], seen)
-        journal.write_text("\n".join(json.dumps(entry) for entry in (
-            {"event": "flash stage"}, {**plan, "unit": None}, {"event": "write", "partition": "system"})) + "\n")
-        result = self.plan()
-        self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-        self.assertTrue(any("do not start Android" in item for item in result["unresolved"]), result)
-        self.assertFalse(any("run this stage once with the unit running Android" in item
-                             for item in result["unresolved"]), result)
-        journal.unlink()
+    def test_without_a_reading_a_unit_mid_write_is_never_sent_to_android(self):
+        self.journal.unlink()
         self.assertTrue(any("run this stage once with the unit running Android" in item
                             for item in self.plan()["unresolved"]))
-
-    def test_making_the_state_folder_syncs_its_name_in_the_home_folder(self):
-        home = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, home)
-        synced = []
-        with unittest.mock.patch.object(install, "unit_record_path", lambda serial: home / ".mirror-install" / "u.json"), \
-                unittest.mock.patch.object(install, "sync_folder", synced.append):
-            install.write_unit_record(SERIAL, {"kernelRelease": KERNEL, "platform": "msm8916"})
-            install.write_unit_record(SERIAL, {"kernelRelease": KERNEL, "platform": "msm8916"})
-        self.assertEqual(synced, [home, home / ".mirror-install", home / ".mirror-install"])
+        images = {name: {"sha256": "a" * 64} for name in install.WRITABLE}
+        for what, lines in (("a write not answered", [{"event": "flash stage"}, {"event": "plan", "images": images},
+                                                      {"event": "write", "partition": "system"}]),
+                            ("a write without its stage", [{"event": "write", "partition": "system"}]),
+                            ("a line that cannot be read", ["{cut"])):
+            with self.subTest(what):
+                self.journal.write_text("".join((line if isinstance(line, str) else json.dumps(line)) + "\n"
+                                                for line in lines))
+                result = self.plan()
+                self.assertEqual(result["verdict"], install.INCOMPLETE, result)
+                self.assertTrue(any("do not start Android" in item for item in result["unresolved"]), result)
+                self.assertFalse(any("run this stage once with the unit running Android" in item
+                                     for item in result["unresolved"]), result)
+        with unittest.mock.patch.object(pathlib.Path, "read_bytes", side_effect=PermissionError("denied")):
+            advice = install.without_android(self.journal)
+        self.assertIn("do not start Android", advice)
 
     def test_profiles_that_do_not_fit_their_schema_are_a_stop(self):
         folder = pathlib.Path(tempfile.mkdtemp())
@@ -1040,7 +1059,9 @@ class Flash(unittest.TestCase):
         self.default_journal = install.default_journal
         install.SILENCED.clear()
         use_profiles(self, PROFILE)
-        keep_unit_records(self)
+        seen = unittest.mock.patch.object(install, "journal_unit", return_value=({**SEEN, "seenAt": "2026-11-29T17:00:01+00:00"}, None))
+        seen.start()
+        self.addCleanup(seen.stop)
         patcher = unittest.mock.patch.object(install, "default_journal",
                                              side_effect=AssertionError("the home journal was used"))
         patcher.start()
@@ -1156,6 +1177,20 @@ class Flash(unittest.TestCase):
         plan = [entry for entry in self.entries() if entry["event"] == "plan"][0]
         self.assertEqual(plan["profile"]["firstFlash"], True)
         self.assertEqual((plan["unit"]["kernelRelease"], plan["unit"]["platform"]), (KERNEL, "msm8916"))
+
+    def test_the_flash_goes_by_the_latest_reading_in_its_own_journal(self):
+        with unittest.mock.patch.object(install, "journal_unit", REAL_JOURNAL_UNIT):
+            seen_in_journal(self.journal, kernelRelease="3.10.49-perf-g52cbf28")
+            code, printed, prompts = self.flash()
+            self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
+            self.assertEqual((self.sent, prompts), ([], []))
+            self.assertIn("another board's files", printed)
+            self.fresh_journal()
+            seen_in_journal(self.journal)
+            code, printed, prompts = self.flash()
+        self.assertEqual(code, 0, printed)
+        self.assertIn("This unit was seen running that kernel in Android over USB (2026-11-29T17:00:01+00:00)",
+                      prompts[0])
 
     def test_the_copy_fastboot_sends_must_name_the_kernel_the_gate_passed(self):
         real, calls = install.image_kernel, []

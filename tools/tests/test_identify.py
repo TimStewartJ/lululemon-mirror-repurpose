@@ -140,11 +140,13 @@ class IdentifyTest(unittest.TestCase):
         self.assertIsNone(report["match"]["profile"])
         self.assertTrue(any("imx8mq" in note for note in report["match"]["notes"]))
 
-    def test_installable_needs_an_observed_profile_with_an_install(self):
+    def test_installable_needs_an_observed_profile_with_an_install_and_its_module_machine(self):
         profile = json.loads((identify.PROFILES / "msm8916-gf46dad5260f.json").read_text(encoding="utf-8"))
         unit = FakeUnit(adb_devices=f"{SERIAL}\tdevice\n")
         self.assertFalse(report_for(unit, profiles=[{**profile, "install": {"image": "x"}}])["match"]["installable"])
         observed = {**profile, "evidence": "observed", "install": {"image": "x"}}
+        self.assertFalse(report_for(unit, profiles=[observed])["match"]["installable"])
+        observed["match"] = {**profile["match"], "moduleMachine": "aarch64"}
         self.assertTrue(report_for(unit, profiles=[observed])["match"]["installable"])
 
     def test_fastboot_unit_reports_the_bootloader_without_its_serial(self):
