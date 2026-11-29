@@ -299,10 +299,15 @@ python tools\install.py plan --images $images
 ```
 
 It hashes the image, walks every chunk of it and checks that it is a whole
-ext4 file system. **Expected:** exit 4, `incomplete`, with no `Stop` line:
-the unit is not in fastboot yet and `userdata.img` is not built. The
-`system.img` sha256 it prints must be the one noted at the end of stage 6;
-if it is not, or there is any `Stop` line: **Stop**.
+ext4 file system. It reads which kernel the image was made for from its
+Wi-Fi module (`/system/lib/modules/wlan.ko`) and names the board profile
+that vouches for it. **Expected:** exit 4, `incomplete`, with no `Stop`
+line: the unit is not in fastboot yet and `userdata.img` is not built. The
+`system.img` sha256 it prints must be the one noted at the end of stage 6,
+and the profile it names must be `PROFILE`; if not, or there is any `Stop`
+line: **Stop**. A profile whose `install` is still `null` is a Stop here:
+the installer writes only images for a profile this project has seen and
+accepted an image for.
 
 ## 8. At the unit: the last checks
 
@@ -340,6 +345,18 @@ kernel lines it lists. Go on only if they show the driver's limits
 registered with no error. Any other exit, or a line you cannot account
 for: **Stop**. No answer is a plain pass yet: which kernel messages prove
 the limits were registered is not known for any board.
+
+**Image and unit.** Check that this unit runs the kernel the image was made
+for:
+
+```powershell
+python tools\install.py plan --images $images --serial $serial
+```
+
+**Expected:** exit 4 with the line `This unit runs kernel ..., the kernel
+system.img was made for`. A `Stop` line (such as `holds another board's
+files`): **Stop**. In fastboot the kernel cannot be read, so this is the one
+check that ties this unit to the image.
 
 **The way back, by hand.** Show now that fastboot can be reached without ADB,
 because a Silvering that does not start offers no ADB. Power the unit off,
@@ -539,8 +556,9 @@ stays in fastboot.
 This guide is a draft of the M5 installer's guide. Today these steps are by
 hand, and the installer will take them over:
 
-- `plan` and `flash` do not check the unit's profile, nor that the image was
-  built from this unit's files: stage 2 is the only gate.
+- `plan` and `flash` check the image's profile, and the unit's kernel only
+  while it runs Android (stage 8); nothing yet checks that the image was
+  built from this unit's own files.
 - Copying the board's files (stage 4) and building the image (stages 5 and
   6) are commands you run yourself.
 - Stage 8's storage check, stage 12 and stage 13.

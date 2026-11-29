@@ -454,12 +454,68 @@ def encode_sparse(raw, block_size):
     return header + b"".join(chunks)
 
 
-SYSTEM = sparse(32)
+KERNEL = "3.10.49-perf-gtest"
+VERMAGIC = f"{KERNEL} SMP preempt mod_unload modversions aarch64"
+WLAN_TARGET = "/system/lib/modules/pronto/pronto_wlan.ko"
+
+
+def module(vermagic=VERMAGIC, elf_class=2, modinfo=1, vermagics=1) -> bytes:
+    """A little-endian ELF kernel module as a kernel build leaves it: ``modinfo`` .modinfo sections, each
+    with ``vermagics`` vermagic strings."""
+    info = b"license=GPL v2\0" + f"vermagic={vermagic}\0".encode() * vermagics + b"name=wlan\0"
+    names = b"\0.shstrtab\0.modinfo\0"
+    header, entry = (64, "<IIQQQQIIQQ") if elf_class == 2 else (52, "<10I")
+    headers_at = header + len(info) + len(names)
+    sections = [(0, 0, 0, 0), (1, 3, header + len(info), len(names))] + [(11, 1, header, len(info))] * modinfo
+    table = b"".join(struct.pack(entry, name, kind, 0, 0, offset, size, 0, 0, 1, 0)
+                     for name, kind, offset, size in sections)
+    layout = "<HHIQQQIHHHHHH" if elf_class == 2 else "<HHIIIIIHHHHHH"
+    elf = b"\x7fELF" + bytes([elf_class, 1, 1]) + bytes(9) + struct.pack(
+        layout, 1, 183, 1, 0, 0, headers_at, 0, header, 0, 0, struct.calcsize(entry), len(sections), 1)
+    return elf + info + names + table
+
+
+def system_image(content=None, target=WLAN_TARGET, blocks=32, file_system_blocks=None, tail=None) -> bytes:
+    """A sparse system.img as make_ext4fs lays it out: /lib/modules/pronto/pronto_wlan.ko holding ``content``,
+    and /lib/modules/wlan.ko a link to ``target`` (none if None); ``tail`` is the first block after a file
+    system of ``file_system_blocks`` blocks."""
+    file_system_blocks = blocks if file_system_blocks is None else file_system_blocks
+    image = test_ext4image.Builder(blocks=file_system_blocks)
+    image.directory(2, 2, 2, [("build.prop", 12), ("lib", 13), ("lost+found", 11)])
+    image.directory(11, 11, 2, [], mode=0o40700)
+    image.file(12, test_ext4image.PROPERTIES)
+    image.directory(13, 13, 2, [("modules", 14)])
+    image.directory(14, 14, 13, [("pronto", 15)] + ([("wlan.ko", 17)] if target is not None else []))
+    image.directory(15, 15, 14, [("pronto_wlan.ko", 16)])
+    image.file(16, module() if content is None else content)
+    if target is not None:
+        first, _ = image.allocate(target.encode())
+        image.inode(17, 0o120777, len(target), struct.pack("<I", first), flags=0, sectors=8)
+    raw = image.image()
+    if file_system_blocks < blocks:
+        raw += (tail or b"").ljust(BLOCK, b"\0") + bytes((blocks - file_system_blocks - 1) * BLOCK)
+    return encode_sparse(raw, BLOCK)
+
+
+SYSTEM = system_image()
 USERDATA = sparse(USERDATA_BLOCKS)
 VERITY = struct.pack("<II", install.VERITY_MAGIC, 0)
+PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "test", "evidence": "observed",
+           "sources": ["test"], "board": {"labels": [], "soc": "test"},
+           "match": {"kernelRelease": KERNEL, "platform": "msm8916"}, "mirrorOsVersions": [],
+           "install": {"accepted": "test"}, "notes": ""}
+
+
+def use_profiles(test: unittest.TestCase, *profiles: dict) -> None:
+    patcher = unittest.mock.patch.object(install, "board_profiles", return_value=list(profiles))
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 class Plan(unittest.TestCase):
+    def setUp(self):
+        use_profiles(self, PROFILE)
+
     def folder(self, files, hashes=True):
         directory = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, directory)
@@ -469,7 +525,8 @@ class Plan(unittest.TestCase):
                 (directory / f"{name}.sha256").write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
         return directory
 
-    def unit(self, sizes=None, version=install.FASTBOOT_VERSION, adb="", fastboot=f"{SERIAL}\tfastboot\n"):
+    def unit(self, sizes=None, version=install.FASTBOOT_VERSION, adb="", fastboot=f"{SERIAL}\tfastboot\n",
+             kernel=(0, f"{KERNEL}\r\n")):
         sizes = {"system": "0x0000000000040000", "userdata": f"{USERDATA_PARTITION:x}"} if sizes is None else sizes
         asked = []
 
@@ -477,6 +534,8 @@ class Plan(unittest.TestCase):
             asked.append(arguments)
             tool, *rest = arguments
             if tool == "adb":
+                if rest == ["-s", SERIAL, "shell", "uname", "-r"]:
+                    return kernel[0], kernel[1], ""
                 self.assertEqual(rest, ["devices"])
                 return 0, "List of devices attached\n" + adb, ""
             self.assertTrue(tool.endswith(("fastboot", "fastboot.exe")), tool)
@@ -493,13 +552,14 @@ class Plan(unittest.TestCase):
 
         return identify.Tools("adb", "fastboot", runner), asked
 
-    def plan(self, files=None, **unit):
+    def plan(self, files=None, first_flash=None, **unit):
         tools, asked = self.unit(**unit)
         folder = self.folder({"system.img": SYSTEM, "userdata.img": USERDATA} if files is None else files)
-        result = install.make_plan(tools, folder, None)
+        result = install.make_plan(tools, folder, None, first_flash)
         for arguments in asked:
             # Nothing but questions reaches the unit.
-            self.assertTrue(arguments[1:] in (["devices"], ["--version"]) or arguments[3] == "getvar", arguments)
+            self.assertTrue(arguments[1:] in (["devices"], ["--version"], ["-s", SERIAL, "shell", "uname", "-r"])
+                            or arguments[3] == "getvar", arguments)
         return result
 
     def test_ready_lists_only_system_then_userdata(self):
@@ -565,13 +625,13 @@ class Plan(unittest.TestCase):
                           "afterFileSystem": None})
 
     def test_only_dm_verity_may_follow_the_system_file_system(self):
-        result = self.plan({"system.img": sparse(32, file_system_blocks=30, tail=VERITY), "userdata.img": USERDATA})
+        result = self.plan({"system.img": system_image(file_system_blocks=30, tail=VERITY), "userdata.img": USERDATA})
         self.assertEqual(result["verdict"], install.READY, result)
         self.assertEqual(result["images"]["system"]["afterFileSystem"], "verity")
         self.assertTrue(any(f"{2 * BLOCK} bytes of dm-verity" in note for note in result["notes"]), result)
         for tail in (b"ANDROID!", None):
             with self.subTest(tail=tail):
-                image = sparse(32, file_system_blocks=30, tail=tail) if tail else sparse(32, file_system_blocks=30)
+                image = system_image(file_system_blocks=30, tail=tail)
                 result = self.plan({"system.img": image, "userdata.img": USERDATA})
                 self.assertEqual(result["verdict"], install.STOP, result)
         result = self.plan({"system.img": SYSTEM,
@@ -721,6 +781,86 @@ class Plan(unittest.TestCase):
             install.check_image(folder / "system.img", folder / "system.img.sha256")
         self.assertIn("changed", str(raised.exception))
 
+    def test_the_image_is_made_for_the_kernel_its_wifi_module_names(self):
+        result = self.plan()
+        self.assertEqual(result["verdict"], install.READY, result)
+        self.assertEqual(result["profile"], {"id": "msm8916-gtest", "kernelRelease": KERNEL, "evidence": "observed",
+                                             "installable": True, "firstFlash": False})
+        system = result["images"]["system"]
+        self.assertEqual((system["kernelRelease"], system["vermagic"], system["module"]),
+                         (KERNEL, VERMAGIC, "/system/lib/modules/pronto/pronto_wlan.ko"))
+        for what, image in {"a relative link": system_image(target="pronto/pronto_wlan.ko"),
+                            "a 32-bit module": system_image(module(elf_class=1))}.items():
+            with self.subTest(what):
+                result = self.plan({"system.img": image, "userdata.img": USERDATA})
+                self.assertEqual(result["verdict"], install.READY, result)
+                self.assertEqual(result["images"]["system"]["kernelRelease"], KERNEL)
+
+    def test_an_image_whose_kernel_cannot_be_told_is_a_stop(self):
+        bad = {"no wlan.ko": (system_image(target=None), "holds no /system/lib/modules/wlan.ko"),
+               "a link out of /system": (system_image(target="/vendor/lib/modules/wlan.ko"), "links outside"),
+               "a link above the root": (system_image(target="../../../../wlan.ko"), "links outside"),
+               "a link to itself": (system_image(target="wlan.ko"), "more than 8 links"),
+               "no ELF file": (system_image(b"not a module" * 8), "not an ELF file"),
+               "no .modinfo": (system_image(module(modinfo=0)), "0 .modinfo sections"),
+               "two .modinfo": (system_image(module(modinfo=2)), "2 .modinfo sections"),
+               "two vermagics": (system_image(module(vermagics=2)), "2 vermagic strings"),
+               "no release": (system_image(module(vermagic=" SMP preempt")), "does not begin with a kernel release")}
+        for what, (image, reason) in bad.items():
+            with self.subTest(what):
+                result = self.plan({"system.img": image, "userdata.img": USERDATA}, first_flash="msm8916-gtest")
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertTrue(result["stops"][0].startswith("system.img cannot be written: "), result["stops"])
+                self.assertIn(reason, result["stops"][0])
+                self.assertIsNone(result["profile"])
+                self.assertEqual(result["writes"], [])
+
+    def test_only_a_profile_seen_here_with_an_accepted_image_is_written_but_for_its_first_flash(self):
+        first = {**PROFILE, "install": None}
+        cases = [("no profile", [], None, "no board profile names"),
+                 ("another kernel's profile", [{**PROFILE, "match": {**PROFILE["match"], "kernelRelease": "3.10.49"}}],
+                  None, "no board profile names"),
+                 ("a reported profile", [{**PROFILE, "evidence": "reported"}], None, "owner's report"),
+                 ("a reported profile's first flash", [{**first, "evidence": "reported"}], "msm8916-gtest",
+                  "owner's report"),
+                 ("no accepted image", [first], None, "with --first-flash msm8916-gtest"),
+                 ("another profile's first flash", [first], "msm8916-gother", "--first-flash names msm8916-gother"),
+                 ("a first flash of a profile with an image", [PROFILE], "msm8916-gtest",
+                  "only for a profile no image has been accepted for yet")]
+        for what, profiles, first_flash, reason in cases:
+            with self.subTest(what), unittest.mock.patch.object(install, "board_profiles", return_value=profiles):
+                result = self.plan(first_flash=first_flash)
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertEqual(len(result["stops"]), 1, result["stops"])
+                self.assertIn(reason, result["stops"][0])
+                self.assertEqual(result["writes"], [])
+        with unittest.mock.patch.object(install, "board_profiles", return_value=[first]):
+            result = self.plan(first_flash="msm8916-gtest")
+        self.assertEqual(result["verdict"], install.READY, result)
+        self.assertTrue(result["profile"]["firstFlash"])
+        self.assertIn("FIRST FLASH", result["notes"][0])
+        self.assertIn("/units/msm8916-gtest/ramdisk/", self.plan({"system.img": SYSTEM})["userdataCommand"])
+
+    def test_a_unit_running_android_must_run_the_kernel_the_image_was_made_for(self):
+        running = {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}
+        result = self.plan(**running)
+        self.assertEqual(result["verdict"], install.INCOMPLETE, result)
+        self.assertEqual(result["unitKernel"], KERNEL)
+        self.assertIn(f"This unit runs kernel {KERNEL}, the kernel system.img was made for", result["notes"])
+        result = self.plan(kernel=(0, "3.10.49-perf-g52cbf28\n"), **running)
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("another board's files", result["stops"][0])
+        for answer in ((1, ""), (0, "uname: not found\n"), (0, "")):
+            with self.subTest(answer=answer):
+                result = self.plan(kernel=answer, **running)
+                self.assertEqual(result["verdict"], install.INCOMPLETE, result)
+                self.assertIsNone(result["unitKernel"])
+                self.assertTrue(any("uname -r" in item for item in result["unresolved"]), result)
+        tools, asked = self.unit(fastboot="", adb=f"{SERIAL}\tunauthorized\n")
+        install.make_plan(tools, self.folder({"system.img": SYSTEM}), None)
+        self.assertNotIn("shell", [word for arguments in asked for word in arguments])
+        self.assertTrue(any("cannot be read" in note for note in self.plan()["notes"]))
+
 
 def step(message, answer):
     """One step as fastboot 35.0.1 prints it: the message padded to 50 columns, then its answer."""
@@ -750,6 +890,7 @@ class Flash(unittest.TestCase):
         # Nothing here may touch the real per-unit journal in the home folder.
         self.default_journal = install.default_journal
         install.SILENCED.clear()
+        use_profiles(self, PROFILE)
         patcher = unittest.mock.patch.object(install, "default_journal",
                                              side_effect=AssertionError("the home journal was used"))
         patcher.start()
@@ -784,7 +925,7 @@ class Flash(unittest.TestCase):
         self.during_write.pop(name, lambda: None)()
         return self.answers[name]
 
-    def flash(self, typed=install.CONFIRMATION, interactive=True):
+    def flash(self, typed=install.CONFIRMATION, interactive=True, first_flash=None):
         prompts = []
 
         def confirm(prompt):
@@ -795,7 +936,8 @@ class Flash(unittest.TestCase):
 
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
-            code = install.flash(self.tools, self.writer, self.images, SERIAL, self.journal, confirm, interactive)
+            code = install.flash(self.tools, self.writer, self.images, SERIAL, self.journal, confirm, interactive,
+                                 first_flash)
         return code, printed.getvalue(), prompts
 
     def entries(self):
@@ -848,6 +990,21 @@ class Flash(unittest.TestCase):
         self.assertEqual(sorted(entry.name for entry in self.images.iterdir()),
                          ["system.img", "system.img.sha256", "userdata.img", "userdata.img.sha256"])
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_a_first_flash_writes_only_with_the_flag_and_says_so(self):
+        with unittest.mock.patch.object(install, "board_profiles", return_value=[{**PROFILE, "install": None}]):
+            code, printed, prompts = self.flash()
+            self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
+            self.assertEqual((self.sent, prompts), ([], []))
+            self.assertIn("--first-flash msm8916-gtest", printed)
+            self.fresh_journal()
+            code, printed, prompts = self.flash(first_flash="msm8916-gtest")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(len(self.sent), 3)
+        self.assertIn(f"made for kernel {KERNEL}, board profile msm8916-gtest. This is the profile's FIRST FLASH",
+                      prompts[0])
+        plan = [entry for entry in self.entries() if entry["event"] == "plan"][0]
+        self.assertEqual(plan["profile"]["firstFlash"], True)
 
     def test_nothing_is_written_without_the_exact_words(self):
         for typed in ("", "yes", "write system", "WRITE SYSTEM AND USERDATA", f" {install.CONFIRMATION}",
@@ -1189,7 +1346,7 @@ class Flash(unittest.TestCase):
 
     def test_without_a_terminal_the_stage_never_asks(self):
         flash = unittest.mock.MagicMock(return_value=3)
-        arguments = argparse.Namespace(images=str(self.images), serial=SERIAL)
+        arguments = argparse.Namespace(images=str(self.images), serial=SERIAL, first_flash=None)
         with unittest.mock.patch.object(install, "flash", flash), \
                 unittest.mock.patch.object(install, "default_journal", return_value=self.journal), \
                 unittest.mock.patch("sys.stdin", io.StringIO("")):
