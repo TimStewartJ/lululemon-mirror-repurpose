@@ -46,6 +46,10 @@
         "platform": {
           "description": "ro.board.platform.",
           "type": "string"
+        },
+        "moduleMachine": {
+          "description": "The machine the kernel's modules are built for, as the ELF header of the unit's own /system/lib/modules/wlan.ko gives it: aarch64 (64-bit) or arm (32-bit). tools/install.py writes no image for a profile without it.",
+          "enum": ["aarch64", "arm"]
         }
       }
     },

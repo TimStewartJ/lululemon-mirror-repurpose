@@ -20,14 +20,18 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               the release its Wi-Fi module's vermagic begins with
               (/system/lib/modules/wlan.ko, the module Silvering loads). It must
               be a profile's kernel, a profile seen by this project
-              (``observed``) with an accepted image (``install``); for an
-              observed profile without one, only its first flash, with
+              (``observed``) with an accepted image (``install``) whose
+              ``match.moduleMachine`` is the module's ELF machine; for an
+              observed profile without an image, only its first flash, with
               ``--first-flash PROFILE``. A board without a profile gets a
               hardware report (tools/identify.py), not a flash. The unit must
               run that kernel on the profile's platform: read over ADB while it
               runs Android, and kept on this computer beside its journal
-              (named by a hash of the serial), since in fastboot neither can be
-              read. In fastboot the plan is never ready without that record.
+              (named by a hash of the serial; a reading that could not be
+              completed replaces it, so an older one never stands), since in
+              fastboot neither can be read. A flash keeps it in the journal
+              too, so a retry in fastboot still knows the unit. In fastboot the
+              plan is never ready without one of them.
     flash     CHANGES THE UNIT: the plan again, which must answer ready with
               this unit the only one fastboot lists; then, once a person at the
               terminal types the confirmation exactly, the plan's two writes one
@@ -804,13 +808,14 @@ KERNEL_RELEASE = re.compile(r"[0-9][A-Za-z0-9._+-]{0,63}")
 PLATFORM = re.compile(r"[A-Za-z0-9._-]{1,64}")
 SHT_NOBITS = 8
 ET_REL = 1
-# The ELF class and machine of a module for MSM8916's kernels: 64-bit ARM, or 32-bit ARM.
-MODULE_MACHINES = {(2, 183): "AArch64", (1, 40): "ARM"}
+# The ELF class and machine of a module for MSM8916's kernels, by the name a profile gives them.
+MODULE_MACHINES = {(2, 183): "aarch64", (1, 40): "arm"}
 
 
-def module_vermagic(data: bytes) -> str:
-    """The vermagic a little-endian, relocatable ARM kernel module's .modinfo section records; raises
-    ValueError unless it has exactly one such section holding exactly one, ended within it."""
+def module_vermagic(data: bytes) -> dict:
+    """The vermagic a little-endian, relocatable ARM kernel module's .modinfo section records, and the
+    machine it was built for (``aarch64`` or ``arm``); raises ValueError unless it has exactly one such
+    section holding exactly one, ended within it."""
     if len(data) < 64 or data[:4] != b"\x7fELF":
         raise ValueError("it is not an ELF file")
     if data[5] != 1:
@@ -818,6 +823,7 @@ def module_vermagic(data: bytes) -> str:
     kind, machine = struct.unpack_from("<HH", data, 0x10)
     if kind != ET_REL or (data[4], machine) not in MODULE_MACHINES:
         raise ValueError(f"it is not a relocatable ARM module (ELF class {data[4]}, type {kind}, machine {machine})")
+    built_for = MODULE_MACHINES[(data[4], machine)]
     if data[4] == 2:
         offset, (size, count, names_index), layout = (struct.unpack_from("<Q", data, 0x28)[0],
                                                       struct.unpack_from("<HHH", data, 0x3A), "<IIQQQQIIQQ")
@@ -856,7 +862,7 @@ def module_vermagic(data: bytes) -> str:
     if len(vermagic) != 1:
         raise ValueError(f"its .modinfo records {len(vermagic)} vermagic strings, not one")
     try:
-        return vermagic[0].decode("ascii")
+        return {"vermagic": vermagic[0].decode("ascii"), "moduleMachine": built_for}
     except UnicodeDecodeError:
         raise ValueError("its vermagic is not plain text") from None
 
@@ -921,14 +927,15 @@ def image_kernel(file_system: ext4image.Ext4) -> dict:
     if inode["size"] > MAX_MODULE:
         raise ValueError(f"its Wi-Fi module {safe(module)} is {inode['size']} bytes, more than a module holds")
     try:
-        vermagic = module_vermagic(b"".join(file_system.data(inode)))
+        found = module_vermagic(b"".join(file_system.data(inode)))
     except ValueError as error:
         raise ValueError(f"its Wi-Fi module {safe(module)} does not tell the kernel it was made for: {error}") from None
+    vermagic = found["vermagic"]
     release = vermagic.split(" ")[0]
     if not KERNEL_RELEASE.fullmatch(release):
         raise ValueError(f"its Wi-Fi module {safe(module)} has a vermagic that does not begin with a kernel release "
                          f"({safe(vermagic)})")
-    return {"kernelRelease": release, "vermagic": vermagic, "module": module}
+    return {"kernelRelease": release, "vermagic": vermagic, "moduleMachine": found["moduleMachine"], "module": module}
 
 
 def check_image(image: pathlib.Path, hash_file: pathlib.Path, kernel: bool = False) -> dict:
@@ -1110,6 +1117,11 @@ def evaluate_profile(system: dict | None, profiles: list[dict], first_flash: str
     if not observed:
         stops.append(f"system.img was made for kernel {release}, profile {name}, which comes from an owner's report "
                      "and has not been seen by this project: it gets no flash")
+    elif profile["match"].get("moduleMachine") != system["moduleMachine"]:
+        expected = profile["match"].get("moduleMachine")
+        stops.append(f"system.img's Wi-Fi module is built for {system['moduleMachine']}, but profile {name} "
+                     + (f"loads {expected} modules" if expected else
+                        "does not say which modules its kernel loads (match.moduleMachine)"))
     elif first_flash is not None and first_flash != name:
         stops.append(f"--first-flash names {safe(first_flash)}, but system.img was made for profile {name} "
                      f"(kernel {release})")
@@ -1130,15 +1142,12 @@ def evaluate_profile(system: dict | None, profiles: list[dict], first_flash: str
 
 def read_unit(tools: identify.Tools, serial: str) -> dict | None:
     """What a unit running Android with ADB authorized says it is, as tools/identify.py matches a profile:
-    its kernel release (``uname -r``) and ``ro.board.platform``; None if either cannot be read."""
+    its kernel release (``uname -r``) and ``ro.board.platform``, each None if it cannot be read."""
     answers = []
-    for command in (("uname", "-r"), ("getprop", "ro.board.platform")):
+    for command, pattern in ((("uname", "-r"), KERNEL_RELEASE), (("getprop", "ro.board.platform"), PLATFORM)):
         code, out, _ = tools.adb("-s", serial, "shell", *command)
-        answers.append(out.strip() if code == 0 else "")
-    kernel, platform = answers
-    if not KERNEL_RELEASE.fullmatch(kernel) or not PLATFORM.fullmatch(platform):
-        return None
-    return {"kernelRelease": kernel, "platform": platform}
+        answers.append(out.strip() if code == 0 and pattern.fullmatch(out.strip()) else None)
+    return {"kernelRelease": answers[0], "platform": answers[1]}
 
 
 UNIT_RECORD = "mirror-install-unit/1"
@@ -1152,12 +1161,15 @@ def unit_record_path(serial: str) -> pathlib.Path:
 
 
 def write_unit_record(serial: str, seen: dict) -> None:
+    """Keeps what the unit said, also when part of it could not be read (as None): a later reading that
+    could not be completed must not leave an earlier one standing."""
     path = unit_record_path(serial)
     made = not path.parent.exists()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if made:
         hand_back(path.parent)
-    record = {"schema": UNIT_RECORD, **seen,
+        sync_folder(path.parent.parent)  # the folder's name, which the unit's journal will rely on too
+    record = {"schema": UNIT_RECORD, "kernelRelease": seen["kernelRelease"], "platform": seen["platform"],
               "seenAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     descriptor, temporary = tempfile.mkstemp(prefix=".unit-", dir=path.parent)
     try:
@@ -1173,8 +1185,26 @@ def write_unit_record(serial: str, seen: dict) -> None:
     sync_folder(path.parent)
 
 
+def unit_seen(value) -> dict:
+    """A unit as a record or journal keeps it; raises ValueError unless it is a whole reading."""
+    if not isinstance(value, dict) or value.get("schema", UNIT_RECORD) != UNIT_RECORD:
+        raise ValueError("it is not a record this installer writes")
+    kernel, platform, seen_at = value.get("kernelRelease"), value.get("platform"), value.get("seenAt")
+    if isinstance(seen_at, str) and (kernel is None or platform is None):
+        raise ValueError("the last time this unit ran Android over USB, its kernel or platform could not be read")
+    try:
+        when = datetime.datetime.fromisoformat(seen_at) if isinstance(seen_at, str) else None
+    except ValueError:
+        when = None
+    if not isinstance(kernel, str) or not KERNEL_RELEASE.fullmatch(kernel) or not isinstance(platform, str) \
+            or not PLATFORM.fullmatch(platform) or when is None or when.tzinfo is None:
+        raise ValueError("it is not a record this installer writes")
+    return {"kernelRelease": kernel, "platform": platform, "seenAt": seen_at}
+
+
 def read_unit_record(serial: str) -> dict | None:
-    """The unit's record, or None if there is none; raises ValueError if it cannot be read or is not one."""
+    """The unit's record, or None if there is none; raises ValueError if it cannot be read, is not one,
+    or says the last reading could not be completed."""
     try:
         with unit_record_path(serial).open("rb") as stream:
             raw = stream.read(MAX_UNIT_RECORD + 1)
@@ -1186,26 +1216,55 @@ def read_unit_record(serial: str) -> dict | None:
         record = json.loads(raw.decode("utf-8")) if len(raw) <= MAX_UNIT_RECORD else None
     except ValueError:
         record = None
-    if not isinstance(record, dict) or record.get("schema") != UNIT_RECORD \
-            or not KERNEL_RELEASE.fullmatch(str(record.get("kernelRelease"))) \
-            or not PLATFORM.fullmatch(str(record.get("platform"))) or not isinstance(record.get("seenAt"), str):
-        raise ValueError("it is not a record this installer writes")
-    return record
+    return unit_seen(record)
+
+
+def journal_unit(journal: pathlib.Path) -> dict | None:
+    """The unit as the last plan of a flash attempt in its journal saw it, or None: a flash keeps it there
+    before any write, so that a retry in fastboot still knows the unit if its record is gone."""
+    try:
+        text = journal.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    found = None
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("event") == "plan" and entry.get("unit") is not None:
+            try:
+                found = unit_seen(entry["unit"])
+            except ValueError:
+                found = None
+    return found
+
+
+def without_android(journal: pathlib.Path, serial: str) -> str:
+    """What to do when the unit's kernel is not known in fastboot: start Android to read it, unless its
+    journal shows a write that may not have finished."""
+    if journal_installation(serial, journal)[1] in ("unfinished", "damaged"):
+        return ("its journal on this computer shows a write that may not have finished, so do not start Android: "
+                "keep the unit in fastboot and Stop (getting-started-silvering.md, If it does not start)")
+    return ("run this stage once with the unit running Android over USB (getting-started-silvering.md, stage 8), "
+            "then come back to fastboot")
 
 
 def compare_unit(seen: dict, system: dict | None, profile: dict | None, how: str, stops: list[str],
                  notes: list[str]) -> None:
-    """The unit as seen against the image: its kernel must be the image's, its platform the profile's."""
+    """The unit as seen against the image, each part that was read on its own: its kernel must be the
+    image's, its platform the profile's."""
     made_for = (system or {}).get("kernelRelease")
     if not made_for:
         return
-    said = f"kernel {seen['kernelRelease']} on platform {seen['platform']}"
-    if seen["kernelRelease"] != made_for:
+    kernel, platform = seen["kernelRelease"], seen["platform"]
+    said = f"kernel {kernel or '(unread)'} on platform {platform or '(unread)'}"
+    if kernel is not None and kernel != made_for:
         stops.append(f"This unit {how} {said}, but system.img was made for kernel {made_for}: it holds another "
                      "board's files")
-    elif profile and seen["platform"] != profile["platform"]:
+    elif profile and platform is not None and platform != profile["platform"]:
         stops.append(f"This unit {how} {said}, but profile {profile['id']} is for platform {profile['platform']}")
-    else:
+    elif kernel is not None and platform is not None:
         notes.append(f"This unit {how} {said}, the kernel system.img was made for")
 
 
@@ -1213,9 +1272,11 @@ def make_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None, f
     return checked_plan(tools, folder, serial, first_flash)[0]
 
 
-def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None,
-                 first_flash: str | None = None) -> tuple[dict, list[str], dict]:
-    """The plan, with what the folder held and each image as checked (for ``unchanged``)."""
+def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None, first_flash: str | None = None,
+                 journal_of: Callable[[str], pathlib.Path] | None = None) -> tuple[dict, list[str], dict]:
+    """The plan, with what the folder held and each image as checked (for ``unchanged``). ``journal_of``
+    gives the unit's journal (by default the one in the home folder)."""
+    journal_of = journal_of or default_journal
     stops: list[str] = []
     unresolved: list[str] = []
     version = fastboot_version(tools)
@@ -1238,15 +1299,17 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
                 sizes[partition] = partition_size(tools, found, partition)
             except RuntimeError as error:
                 stops.append(str(error))
+        journal = journal_of(found)
         try:
             seen = read_unit_record(found)
             if seen is None:
-                unresolved.append("This unit has not been seen running Android over USB on this computer, and in "
-                                  "fastboot its kernel cannot be read: run this stage once with the unit running "
-                                  "Android over USB (getting-started-silvering.md, stage 8), then come back to fastboot")
+                seen = journal_unit(journal)
+                if seen is None:
+                    unresolved.append("This unit has not been seen running Android over USB on this computer, and "
+                                      f"in fastboot its kernel cannot be read: {without_android(journal, found)}")
         except ValueError as error:
-            unresolved.append(f"This unit's record on this computer cannot be read ({safe(str(error))}): run this "
-                              "stage once with the unit running Android over USB to make it again")
+            unresolved.append(f"This unit's record on this computer cannot be used ({safe(str(error))}): "
+                              f"{without_android(journal, found)}")
         if seen:
             compare_unit(seen, images.get("system"), profile, f"ran Android ({seen['seenAt']}) with", stops,
                          profile_notes)
@@ -1257,16 +1320,15 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
                           "hold VOL- while powering it on, which also shows the way back works by hand")
         if state == "android":
             seen = read_unit(tools, found)
-            if seen is None:
-                unresolved.append("The unit's kernel release and platform could not be read over ADB (uname -r, "
-                                  "getprop ro.board.platform)")
-            else:
-                try:
-                    write_unit_record(found, seen)
-                except OSError as error:
-                    unresolved.append(f"What this unit runs could not be recorded for the fastboot stages: "
-                                      f"{safe(str(error))}")
-                compare_unit(seen, images.get("system"), profile, "runs", stops, profile_notes)
+            try:
+                write_unit_record(found, seen)
+            except OSError as error:
+                unresolved.append(f"What this unit runs could not be recorded for the fastboot stages: "
+                                  f"{safe(str(error))}")
+            if seen["kernelRelease"] is None or seen["platform"] is None:
+                unresolved.append("The unit's kernel release or platform could not be read over ADB (uname -r, "
+                                  "getprop ro.board.platform); until both are, fastboot stages are not ready")
+            compare_unit(seen, images.get("system"), profile, "runs", stops, profile_notes)
     notes = profile_notes + evaluate_plan(images, sizes, stops, unresolved)
     userdata_command = None
     if "userdata" in sizes and "userdata" not in images and USERDATA_RANGE[0] <= sizes["userdata"] <= USERDATA_RANGE[1]:
@@ -1797,9 +1859,11 @@ def private_copies(folder: pathlib.Path, images: dict) -> pathlib.Path:
                 # The kernel the gate passed, read again from the very bytes fastboot will send.
                 if "kernelRelease" in image:
                     copied = image_kernel(ext4image.Ext4(ext4image.Unpacked(written, os.fstat(written.fileno()).st_size)))
-                    if copied["kernelRelease"] != image["kernelRelease"]:
-                        raise ValueError(f"the copy of {partition}.img was made for kernel {copied['kernelRelease']}, "
-                                         f"not {image['kernelRelease']} as checked")
+                    if (copied["kernelRelease"], copied["moduleMachine"]) != (image["kernelRelease"],
+                                                                              image["moduleMachine"]):
+                        raise ValueError(f"the copy of {partition}.img was made for kernel {copied['kernelRelease']} "
+                                         f"({copied['moduleMachine']}), not {image['kernelRelease']} "
+                                         f"({image['moduleMachine']}) as checked")
                 if identity(os.fstat(written.fileno())) != opened:
                     raise ValueError(f"the copy of {partition}.img changed while it was read back")
             image["copy"] = opened
@@ -1953,11 +2017,11 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
                 raise Stop("another fastboot program may be running on this computer, perhaps one left by an "
                            "earlier run that was stopped: wait until none is")
             tools = recording(tools, journal, serial)
-            result, names, images = checked_plan(tools, folder, serial, first_flash)
+            result, names, images = checked_plan(tools, folder, serial, first_flash, lambda _: journal_path)
             print_plan(result, show_writes=False)
             journal.record("plan", verdict=result["verdict"], stops=result["stops"],
                            unresolved=result["unresolved"], images=result["images"],
-                           partitionBytes=result["partitionBytes"], profile=result["profile"])
+                           partitionBytes=result["partitionBytes"], profile=result["profile"], unit=result["unit"])
             if result["verdict"] != READY:
                 raise Stop(f"the plan is {result['verdict']}, not ready")
             if not the_only_fastboot_unit(tools, serial):
@@ -2562,7 +2626,7 @@ def compare_system(expected: list[dict], seen: dict) -> dict:
             "fileBytes": file_bytes, "evidence": evidence}
 
 
-def journal_installation(serial: str) -> tuple[dict | None, str]:
+def journal_installation(serial: str, path: pathlib.Path | None = None) -> tuple[dict | None, str]:
     """The images (sha256 of system and userdata) of the last installation this computer's journal for
     the unit records as complete, and how sure that is: ``complete``; ``unfinished`` (a write has not
     been followed by both writes succeeding); ``none``; ``damaged``; or ``no journal``.
@@ -2573,7 +2637,7 @@ def journal_installation(serial: str) -> tuple[dict | None, str]:
     can no longer complete, but a later attempt that completes on its own replaces it, as the flash
     stage's replay lets a later complete installation supersede a damaged line."""
     try:
-        text = default_journal(serial).read_bytes().decode("utf-8", errors="replace")
+        text = (path or default_journal(serial)).read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return None, "no journal"
     last, state = None, "none"

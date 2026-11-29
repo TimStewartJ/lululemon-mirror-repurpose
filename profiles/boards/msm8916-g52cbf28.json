@@ -12,7 +12,8 @@
   },
   "match": {
     "kernelRelease": "3.10.49-perf-g52cbf28",
-    "platform": "msm8916"
+    "platform": "msm8916",
+    "moduleMachine": "aarch64"
   },
   "mirrorOsVersions": [
     "1.5.1"

@@ -504,10 +504,11 @@ USERDATA = sparse(USERDATA_BLOCKS)
 VERITY = struct.pack("<II", install.VERITY_MAGIC, 0)
 PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "test", "evidence": "observed",
            "sources": ["test"], "board": {"labels": [], "soc": "test"},
-           "match": {"kernelRelease": KERNEL, "platform": "msm8916"}, "mirrorOsVersions": [],
+           "match": {"kernelRelease": KERNEL, "platform": "msm8916", "moduleMachine": "aarch64"}, "mirrorOsVersions": [],
            "install": {"accepted": "test"}, "notes": ""}
 REAL_BOARD_PROFILES = install.board_profiles
 REAL_UNIT_RECORD_PATH = install.unit_record_path
+REAL_DEFAULT_JOURNAL = install.default_journal
 
 
 def use_profiles(test: unittest.TestCase, *profiles: dict) -> None:
@@ -533,6 +534,10 @@ class Plan(unittest.TestCase):
     def setUp(self):
         use_profiles(self, PROFILE)
         self.records = keep_unit_records(self)
+        patcher = unittest.mock.patch.object(install, "default_journal",
+                                             lambda serial: self.records / f"flash-{serial}.jsonl")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def folder(self, files, hashes=True):
         directory = pathlib.Path(tempfile.mkdtemp())
@@ -808,16 +813,30 @@ class Plan(unittest.TestCase):
         self.assertEqual(result["profile"], {"id": "msm8916-gtest", "kernelRelease": KERNEL, "platform": "msm8916",
                                              "evidence": "observed", "installable": True, "firstFlash": False})
         system = result["images"]["system"]
-        self.assertEqual((system["kernelRelease"], system["vermagic"], system["module"]),
-                         (KERNEL, VERMAGIC, "/system/lib/modules/pronto/pronto_wlan.ko"))
+        self.assertEqual((system["kernelRelease"], system["vermagic"], system["module"], system["moduleMachine"]),
+                         (KERNEL, VERMAGIC, "/system/lib/modules/pronto/pronto_wlan.ko", "aarch64"))
         for what, image in {"a relative link": system_image(target="pronto/pronto_wlan.ko"),
                             "a link back up and down": system_image(target="../modules/./pronto/pronto_wlan.ko"),
-                            "doubled slashes": system_image(target="//system//lib/modules/pronto//pronto_wlan.ko"),
-                            "a 32-bit ARM module": system_image(module(elf_class=1))}.items():
+                            "doubled slashes": system_image(target="//system//lib/modules/pronto//pronto_wlan.ko")
+                            }.items():
             with self.subTest(what):
                 result = self.plan({"system.img": image, "userdata.img": USERDATA})
                 self.assertEqual(result["verdict"], install.READY, result)
                 self.assertEqual(result["images"]["system"]["kernelRelease"], KERNEL)
+
+    def test_the_module_must_be_built_for_the_machine_the_profile_loads(self):
+        arm = system_image(module(elf_class=1))
+        result = self.plan({"system.img": arm, "userdata.img": USERDATA})
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("built for arm, but profile msm8916-gtest loads aarch64 modules", result["stops"][0])
+        for profile, verdict in (({**PROFILE, "match": {**PROFILE["match"], "moduleMachine": "arm"}}, install.READY),
+                                 ({**PROFILE, "match": {"kernelRelease": KERNEL, "platform": "msm8916"}}, install.STOP)):
+            with self.subTest(profile=profile["match"]), \
+                    unittest.mock.patch.object(install, "board_profiles", return_value=[profile]):
+                result = self.plan({"system.img": arm, "userdata.img": USERDATA})
+                self.assertEqual(result["verdict"], verdict, result)
+                self.assertEqual(result["images"]["system"]["moduleMachine"], "arm")
+        self.assertIn("does not say which modules", result["stops"][0])
 
     def test_an_image_whose_kernel_cannot_be_told_is_a_stop(self):
         bad = {"no wlan.ko": (system_image(target=None), "holds no /system/lib/modules/wlan.ko"),
@@ -885,20 +904,28 @@ class Plan(unittest.TestCase):
         self.assertIn(f"This unit runs kernel {KERNEL} on platform msm8916, the kernel system.img was made for",
                       result["notes"])
         self.assertEqual(install.read_unit_record(SERIAL)["kernelRelease"], KERNEL)
-        for what, unit, reason in (("another kernel", {"kernel": (0, "3.10.49-perf-g52cbf28\n")}, "another board's"),
-                                   ("another platform", {"platform": (0, "msm8996\n")}, "is for platform msm8916")):
+        cases = (("another kernel", {"kernel": (0, "3.10.49-perf-g52cbf28\n")}, "another board's"),
+                 ("another kernel, its platform unread", {"kernel": (0, "3.10.0+\n"), "platform": (0, "\n")},
+                  "another board's"),
+                 ("another platform", {"platform": (0, "msm8996\n")}, "is for platform msm8916"),
+                 ("another platform, its kernel unread", {"kernel": (1, ""), "platform": (0, "msm8996\n")},
+                  "is for platform msm8916"))
+        for what, unit, reason in cases:
             with self.subTest(what):
                 result = self.plan(**unit, **running)
                 self.assertEqual(result["verdict"], install.STOP, result)
                 self.assertIn(reason, result["stops"][0])
-        for answer in ((1, ""), (0, "uname: not found\n"), (0, "")):
+        for answer in ({"kernel": (1, "")}, {"kernel": (0, "uname: not found\n")}, {"platform": (0, "\n\n")}):
             with self.subTest(answer=answer):
-                (self.records / f"unit-{SERIAL}.json").unlink(missing_ok=True)
-                result = self.plan(kernel=answer, **running)
+                install.write_unit_record(SERIAL, {"kernelRelease": KERNEL, "platform": "msm8916"})
+                result = self.plan(**answer, **running)
                 self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-                self.assertIsNone(result["unit"])
                 self.assertTrue(any("uname -r" in item for item in result["unresolved"]), result)
-                self.assertIsNone(install.read_unit_record(SERIAL))
+                # The earlier, whole reading no longer stands for the unit in fastboot.
+                with self.assertRaises(ValueError) as raised:
+                    install.read_unit_record(SERIAL)
+                self.assertIn("could not be read", str(raised.exception))
+                self.assertEqual(self.plan()["verdict"], install.INCOMPLETE)
         tools, asked = self.unit(fastboot="", adb=f"{SERIAL}\tunauthorized\n")
         install.make_plan(tools, self.folder({"system.img": SYSTEM}), None)
         self.assertNotIn("shell", [word for arguments in asked for word in arguments])
@@ -914,19 +941,57 @@ class Plan(unittest.TestCase):
         self.assertIn("another board's files", result["stops"][0])
         self.assertEqual(result["writes"], [])
         record = self.records / f"unit-{SERIAL}.json"
-        for what, content in (("none", None), ("not JSON", b"{"), ("another schema", b'{"schema": "x"}'),
-                              ("too long", b" " * 5000)):
+        good = {"schema": install.UNIT_RECORD, "kernelRelease": KERNEL, "platform": "msm8916",
+                "seenAt": "2026-11-29T17:00:00+00:00"}
+        bad = {"none": None, "not JSON": b"{", "another schema": {**good, "schema": "x"}, "too long": b" " * 5000,
+               "no platform": {key: value for key, value in good.items() if key != "platform"},
+               "a number for a kernel": {**good, "kernelRelease": 3}, "an empty time": {**good, "seenAt": ""},
+               "a time without its offset": {**good, "seenAt": "2026-11-29T17:00:00"}}
+        for what, content in bad.items():
             with self.subTest(what):
                 record.unlink(missing_ok=True)
                 if content is not None:
-                    record.write_bytes(content)
+                    record.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
                 result = self.plan()
                 self.assertEqual(result["verdict"], install.INCOMPLETE, result)
                 self.assertEqual(result["writes"], [])
                 self.assertTrue(any("running Android over USB" in item for item in result["unresolved"]), result)
+        record.write_text(json.dumps(good))
+        self.assertEqual(self.plan()["verdict"], install.READY)
         # The real record lies beside the unit's journal, named by the same hash, never by the serial.
-        self.assertEqual(REAL_UNIT_RECORD_PATH(SERIAL).parent, install.default_journal(SERIAL).parent)
+        self.assertEqual(REAL_UNIT_RECORD_PATH(SERIAL).parent, REAL_DEFAULT_JOURNAL(SERIAL).parent)
         self.assertNotIn(SERIAL, str(REAL_UNIT_RECORD_PATH(SERIAL)))
+
+    def test_without_its_record_a_unit_is_known_from_its_journal_and_never_sent_to_android_mid_write(self):
+        (self.records / f"unit-{SERIAL}.json").unlink()
+        journal = install.default_journal(SERIAL)
+        seen = {"kernelRelease": KERNEL, "platform": "msm8916", "seenAt": "2026-11-29T17:00:00+00:00"}
+        plan = {"event": "plan", "images": {name: {"sha256": "a" * 64} for name in install.WRITABLE}, "unit": seen}
+        journal.write_text("\n".join(json.dumps(entry) for entry in (
+            {"event": "flash stage"}, plan, {"event": "write", "partition": "system"})) + "\n")
+        result = self.plan()
+        self.assertEqual(result["verdict"], install.READY, result)
+        self.assertEqual(result["unit"], seen)
+        journal.write_text("\n".join(json.dumps(entry) for entry in (
+            {"event": "flash stage"}, {**plan, "unit": None}, {"event": "write", "partition": "system"})) + "\n")
+        result = self.plan()
+        self.assertEqual(result["verdict"], install.INCOMPLETE, result)
+        self.assertTrue(any("do not start Android" in item for item in result["unresolved"]), result)
+        self.assertFalse(any("run this stage once with the unit running Android" in item
+                             for item in result["unresolved"]), result)
+        journal.unlink()
+        self.assertTrue(any("run this stage once with the unit running Android" in item
+                            for item in self.plan()["unresolved"]))
+
+    def test_making_the_state_folder_syncs_its_name_in_the_home_folder(self):
+        home = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        synced = []
+        with unittest.mock.patch.object(install, "unit_record_path", lambda serial: home / ".mirror-install" / "u.json"), \
+                unittest.mock.patch.object(install, "sync_folder", synced.append):
+            install.write_unit_record(SERIAL, {"kernelRelease": KERNEL, "platform": "msm8916"})
+            install.write_unit_record(SERIAL, {"kernelRelease": KERNEL, "platform": "msm8916"})
+        self.assertEqual(synced, [home, home / ".mirror-install", home / ".mirror-install"])
 
     def test_profiles_that_do_not_fit_their_schema_are_a_stop(self):
         folder = pathlib.Path(tempfile.mkdtemp())
@@ -1090,6 +1155,7 @@ class Flash(unittest.TestCase):
                       prompts[0])
         plan = [entry for entry in self.entries() if entry["event"] == "plan"][0]
         self.assertEqual(plan["profile"]["firstFlash"], True)
+        self.assertEqual((plan["unit"]["kernelRelease"], plan["unit"]["platform"]), (KERNEL, "msm8916"))
 
     def test_the_copy_fastboot_sends_must_name_the_kernel_the_gate_passed(self):
         real, calls = install.image_kernel, []
@@ -1104,7 +1170,7 @@ class Flash(unittest.TestCase):
         self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
         self.assertEqual(len(calls), 2)
         self.assertEqual(self.sent, [])
-        self.assertIn("was made for kernel 3.10.49-perf-gother, not", printed)
+        self.assertIn("was made for kernel 3.10.49-perf-gother (aarch64), not", printed)
 
     def test_nothing_is_written_without_the_exact_words(self):
         for typed in ("", "yes", "write system", "WRITE SYSTEM AND USERDATA", f" {install.CONFIRMATION}",
