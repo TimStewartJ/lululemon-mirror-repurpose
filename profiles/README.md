@@ -25,8 +25,16 @@ kernel; Silvering images will be built for exactly one profile.
 
 `install` stays `null` until a Silvering image has been built and accepted on
 such a unit. The installer offers Silvering only for an `observed` profile
-whose `install` is filled in; every profile today is `reported` with no
-`install`, so nothing can be installed yet.
+whose `install` is filled in. Today none is: the project's own unit
+(`msm8916-g52cbf28`) is `observed` and waits for its first flash, and every
+other profile is `reported`, so nothing can be installed yet.
+
+`tools/install.py plan` and `flash` hold every image to this. They read the
+kernel an image was made for from the vermagic of its Wi-Fi module
+(`/system/lib/modules/wlan.ko`) and refuse it unless that kernel is an
+`observed` profile's with an accepted image. The one exception is that
+profile's first flash, which must be named with `--first-flash <profile>`
+(the maintainer's runbook, [FIRST-FLASH.md](../silvering/FIRST-FLASH.md)).
 
 ## Identify a unit
 
@@ -34,9 +42,9 @@ whose `install` is filled in; every profile today is `reported` with no
 python tools\identify.py --board-label RevP21 --output build\identify\report.json
 ```
 
-`--board-label` is optional. **Today every profile is `reported` with no
-`install`, so the report's value is identification: it cannot lead to an
-installation yet.**
+`--board-label` is optional. **Today no profile has an accepted image
+(`install` is `null` in each), so the report's value is identification: it
+cannot lead to an installation yet.**
 
 It reads the unit over ADB (or, in fastboot, what the bootloader answers to
 `getvar all`) and changes nothing: no reboot, write, install or

@@ -124,7 +124,8 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 4. Copy `system.img` and, in the session, the new `userdata.img` to the
    flashing computer, each with its sha256 file, into an empty folder, and
    check **both** hashes there before the first write:
-   `python tools\install.py plan --images <folder>` hashes each image and
+   `python tools\install.py plan --images <folder> --first-flash
+   msm8916-g52cbf28` hashes each image and
    reads it through the same open file, walks every chunk of the sparse file
    (a cut-off copy is refused), checks that each is a whole ext4 image with a
    consistent superblock (`system` may carry the build's dm-verity metadata
@@ -134,6 +135,17 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    hashes were written (`stage-image.sh` reads every file of `system.img`
    back with debugfs; `userdata.sh` runs `check-ext4.sh`, e2fsck -fn); the
    hashes tie these copies to those images.
+
+   It also reads the kernel `system.img` was made for, from the vermagic of
+   its Wi-Fi module (`/system/lib/modules/wlan.ko`, the one module Silvering
+   loads; the unit's own `core_ctl.ko` names another build, so the other
+   modules are not read), and refuses an image whose kernel is in no
+   profile, in a `reported` profile, or in one whose `install` is `null`.
+   This unit's profile has no accepted image yet, so every `plan` and
+   `flash` of this session names it with `--first-flash msm8916-g52cbf28`;
+   without it they Stop, and with any other profile's name too. Once the
+   unit passes the session's checks, the profile's `install` is to be filled
+   in; from then on the flag is refused for it.
 
 ## In the session
 
@@ -150,6 +162,13 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    `verify`, the `/data` line has `encryptable=footer` (not `forceencrypt`),
    and `ro.vold.forceencryption` is empty or `0`. Anything else, or a file
    that cannot be read: **Stop**.
+
+   **Image and unit.** `python tools\install.py plan --images <folder>
+   --serial <serial> --first-flash msm8916-g52cbf28` with the unit still in
+   Android reads its kernel release (`uname -r`, nothing else) and must
+   print `This unit runs kernel 3.10.49-perf-g52cbf28, the kernel system.img
+   was made for` (exit 4). A Stop: **Stop**. In fastboot the kernel cannot be
+   read, so this is the check that ties the unit to the image.
 
    **Thermal protection (Stop until shown).** Silvering has no
    `thermal-engine`. The factory's does not stay up (above), but it may set
@@ -198,7 +217,8 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    ```
 
    **Stop** if `system.img`, unpacked, is larger than the system partition.
-   `python tools\install.py plan --images <folder> --serial <serial>` asks
+   `python tools\install.py plan --images <folder> --serial <serial>
+   --first-flash msm8916-g52cbf28` asks
    the bootloader exactly these two questions and nothing else, checks the
    fastboot client's version and the images (Before the cable, step 4), and
    prints the `userdata.sh` command with the size in hex.
@@ -241,11 +261,13 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    fastboot and flash `system` and `userdata` again (or corrected ones); do
    not reboot until both have succeeded. Then `fastboot -s <serial> reboot`.
 
-   `python tools\install.py flash --images <folder> --serial <serial>` does
+   `python tools\install.py flash --images <folder> --serial <serial>
+   --first-flash msm8916-g52cbf28` does
    this step: it runs the plan again and goes on only on `ready` with this
    unit the only one `fastboot devices` lists, shows the two writes with each
    image's sha256, lists what it cannot check itself (the last gate over ADB,
-   the thermal review, the way back by hand, the approved unread list), and
+   the thermal review, the unit's kernel checked in Android, the way back by
+   hand, the approved unread list), and
    writes nothing until a person at the terminal types exactly `write system
    and userdata` (without a terminal it never asks). It then copies both
    images into a new folder beside the images folder, hashing each copy and

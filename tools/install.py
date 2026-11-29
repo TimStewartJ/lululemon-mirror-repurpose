@@ -13,7 +13,18 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               hashed, walked chunk by chunk and checked to be ext4), and, with
               the unit in fastboot, the partitions' sizes. Prints the only
               writes the installer ever makes: system, then userdata. Never
-              restarts the unit and never sends it anything but getvar.
+              restarts the unit and never sends it anything but getvar (in
+              fastboot) or ``uname -r`` (in Android).
+              The board profile gate: the kernel system.img was made for is
+              the release its Wi-Fi module's vermagic begins with
+              (/system/lib/modules/wlan.ko, the module Silvering loads). It must
+              be a profile's kernel, a profile seen by this project
+              (``observed``) with an accepted image (``install``); for an
+              observed profile without one, only its first flash, with
+              ``--first-flash PROFILE``. A board without a profile gets a
+              hardware report (tools/identify.py), not a flash. With the unit
+              running Android over USB, its kernel must be the image's; in
+              fastboot the kernel cannot be read.
     flash     CHANGES THE UNIT: the plan again, which must answer ready with
               this unit the only one fastboot lists; then, once a person at the
               terminal types the confirmation exactly, the plan's two writes one
@@ -74,6 +85,7 @@ import json
 import math
 import os
 import pathlib
+import posixpath
 import re
 import shlex
 import shutil
@@ -780,9 +792,120 @@ def identity(status: os.stat_result) -> tuple:
     return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
 
 
-def check_image(image: pathlib.Path, hash_file: pathlib.Path) -> dict:
+# The one kernel module Silvering loads (silvering/device/BoardConfigSilvering.mk, WIFI_DRIVER_MODULE_PATH). It is
+# the unit's own, copied into the image, so its vermagic names the kernel the image was made for. The factory's
+# other modules are no second word on it: the project's own unit ships one (core_ctl.ko) built for another kernel.
+WIFI_MODULE = "lib/modules/wlan.ko"
+MAX_MODULE = 64 << 20
+MAX_LINKS = 8
+KERNEL_RELEASE = re.compile(r"[0-9][A-Za-z0-9._+-]{0,63}")
+SHT_NOBITS = 8
+
+
+def module_vermagic(data: bytes) -> str:
+    """The vermagic a little-endian ELF kernel module's .modinfo section records; raises ValueError
+    unless it has exactly one such section holding exactly one."""
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        raise ValueError("it is not an ELF file")
+    if data[5] != 1:
+        raise ValueError("it is not a little-endian ELF file")
+    if data[4] == 2:
+        offset, (size, count, names_index), layout = (struct.unpack_from("<Q", data, 0x28)[0],
+                                                      struct.unpack_from("<HHH", data, 0x3A), "<IIQQQQIIQQ")
+    elif data[4] == 1:
+        offset, (size, count, names_index), layout = (struct.unpack_from("<I", data, 0x20)[0],
+                                                      struct.unpack_from("<HHH", data, 0x2E), "<10I")
+    else:
+        raise ValueError("its ELF class is not valid")
+    if size != struct.calcsize(layout) or not 0 < count <= 4096 or names_index >= count \
+            or offset + count * size > len(data):
+        raise ValueError("its section headers are not valid")
+    sections = [struct.unpack_from(layout, data, offset + index * size)[:6] for index in range(count)]
+
+    def content(section: tuple) -> bytes:
+        _, kind, _, _, start, length = section
+        if kind == SHT_NOBITS:
+            return b""
+        if start + length > len(data):
+            raise ValueError("a section lies outside the file")
+        return data[start:start + length]
+
+    names = content(sections[names_index])
+
+    def name(section: tuple) -> bytes:
+        end = names.find(b"\0", section[0])
+        if section[0] >= len(names) or end < 0:
+            raise ValueError("a section's name is not valid")
+        return names[section[0]:end]
+
+    found = [section for section in sections if name(section) == b".modinfo"]
+    if len(found) != 1:
+        raise ValueError(f"it has {len(found)} .modinfo sections, not one")
+    vermagic = [entry[len(b"vermagic="):] for entry in content(found[0]).split(b"\0") if entry.startswith(b"vermagic=")]
+    if len(vermagic) != 1:
+        raise ValueError(f"its .modinfo records {len(vermagic)} vermagic strings, not one")
+    try:
+        return vermagic[0].decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError("its vermagic is not plain text") from None
+
+
+def image_entry(file_system: ext4image.Ext4, path: str) -> dict:
+    """The inode at ``path`` under the file system's root; each folder on the way must be a folder, not a link."""
+    inode, walked = file_system.inode(ext4image.ROOT_INODE), SYSTEM_MOUNT
+    for part in path.split("/"):
+        if not stat.S_ISDIR(inode["mode"]):
+            raise ValueError(f"{safe(walked)} is not a folder")
+        found = [number for entry, number in file_system.directory(inode)
+                 if entry == part.encode("utf-8", "surrogateescape")]
+        walked = f"{walked}/{part}"
+        if len(found) != 1:
+            raise ValueError(f"it holds no {safe(walked)}" if not found else f"it holds {safe(walked)} twice")
+        inode = file_system.inode(found[0])
+    return inode
+
+
+def image_kernel(file_system: ext4image.Ext4) -> dict:
+    """The kernel an image was made for: the release its Wi-Fi module's vermagic begins with, the whole
+    vermagic, and the module's path (after any links, which must stay inside /system). Raises ValueError
+    when that cannot be told."""
+    path = WIFI_MODULE
+    for _ in range(MAX_LINKS + 1):
+        inode = image_entry(file_system, path)
+        if not stat.S_ISLNK(inode["mode"]):
+            break
+        target = file_system.symlink_target(inode).decode("utf-8", "surrogateescape")
+        if target.startswith(f"{SYSTEM_MOUNT}/"):
+            joined = target[len(SYSTEM_MOUNT) + 1:]
+        elif target.startswith("/"):
+            raise ValueError(f"{SYSTEM_MOUNT}/{safe(path)} links outside {SYSTEM_MOUNT} ({safe(target)})")
+        else:
+            joined = posixpath.join(posixpath.dirname(path), target)
+        path = posixpath.normpath(joined)
+        if path in (".", "..") or path.startswith(("../", "/")):
+            raise ValueError(f"{SYSTEM_MOUNT}/{WIFI_MODULE} links outside {SYSTEM_MOUNT} ({safe(target)})")
+    else:
+        raise ValueError(f"{SYSTEM_MOUNT}/{WIFI_MODULE} goes through more than {MAX_LINKS} links")
+    module = f"{SYSTEM_MOUNT}/{path}"
+    if not stat.S_ISREG(inode["mode"]):
+        raise ValueError(f"its Wi-Fi module {safe(module)} is not a file")
+    if inode["size"] > MAX_MODULE:
+        raise ValueError(f"its Wi-Fi module {safe(module)} is {inode['size']} bytes, more than a module holds")
+    try:
+        vermagic = module_vermagic(b"".join(file_system.data(inode)))
+    except ValueError as error:
+        raise ValueError(f"its Wi-Fi module {safe(module)} does not tell the kernel it was made for: {error}") from None
+    release = vermagic.split(" ")[0]
+    if not KERNEL_RELEASE.fullmatch(release):
+        raise ValueError(f"its Wi-Fi module {safe(module)} has a vermagic that does not begin with a kernel release "
+                         f"({safe(vermagic)})")
+    return {"kernelRelease": release, "vermagic": vermagic, "module": module}
+
+
+def check_image(image: pathlib.Path, hash_file: pathlib.Path, kernel: bool = False) -> dict:
     """An image hashed and read through one open handle; raises ValueError if anything is wrong,
-    including either file changing while it was checked."""
+    including either file changing while it was checked. With ``kernel``, also the kernel the image
+    was made for (``image_kernel``), read through the same handle."""
     expected = recorded_hash(hash_file, image.name)
     with image.open("rb") as stream:
         opened = os.fstat(stream.fileno())
@@ -793,10 +916,11 @@ def check_image(image: pathlib.Path, hash_file: pathlib.Path) -> dict:
             raise ValueError(f"{image.name}'s sha256 is {digest.hexdigest()}, but {hash_file.name} records "
                              f"{expected}")
         layout = read_layout(stream, opened.st_size)
+        made_for = image_kernel(ext4image.Ext4(ext4image.Unpacked(stream, opened.st_size))) if kernel else {}
         if identity(os.fstat(stream.fileno())) != identity(opened) or identity(image.stat()) != identity(opened) \
                 or recorded_hash(hash_file, image.name) != expected:
             raise ValueError(f"{image.name} or its hash changed while it was being checked")
-    return {"sha256": expected, **layout, "identity": identity(opened)}
+    return {"sha256": expected, **layout, **made_for, "identity": identity(opened)}
 
 
 def unchanged(folder: pathlib.Path, names: list[str], images: dict) -> bool:
@@ -836,7 +960,7 @@ def check_images(folder: pathlib.Path, stops: list[str], unresolved: list[str]) 
             stops.append(f"{partition}.img and {partition}.img.sha256 must both be there, as files")
             continue
         try:
-            checked = check_image(image, hash_file)
+            checked = check_image(image, hash_file, kernel=partition == "system")
         except ValueError as error:
             stops.append(f"{image.name} cannot be written: {error}")
             continue
@@ -919,11 +1043,62 @@ def evaluate_plan(images: dict, sizes: dict, stops: list[str], unresolved: list[
     return notes
 
 
-def make_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None) -> dict:
-    return checked_plan(tools, folder, serial)[0]
+def board_profiles() -> list[dict]:
+    return identify.load_profiles()
 
 
-def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None) -> tuple[dict, list[str], dict]:
+def evaluate_profile(system: dict | None, profiles: list[dict], first_flash: str | None,
+                     stops: list[str]) -> tuple[dict | None, list[str]]:
+    """The board profile whose kernel system.img was made for, if any, and whether it may be written: only
+    for a profile seen by this project (observed) with an accepted image (install), or, for an observed
+    profile without one, its first flash, allowed by ``--first-flash`` naming that profile."""
+    if not system or "kernelRelease" not in system:
+        return None, []
+    release = system["kernelRelease"]
+    found = [profile for profile in profiles if profile["match"]["kernelRelease"] == release]
+    if len(found) != 1:
+        stops.append(f"system.img was made for kernel {release} (its Wi-Fi module's vermagic), which "
+                     + ("no board profile names: a board without a profile gets a hardware report "
+                        "(tools/identify.py), not a flash" if not found else "more than one board profile names"))
+        return None, []
+    profile = found[0]
+    name, accepted = profile["id"], profile["install"] is not None
+    summary = {"id": name, "kernelRelease": release, "evidence": profile["evidence"], "installable": accepted,
+               "firstFlash": False}
+    if profile["evidence"] != "observed":
+        stops.append(f"system.img was made for kernel {release}, profile {name}, which comes from an owner's report "
+                     "and has not been seen by this project: it gets no flash")
+    elif first_flash is not None and first_flash != name:
+        stops.append(f"--first-flash names {safe(first_flash)}, but system.img was made for profile {name} "
+                     f"(kernel {release})")
+    elif first_flash is not None and accepted:
+        stops.append(f"--first-flash is only for a profile no image has been accepted for yet; {name} has one")
+    elif not accepted and first_flash is None:
+        stops.append(f"No Silvering image has been accepted for profile {name} (kernel {release}) yet. Only its first "
+                     f"flash may write one, with --first-flash {name} (silvering/FIRST-FLASH.md)")
+    elif not accepted:
+        summary["firstFlash"] = True
+        return summary, [f"system.img was made for kernel {release}: profile {name}. FIRST FLASH: no image has been "
+                         f"accepted for {name} yet; it may be written only because --first-flash {name} was given"]
+    else:
+        return summary, [f"system.img was made for kernel {release}: profile {name}, seen by this project, with "
+                         "an accepted image"]
+    return summary, []
+
+
+def unit_kernel(tools: identify.Tools, serial: str) -> str | None:
+    """The release of the kernel a unit running Android with ADB authorized runs (``uname -r``), or None."""
+    code, out, _ = tools.adb("-s", serial, "shell", "uname", "-r")
+    release = out.strip()
+    return release if code == 0 and KERNEL_RELEASE.fullmatch(release) else None
+
+
+def make_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None, first_flash: str | None = None) -> dict:
+    return checked_plan(tools, folder, serial, first_flash)[0]
+
+
+def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None,
+                 first_flash: str | None = None) -> tuple[dict, list[str], dict]:
     """The plan, with what the folder held and each image as checked (for ``unchanged``)."""
     stops: list[str] = []
     unresolved: list[str] = []
@@ -932,24 +1107,37 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
         stops.append(f"fastboot is {version or 'missing or did not say its version'}, not {FASTBOOT_VERSION}: "
                      "older clients erase ext4 partitions before writing them")
     images, names = check_images(folder, stops, unresolved)
+    profile, profile_notes = evaluate_profile(images.get("system"), board_profiles(), first_flash, stops)
     state, found = find_one_unit(tools, serial)
-    sizes = {}
+    sizes, running = {}, None
     if state == "fastboot":
         for partition in WRITABLE:
             try:
                 sizes[partition] = partition_size(tools, found, partition)
             except RuntimeError as error:
                 stops.append(str(error))
+        profile_notes.append("In fastboot the unit's kernel cannot be read: with the unit running Android over USB, "
+                             "this stage compares it with system.img's (getting-started-silvering.md, stage 8)")
     elif state == "none":
         unresolved.append("No unit is in fastboot: power it off, then hold VOL- while powering it on")
     else:
         unresolved.append("The unit is running Android. This stage does not restart it: power it off, then "
                           "hold VOL- while powering it on, which also shows the way back works by hand")
-    notes = evaluate_plan(images, sizes, stops, unresolved)
+        if state == "android":
+            running = unit_kernel(tools, found)
+            made_for = images.get("system", {}).get("kernelRelease")
+            if running is None:
+                unresolved.append("The unit's kernel release could not be read over ADB (uname -r)")
+            elif made_for and running != made_for:
+                stops.append(f"This unit runs kernel {running}, but system.img was made for kernel {made_for}: it "
+                             "holds another board's files")
+            elif made_for:
+                profile_notes.append(f"This unit runs kernel {running}, the kernel system.img was made for")
+    notes = profile_notes + evaluate_plan(images, sizes, stops, unresolved)
     userdata_command = None
     if "userdata" in sizes and "userdata" not in images and USERDATA_RANGE[0] <= sizes["userdata"] <= USERDATA_RANGE[1]:
-        userdata_command = (f"FILE_CONTEXTS=~/silvering/units/<profile>/ramdisk/file_contexts ./userdata.sh "
-                            f"{sizes['userdata']:#x} adbkey.pub userdata.img")
+        userdata_command = (f"FILE_CONTEXTS=~/silvering/units/{profile['id'] if profile else '<profile>'}/ramdisk/"
+                            f"file_contexts ./userdata.sh {sizes['userdata']:#x} adbkey.pub userdata.img")
     if not stops and not unresolved and not unchanged(folder, names, images):
         stops.append("The images folder changed while it was being checked")
     verdict = STOP if stops else INCOMPLETE if unresolved else READY
@@ -960,6 +1148,7 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
             "fastboot": version, "fastbootPath": tools.fastboot_path, "folder": str(folder.resolve()),
             "images": {partition: {key: value for key, value in image.items() if key != "identity"}
                        for partition, image in images.items()},
+            "profile": profile, "unitKernel": running,
             "partitionBytes": sizes, "userdataCommand": userdata_command, "writes": writes}, names, images
 
 
@@ -970,8 +1159,9 @@ def print_plan(result: dict, show_writes: bool = True) -> None:
     for item in result["unresolved"]:
         print(f"  Not settled: {item}")
     for partition, image in result["images"].items():
+        made_for = f", made for kernel {image['kernelRelease']}" if "kernelRelease" in image else ""
         print(f"  {partition}.img: sha256 {image['sha256']}, {image['format']}, {image['unpackedBytes']} bytes "
-              "unpacked, ext4")
+              f"unpacked, ext4{made_for}")
     for note in result["notes"]:
         print(f"  {note}")
     if result["userdataCommand"]:
@@ -996,7 +1186,7 @@ def absolute_tool(path: str | None) -> str | None:
 def command_plan(arguments: argparse.Namespace) -> int:
     tools = identify.Tools(identify.find_tool("adb"), absolute_tool(identify.find_tool("fastboot")))
     try:
-        result = make_plan(tools, pathlib.Path(arguments.images), arguments.serial)
+        result = make_plan(tools, pathlib.Path(arguments.images), arguments.serial, arguments.first_flash)
     except (RuntimeError, OSError) as error:
         print(f"Could not read the unit or the images: {error}", file=sys.stderr)
         return 1
@@ -1489,7 +1679,7 @@ Confirm = Callable[[str], str]
 
 
 def confirmation_text(result: dict) -> str:
-    images = result["images"]
+    images, profile = result["images"], result["profile"]
     lines = ["", "This writes the unit, in this order, each only after the one before has finished:"]
     for partition in WRITABLE:
         lines.append(f"  {partition} <- {partition}.img (sha256 {images[partition]['sha256']}, partition "
@@ -1498,10 +1688,15 @@ def confirmation_text(result: dict) -> str:
               "networks) is lost. Nothing else is written: not boot, aboot, recovery or any other partition.",
               "Ctrl-C does not stop a write under way: it stops this stage before its next step.",
               "",
+              f"system.img was made for kernel {profile['kernelRelease']}, board profile {profile['id']}"
+              + (". This is the profile's FIRST FLASH: no image has been accepted for it yet." if profile["firstFlash"]
+                 else ", which has an accepted image."),
+              "",
               "silvering/FIRST-FLASH.md asks for these first, and this stage cannot check them:",
               "  - the last gate over ADB passed (/fstab.qcom: /system without verify, /data encryptable=footer;",
               "    ro.vold.forceencryption empty or 0)",
               "  - `install.py thermal --serial` answered review, and a person read and accepted its kernel lines",
+              "  - `install.py plan`, run with this unit in Android over USB, showed it runs that kernel",
               "  - the way back was shown by hand: fastboot reached with VOL- at power-on, and `fastboot reboot`",
               "    returned to Android",
               "  - the owner approved building the image without the files the unit would not give up",
@@ -1572,7 +1767,7 @@ class Stop(Exception):
 
 
 def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: str, journal_path: pathlib.Path,
-          confirm: Confirm, interactive: bool = True) -> int:
+          confirm: Confirm, interactive: bool = True, first_flash: str | None = None) -> int:
     """The plan, checked again; then, once a person types the confirmation, the plan's two writes and a
     restart. Returns the exit code (see ``report``)."""
     folder = folder.resolve()
@@ -1615,11 +1810,11 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
                 raise Stop("another fastboot program may be running on this computer, perhaps one left by an "
                            "earlier run that was stopped: wait until none is")
             tools = recording(tools, journal, serial)
-            result, names, images = checked_plan(tools, folder, serial)
+            result, names, images = checked_plan(tools, folder, serial, first_flash)
             print_plan(result, show_writes=False)
             journal.record("plan", verdict=result["verdict"], stops=result["stops"],
                            unresolved=result["unresolved"], images=result["images"],
-                           partitionBytes=result["partitionBytes"])
+                           partitionBytes=result["partitionBytes"], profile=result["profile"])
             if result["verdict"] != READY:
                 raise Stop(f"the plan is {result['verdict']}, not ready")
             if not the_only_fastboot_unit(tools, serial):
@@ -1687,7 +1882,8 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
 def command_flash(arguments: argparse.Namespace) -> int:
     tools = identify.Tools(identify.find_tool("adb"), absolute_tool(identify.find_tool("fastboot")))
     return flash(tools, stream_tool, pathlib.Path(arguments.images), arguments.serial,
-                 default_journal(arguments.serial), input, interactive=sys.stdin.isatty())
+                 default_journal(arguments.serial), input, interactive=sys.stdin.isatty(),
+                 first_flash=arguments.first_flash)
 
 
 # ---------------------------------------------------------------------------
@@ -2463,6 +2659,9 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("--images", required=True, metavar="FOLDER",
                       help="a folder holding only system.img, userdata.img and their .sha256 files")
     plan.add_argument("--serial", help="the unit, when more than one is connected")
+    plan.add_argument("--first-flash", metavar="PROFILE",
+                      help="allow an image for this board profile although none has been accepted for it yet: "
+                           "only for the profile's first flash (silvering/FIRST-FLASH.md)")
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     plan.set_defaults(run=command_plan)
     flash_stage = stages.add_parser("flash", help="CHANGES THE UNIT: checks the plan again, then, once a person "
@@ -2471,6 +2670,8 @@ def main(argv: list[str] | None = None) -> int:
     flash_stage.add_argument("--images", required=True, metavar="FOLDER",
                              help="the folder `plan` answered ready for")
     flash_stage.add_argument("--serial", required=True, help="the unit, as `fastboot devices` lists it")
+    flash_stage.add_argument("--first-flash", metavar="PROFILE",
+                             help="as for plan: only for the profile's first flash")
     flash_stage.set_defaults(run=command_flash)
     verify_stage = stages.add_parser("verify", help="reads only: after the first boot, compares the unit's "
                                                     "/system over ADB with system.img, entry by entry")
