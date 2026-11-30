@@ -130,24 +130,26 @@ firmware, the kernel modules for its kernel, and its audio, Wi-Fi and input
 settings. The project never hosts them. They come from your unit, and they
 stay private: never commit, publish or share them.
 
-On the flashing computer, with Windows' own `curl.exe`. The token goes to
-curl through its input (`-H '@-'`), so it never appears on a command line:
+On the flashing computer:
 
 ```powershell
 $unit = "$env:USERPROFILE\mirror-unit"
-New-Item -ItemType Directory -Force $unit | Out-Null
-$client = Get-Content .secrets\mirror-background-video.json | ConvertFrom-Json
-$api = "http://$($client.host):$($client.port)/api/v1/device/files"
-"Authorization: Bearer $($client.token)" | curl.exe -fsS -H '@-' -o "$unit\system.tar" "${api}?root=/system"
-"Authorization: Bearer $($client.token)" | curl.exe -fsS -H '@-' -o "$unit\ramdisk.tar" "${api}?root=/"
+python tools\install.py copy --mirror .secrets\mirror-background-video.json --to $unit
 ```
 
-The first copy takes about ten minutes (750 MB at about 1.2 MB/s on the
-project's unit). Each one ends with `MIRROR-FILES.json`, which counts what
-was sent and lists what could not be read. A `/system` copy without it was
-cut off, and the build refuses it; the ramdisk copy is checked below. On a
-curl error, run that copy again; only one runs at a time (a second answers
-409).
+It only reads from the unit. It copies the boot image's ramdisk
+(`ramdisk.tar`, which holds the unit's SELinux labels) and then `/system`
+(`system.tar`: about 750 MB, ten minutes at about 1.4 MB/s on the project's
+unit) into that folder, which must be outside any git checkout. Each copy
+must be whole: it ends with Mirror Home's `MIRROR-FILES.json` and holds
+exactly what that file counts; the ramdisk's holds `file_contexts` in full
+(`userdata.sh` labels the new `userdata` with it in stage 9), and every
+kernel module in `/system` was read. Each file is hashed as it arrives and
+again from disk.
+
+**Expected:** exit 0, `Copied the board's files`, and `SHA256SUMS` beside
+the two copies. Exit 1: run it again (only one copy runs at a time; a second
+answers 409). Exit 3: **Stop**.
 
 On the build host, make a private folder for the unit:
 
@@ -156,35 +158,25 @@ mkdir -p ~/silvering/units/PROFILE ~/silvering/apps
 chmod 700 ~/silvering ~/silvering/units ~/silvering/units/PROFILE
 ```
 
-Copy both files into it from the flashing computer (`BUILD_HOST` is the
+Copy the three files into it from the flashing computer (`BUILD_HOST` is the
 build host's name or address):
 
 ```powershell
-scp "$unit\system.tar" "$unit\ramdisk.tar" BUILD_HOST:silvering/units/PROFILE/
+scp "$unit\system.tar" "$unit\ramdisk.tar" "$unit\SHA256SUMS" BUILD_HOST:silvering/units/PROFILE/
 ```
 
-On the build host, check that the ramdisk copy is whole and holds the
-unit's SELinux labels in full (`userdata.sh` labels the new `userdata` with
-them in stage 9), then unpack it:
+On the build host, check that both copies arrived as they were made, then
+unpack the ramdisk:
 
 ```sh
-python3 - ~/silvering/units/PROFILE/ramdisk.tar <<'EOF'
-import json, sys, tarfile
-tar = tarfile.open(sys.argv[1])
-if "MIRROR-FILES.json" not in tar.getnames():
-    sys.exit("Stop: no MIRROR-FILES.json, the copy was cut off")
-report = json.load(tar.extractfile("MIRROR-FILES.json"))
-if report.get("schema") != "mirror-files/1" or report.get("root") != "/":
-    sys.exit("Stop: not a copy of the ramdisk")
-if "file_contexts" not in tar.getnames() or "/file_contexts" in {e["path"] for e in report["skipped"]}:
-    sys.exit("Stop: file_contexts was not read in full")
-print("ramdisk copy whole")
-EOF
-mkdir ~/silvering/units/PROFILE/ramdisk
-tar -xf ~/silvering/units/PROFILE/ramdisk.tar -C ~/silvering/units/PROFILE/ramdisk
+cd ~/silvering/units/PROFILE
+sha256sum -c SHA256SUMS
+mkdir ramdisk
+tar -xf ramdisk.tar -C ramdisk
 ```
 
-On a `Stop` line, copy the ramdisk again.
+**Expected:** `ramdisk.tar: OK` and `system.tar: OK`. Anything else: copy
+them again with `scp`.
 
 ## 5. Prepare the build host
 
@@ -564,6 +556,6 @@ hand, and the installer will take them over:
 - `plan` and `flash` check the image's profile and that the unit was seen
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
-- Copying the board's files (stage 4) and building the image (stages 5 and
-  6) are commands you run yourself.
+- Moving the copies to the build host (stage 4) and building the image
+  (stages 5 and 6) are commands you run yourself.
 - Stage 8's storage check, stage 12 and stage 13.

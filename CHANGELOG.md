@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The installer's `copy` stage (`tools/install.py copy --mirror CONFIG --to
+  <folder>`) copies the board's own files for the Silvering build over Wi-Fi
+  through Mirror Home, reading only: the boot image's ramdisk, then
+  `/system`, into a private folder outside any git checkout. Each copy must
+  be whole (ending with Mirror Home's `MIRROR-FILES.json` and its two empty
+  blocks, holding exactly what that file counts, with names the build host
+  may unpack); the ramdisk's must hold `file_contexts` in full, and
+  `/system`'s must pass the build's own refusals (`silvering/unit-files.py`:
+  every kernel module read). Each file is hashed as it arrives and again
+  from disk; only when both copies are whole are they put in place and
+  listed in `SHA256SUMS` for `sha256sum -c` on the build host. Stage 4 of
+  the Silvering guide is now this one command.
+
 - The installer's `verify` stage (`tools/install.py verify --images <folder>
   --serial <serial>`) checks, after the first boot and over ADB only, that
   the unit's `/system` is `system.img` as written: every entry's inode,

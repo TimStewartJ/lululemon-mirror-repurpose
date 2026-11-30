@@ -29,7 +29,7 @@ what you were asked to, and ask the owner before anything in the last column.
 | `python tools/validate.py mirror` | | `tools/otactl.py provision`, `recover-token`, `deprovision`, `push`, `rollback`, `grant-permission`, `revoke-permission` |
 | `python tools/otactl.py status`, `permissions` | | anything with `adb install`, `adb shell pm`, `settings put`, `fastboot flash` or `fastboot erase` |
 | `python tools/journal.py`, `logs`, `save DIR` | | the REST API's `PUT`, `POST` and `DELETE`, except the board and moments when asked |
-| `python tools/install.py thermal`, `plan` (asks fastboot only `getvar`), `verify` | | `python tools/install.py flash` (writes `system` and `userdata`) |
+| `python tools/install.py thermal`, `copy` (over Wi-Fi; writes only on this computer), `plan` (asks fastboot only `getvar`), `verify` | | `python tools/install.py flash` (writes `system` and `userdata`) |
 
 `tools/mirrorctl.py backup` reads the unit and writes only on this computer.
 `tools/mirrorctl.py forward` sets up an ADB port forward and changes nothing

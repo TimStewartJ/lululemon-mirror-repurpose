@@ -8,6 +8,19 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               "Thermal protection"). Over Wi-Fi through Mirror Home
               (``--mirror CONFIG``) it checks the driver and its device tree;
               the kernel log can only be read over USB (``--serial``).
+    copy      reads only: over Wi-Fi through Mirror Home (``--mirror
+              CONFIG``), the board's own files for the build (guide stage 4):
+              the boot image's ramdisk (``ramdisk.tar``), then /system
+              (``system.tar``), into a private folder outside any git
+              checkout (``--to FOLDER``). Each copy must be whole: a tar stream
+              ending with Mirror Home's MIRROR-FILES.json and its two empty
+              blocks, holding exactly the files, folders, links and bytes that
+              file counts, with names the build host may unpack. The ramdisk's
+              copy must hold file_contexts in full; /system's must pass
+              silvering/unit-files.py's own refusals (every kernel module read).
+              Each file is hashed as it arrives and again from disk. Only when
+              both are whole are they put in place and listed in SHA256SUMS
+              (for ``sha256sum -c`` on the build host).
     plan      reads only: the fastboot client's version, a folder holding
               only system.img, userdata.img and their sha256 files (each image
               hashed, walked chunk by chunk and checked to be ext4), and, with
@@ -80,6 +93,12 @@ in full (listed); 3 Stop: /system differs from system.img in two readings
 (restart into fastboot and run flash again); 4 incomplete: no unit runs
 Android with ADB authorized; 1 nothing concluded: system.img could not be
 used, the unit's answers could not be read, or two readings disagreed.
+
+For copy: 0 both copies whole and listed in SHA256SUMS; 1 run again: Mirror
+Home could not be reached or refused, a copy was cut off, a file the build
+needs was read only in part, or the file on disk differs from what arrived
+(nothing is put in place, and SHA256SUMS is removed); 3 Stop: a copy is whole
+but the build cannot use it (file_contexts or a kernel module cannot be read).
 """
 
 from __future__ import annotations
@@ -88,10 +107,13 @@ import argparse
 import codecs
 import datetime
 import hashlib
+import http.client
+import importlib.util
 import json
 import math
 import os
 import pathlib
+import posixpath
 import re
 import shlex
 import shutil
@@ -100,7 +122,9 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -637,6 +661,286 @@ def command_thermal(arguments: argparse.Namespace) -> int:
     else:
         print_verdict(result)
     return EXIT_CODES[result["verdict"]]
+
+
+# ---------------------------------------------------------------------------
+# The board's files, copied over Wi-Fi through Mirror Home for the build (guide stage 4).
+# ---------------------------------------------------------------------------
+
+# Each root Mirror Home copies, in this order, and the file it becomes: the boot image's ramdisk
+# first (a few hundred KB, whose SELinux labels userdata.sh gives the new userdata), then /system
+# (about 750 MB; ten minutes over the project's Wi-Fi).
+COPIES = (("/", "ramdisk.tar"), ("/system", "system.tar"))
+COPY_MANIFEST = "MIRROR-FILES.json"
+COPY_SUMS = "SHA256SUMS"
+COPY_LOCK = ".copy.lock"
+COPY_STALL = 120  # seconds without a byte; Mirror Home itself ends a transfer stalled for a minute
+COPY_END = 2 * 512  # Mirror Home ends every copy with two empty tar blocks
+PADDED = "padded with zeros"
+UNIT_MODULES = "/system/lib/modules/"
+SILVERING = pathlib.Path(__file__).resolve().parents[1] / "silvering"
+COPY_REFUSALS = {
+    400: "Mirror Home does not offer {root} on this unit",
+    401: "Mirror Home refused this client's token: pair again (stage 1)",
+    403: "Mirror Home refused this client's token: pair again (stage 1)",
+    404: "This Mirror Home cannot copy the unit's files: build and install it from this checkout (stage 1)",
+    409: "Mirror Home is already sending a copy: run again once it ends (a stalled one ends within a minute)",
+}
+COPIED, AGAIN = "copied", "again"
+COPY_EXIT = {COPIED: 0, AGAIN: 1, STOP: 3}
+
+Opener = Callable[[str], object]
+
+
+def files_opener(config: dict, timeout: float = COPY_STALL) -> Opener:
+    """Opens Mirror Home's device-files transfer of a root; the answer is read as it arrives."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    base = f"http://{config['host']}:{config.get('port', 8787)}/api/v1/device/files?root="
+
+    def open_root(root: str):
+        request = urllib.request.Request(base + urllib.parse.quote(root, safe="/"),
+                                         headers={"Authorization": f"Bearer {config['token']}"})
+        try:
+            return urllib.request.urlopen(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            message = COPY_REFUSALS.get(error.code, "Mirror Home answered {code} for {root}")
+            raise RuntimeError(message.format(root=root, code=error.code)) from None
+        except (urllib.error.URLError, OSError) as error:
+            raise RuntimeError(f"Mirror Home could not be reached: {error}") from None
+
+    return open_root
+
+
+def receive(response, part: pathlib.Path, root: str, progress: Callable[[str, int], None]) -> tuple[str, int]:
+    """Saves the answer to PART as it arrives; returns the sha256 of what was received, and its size."""
+    digest, received = hashlib.sha256(), 0
+    try:
+        with response, part.open("wb") as out:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                received += len(chunk)
+                progress(root, received)
+            out.flush()
+            os.fsync(out.fileno())
+    except (OSError, http.client.HTTPException) as error:
+        raise RuntimeError(f"the copy of {root} stopped after {received:,} bytes ({error}): run again") from None
+    return digest.hexdigest(), received
+
+
+def file_sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def unit_files_module():
+    """silvering/unit-files.py, whose refusals of a /system copy are the build's own."""
+    spec = importlib.util.spec_from_file_location("unit_files", SILVERING / "unit-files.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def safe_member(name: str, root: str) -> bool:
+    """A name the build host's tar may unpack as it is: relative, plain, and under the root's folder."""
+    if not name or name.startswith("/") or posixpath.normpath(name) != name or ".." in name.split("/"):
+        return False
+    return root != "/system" or name == "system" or name.startswith("system/")
+
+
+def check_copy(path: pathlib.Path, root: str) -> dict:
+    """Whether a device-files transfer of ROOT, saved at PATH, is whole and holds what the build needs.
+    ``verdict``: COPIED; AGAIN, cut off or a file the build needs read only in part (run again); or
+    STOP, whole but unusable for the build. What the unit could not read is listed in ``unread``."""
+    result = {"root": root, "verdict": COPIED, "problem": None, "files": 0, "folders": 0, "links": 0,
+              "bytes": 0, "unread": []}
+
+    def ends(verdict: str, problem: str) -> dict:
+        result.update(verdict=verdict, problem=problem)
+        return result
+
+    try:
+        with tarfile.open(path, "r:") as tar:
+            members = list(tar)  # a damaged header ends the list early, which loses the manifest
+            if not members or members[-1].name != COPY_MANIFEST or not members[-1].isfile():
+                return ends(AGAIN, f"no {COPY_MANIFEST} at its end: the copy was cut off")
+            manifest = members[-1]
+            raw = tar.extractfile(manifest).read()
+            members = members[:-1]
+    except (tarfile.TarError, EOFError, OSError) as error:
+        return ends(AGAIN, f"not a whole tar stream ({error}): the copy was cut off")
+    end = manifest.offset_data + -(-manifest.size // 512) * 512
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        stream.seek(end)
+        tail = stream.read(1 << 20)
+    if size - end < COPY_END or size - end > len(tail) or tail.strip(b"\0"):
+        return ends(AGAIN, "it does not end as Mirror Home ends a copy: run again")
+    try:
+        report = json.loads(raw)
+    except ValueError:
+        return ends(AGAIN, f"{COPY_MANIFEST} cannot be read: run again")
+    skipped = report.get("skipped") if isinstance(report, dict) else None
+    if (not isinstance(skipped, list) or report.get("schema") != "mirror-files/1" or report.get("root") != root
+            or not all(isinstance(entry, dict) and isinstance(entry.get("path"), str)
+                       and isinstance(entry.get("reason"), str) for entry in skipped)):
+        return ends(STOP, f"{COPY_MANIFEST} does not describe a mirror-files/1 copy of {root}")
+    if any(member.name == COPY_MANIFEST for member in members):
+        return ends(STOP, f"more than one {COPY_MANIFEST}")
+    unsafe = next((member.name for member in members if not safe_member(member.name, root)), None)
+    if unsafe is not None:
+        return ends(STOP, f"it holds a name the build host must not unpack: {unsafe!r}")
+    padded = {entry["path"] for entry in skipped if PADDED in entry["reason"]}
+    whole = [member for member in members if member.isreg() and "/" + member.name not in padded]
+    found = {"files": len(whole), "folders": sum(member.isdir() for member in members),
+             "links": sum(member.issym() for member in members), "bytes": sum(member.size for member in whole)}
+    sent = {key: report.get(key) for key in found}
+    if found != sent or not all(member.isreg() or member.isdir() or member.issym() for member in members):
+        return ends(AGAIN, f"it does not hold what Mirror Home counted (sent {sent}, found {found}): run again")
+    result.update(found)
+    # The ramdisk's copy stays on its own file system: the mounts on it and /adb_keys are left out by design.
+    result["unread"] = [[entry["path"], entry["reason"]] for entry in skipped
+                        if entry["reason"] not in ("another file system", "never sent")]
+    if root == "/":
+        contexts = next((member for member in members if member.name == "file_contexts"), None)
+        if "/file_contexts" in padded:
+            return ends(AGAIN, "file_contexts was read only in part: run again")
+        if contexts is None or not contexts.isreg() or contexts.size == 0:
+            return ends(STOP, "file_contexts (the unit's SELinux labels, which userdata.sh gives the new "
+                              "userdata in stage 9) could not be read")
+    if root == "/system":
+        unit_files = unit_files_module()
+        try:
+            with tarfile.open(path, "r:") as tar:
+                _, unread = unit_files.read_transfer_report(tar)
+        except unit_files.Refused as error:
+            modules = [entry for entry in skipped if (entry["path"] + "/").startswith(UNIT_MODULES)
+                       or UNIT_MODULES.startswith(entry["path"].rstrip("/") + "/")]
+            again = bool(modules) and all(PADDED in entry["reason"] for entry in modules)
+            return ends(AGAIN if again else STOP, f"the build refuses it: {error}" + (": run again" if again else ""))
+        result["unread"] = unread
+    return result
+
+
+def prepare_folder(folder: pathlib.Path) -> pathlib.Path:
+    """The folder the copies go to: made if missing (private to its owner), never inside a git checkout."""
+    folder = folder.expanduser().resolve()
+    for place in (folder, *folder.parents):
+        if (place / ".git").exists():
+            raise RuntimeError(f"{folder} is inside a git checkout ({place}); the board's files must stay "
+                               "private, so choose a folder outside any checkout")
+    if folder.exists() and not folder.is_dir():
+        raise RuntimeError(f"{folder} is not a folder")
+    if not folder.exists():
+        folder.mkdir(parents=True)
+        if os.name != "nt":
+            os.chmod(folder, 0o700)
+    return folder
+
+
+def copy_files(open_root: Opener, folder: pathlib.Path, progress: Callable[[str, int], None]) -> dict:
+    """Copies each root into FOLDER as a .part file and checks it; only when every copy is whole are
+    they renamed into place and listed in SHA256SUMS, which is removed first so that it never lists
+    files from two runs."""
+    (folder / COPY_SUMS).unlink(missing_ok=True)
+    parts = {name: folder / f"{name}.part" for _, name in COPIES}
+    copies = []
+    try:
+        for part in parts.values():
+            part.unlink(missing_ok=True)
+        for root, name in COPIES:
+            response = open_root(root)
+            progress(root, 0)
+            received, size = receive(response, parts[name], root, progress)
+            if os.name != "nt":
+                os.chmod(parts[name], 0o600)
+            if file_sha256(parts[name]) != received:
+                raise RuntimeError(f"the copy of {root} on disk differs from what was received: this computer's "
+                                   "memory or disk changed it (see the guide's What you need)")
+            checked = {"file": name, **check_copy(parts[name], root), "size": size, "sha256": received}
+            copies.append(checked)
+            if checked["verdict"] != COPIED:
+                break  # a later copy is of no use without this one
+        verdict = next((copy["verdict"] for copy in copies if copy["verdict"] != COPIED), COPIED)
+        if verdict == COPIED:
+            for name, part in parts.items():
+                os.replace(part, folder / name)
+            sums = folder / f"{COPY_SUMS}.part"
+            with sums.open("w", encoding="ascii", newline="\n") as stream:
+                for copy in copies:
+                    stream.write(f"{copy['sha256']}  {copy['file']}\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(sums, folder / COPY_SUMS)
+            sync_folder(folder)
+    finally:
+        for part in parts.values():
+            part.unlink(missing_ok=True)
+    return {"verdict": verdict, "copies": copies}
+
+
+def progress_printer(every: float = 15.0) -> Callable[[str, int], None]:
+    state = {"root": None, "start": 0.0, "shown": 0.0}
+
+    def progress(root: str, received: int) -> None:
+        now = time.monotonic()
+        if root != state["root"]:
+            state.update(root=root, start=now, shown=now)
+            say(f"Copying {root}" + (" (about ten minutes over Wi-Fi)" if root == "/system" else ""), error=True)
+        if now - state["shown"] >= every:
+            state["shown"] = now
+            rate = received / max(now - state["start"], 1e-6) / 1e6
+            say(f"  {root}: {received / 1e6:,.1f} MB so far ({rate:.1f} MB/s)", error=True)
+
+    return progress
+
+
+def print_copy(result: dict) -> None:
+    if result["verdict"] == COPIED:
+        print("Copied the board's files: " + " and ".join(copy["file"] for copy in result["copies"])
+              + f" are whole, and {COPY_SUMS} lists them.")
+    else:
+        print(f"Copy: {'STOP' if result['verdict'] == STOP else 'RUN AGAIN'}")
+    for copy in result["copies"]:
+        line = (f"  {copy['file']} ({copy['root']}): {copy['size']:,} bytes; {copy['files']:,} files, "
+                f"{copy['folders']:,} folders, {copy['links']:,} links; {len(copy['unread'])} not read")
+        print(line if copy["verdict"] == COPIED else f"  {copy['file']} ({copy['root']}): {copy['problem']}")
+    if result["verdict"] == COPIED:
+        print("  Stage 6 lists what the image will lack. Keep these files private: never commit, publish "
+              "or share them.")
+
+
+def command_copy(arguments: argparse.Namespace) -> int:
+    holder = None
+    try:
+        config = identify.load_mirror_config(pathlib.Path(arguments.mirror))
+        folder = prepare_folder(pathlib.Path(arguments.to))
+        holder = (folder / COPY_LOCK).open("a+b")
+        try:
+            lock(holder)
+        except OSError:
+            raise RuntimeError("another copy into this folder is running") from None
+        result = copy_files(files_opener(config), folder, progress_printer())
+    except (RuntimeError, OSError) as error:
+        print(f"Could not copy: {error}", file=sys.stderr)
+        return 1
+    finally:
+        if holder is not None:
+            holder.close()
+    if arguments.json:
+        print(json.dumps({"schema": "mirror-install-copy/1", **result}, indent=1))
+    else:
+        print_copy(result)
+    return COPY_EXIT[result["verdict"]]
 
 
 # ---------------------------------------------------------------------------
@@ -2889,6 +3193,14 @@ def main(argv: list[str] | None = None) -> int:
                        help="over Wi-Fi through Mirror Home: a JSON file with host, port and a paired token")
     thermal.add_argument("--json", action="store_true", help="print the verdict and what was read as JSON")
     thermal.set_defaults(run=command_thermal)
+    copy_stage = stages.add_parser("copy", help="reads only: copies the board's ramdisk and /system over Wi-Fi "
+                                                "through Mirror Home into a private folder, for the build")
+    copy_stage.add_argument("--mirror", required=True, metavar="CONFIG",
+                            help="a JSON file with host, port and a paired token")
+    copy_stage.add_argument("--to", required=True, metavar="FOLDER",
+                            help="the unit's private folder, outside any git checkout (made if missing)")
+    copy_stage.add_argument("--json", action="store_true", help="print the result as JSON")
+    copy_stage.set_defaults(run=command_copy)
     plan = stages.add_parser("plan", help="reads only: checks the images and the unit in fastboot, and prints "
                                           "the only writes allowed")
     plan.add_argument("--images", required=True, metavar="FOLDER",
