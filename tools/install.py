@@ -9,18 +9,25 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               (``--mirror CONFIG``) it checks the driver and its device tree;
               the kernel log can only be read over USB (``--serial``).
     copy      reads only: over Wi-Fi through Mirror Home (``--mirror
-              CONFIG``), the board's own files for the build (guide stage 4):
-              the boot image's ramdisk (``ramdisk.tar``), then /system
-              (``system.tar``), into a private folder outside any git
-              checkout (``--to FOLDER``). Each copy must be whole: a tar stream
-              ending with Mirror Home's MIRROR-FILES.json and its two empty
-              blocks, holding exactly the files, folders, links and bytes that
-              file counts, with names the build host may unpack. The ramdisk's
-              copy must hold file_contexts in full; /system's must pass
-              silvering/unit-files.py's own refusals (every kernel module read).
-              Each file is hashed as it arrives and again from disk. Only when
-              both are whole are they put in place and listed in SHA256SUMS
-              (for ``sha256sum -c`` on the build host).
+              CONFIG``, straight to the unit: no proxy, no redirect), the
+              board's own files for the build (guide stage 4): the boot image's
+              ramdisk (``ramdisk.tar``), then /system (``system.tar``), into a
+              folder outside any git checkout (as git itself sees it, too)
+              (``--to FOLDER``); on Linux and macOS the folder and every file
+              are private to their owner from the first byte. Each copy must be
+              whole and as Mirror Home writes one: a tar stream ending with
+              MIRROR-FILES.json and exactly two empty blocks, each name once and
+              safe to unpack, every folder before what it holds, a path listed
+              as skipped present only when read in part, and exactly the files,
+              folders, links and bytes that file counts. The ramdisk's copy must
+              hold file_contexts in full as a regular file; /system's must pass
+              silvering/unit-files.py's check of the transfer report (every
+              kernel module read) and hold at least one module. Each file is
+              hashed as it arrives and again from disk. Only when both are
+              whole are they put in place and listed in SHA256SUMS (for
+              ``sha256sum -c`` on the build host); until then an earlier pair
+              and its SHA256SUMS stay, and while the new pair replaces them
+              there is no SHA256SUMS.
     plan      reads only: the fastboot client's version, a folder holding
               only system.img, userdata.img and their sha256 files (each image
               hashed, walked chunk by chunk and checked to be ext4), and, with
@@ -95,10 +102,12 @@ Android with ADB authorized; 1 nothing concluded: system.img could not be
 used, the unit's answers could not be read, or two readings disagreed.
 
 For copy: 0 both copies whole and listed in SHA256SUMS; 1 run again: Mirror
-Home could not be reached or refused, a copy was cut off, a file the build
-needs was read only in part, or the file on disk differs from what arrived
-(nothing is put in place, and SHA256SUMS is removed); 3 Stop: a copy is whole
-but the build cannot use it (file_contexts or a kernel module cannot be read).
+Home could not be reached or refused, a copy was cut off or is not as Mirror
+Home writes one, a file the build needs was read only in part, the file on
+disk differs from what arrived, or the folder cannot be used (an earlier pair
+stays listed in SHA256SUMS, or there is no SHA256SUMS); 3 Stop: a copy is
+whole but the build cannot use it (file_contexts or a kernel module cannot be
+read, or /system holds no module).
 """
 
 from __future__ import annotations
@@ -693,18 +702,24 @@ Opener = Callable[[str], object]
 
 
 def files_opener(config: dict, timeout: float = COPY_STALL) -> Opener:
-    """Opens Mirror Home's device-files transfer of a root; the answer is read as it arrives."""
+    """Opens Mirror Home's device-files transfer of a root; the answer is read as it arrives. Straight to
+    the unit: no proxy, and no redirect (urllib would send the token on to wherever it points)."""
     import urllib.error
     import urllib.parse
     import urllib.request
 
+    class Unredirected(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *arguments, **keywords):
+            return None  # the 3xx answer is then raised as an HTTPError
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Unredirected())
     base = f"http://{config['host']}:{config.get('port', 8787)}/api/v1/device/files?root="
 
     def open_root(root: str):
         request = urllib.request.Request(base + urllib.parse.quote(root, safe="/"),
                                          headers={"Authorization": f"Bearer {config['token']}"})
         try:
-            return urllib.request.urlopen(request, timeout=timeout)
+            return opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             message = COPY_REFUSALS.get(error.code, "Mirror Home answered {code} for {root}")
             raise RuntimeError(message.format(root=root, code=error.code)) from None
@@ -714,11 +729,19 @@ def files_opener(config: dict, timeout: float = COPY_STALL) -> Opener:
     return open_root
 
 
+def create_private(path: pathlib.Path):
+    """A new file only its owner may read, from its first byte, never one that was already there (or a
+    link someone left in its place)."""
+    path.unlink(missing_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(path, flags, 0o600), "wb")
+
+
 def receive(response, part: pathlib.Path, root: str, progress: Callable[[str, int], None]) -> tuple[str, int]:
     """Saves the answer to PART as it arrives; returns the sha256 of what was received, and its size."""
     digest, received = hashlib.sha256(), 0
     try:
-        with response, part.open("wb") as out:
+        with response, create_private(part) as out:
             while True:
                 chunk = response.read(1 << 20)
                 if not chunk:
@@ -782,8 +805,8 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
     size = path.stat().st_size
     with path.open("rb") as stream:
         stream.seek(end)
-        tail = stream.read(1 << 20)
-    if size - end < COPY_END or size - end > len(tail) or tail.strip(b"\0"):
+        tail = stream.read(COPY_END + 1)
+    if size - end != COPY_END or tail.strip(b"\0"):
         return ends(AGAIN, "it does not end as Mirror Home ends a copy: run again")
     try:
         report = json.loads(raw)
@@ -799,9 +822,22 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
     unsafe = next((member.name for member in members if not safe_member(member.name, root)), None)
     if unsafe is not None:
         return ends(STOP, f"it holds a name the build host must not unpack: {unsafe!r}")
+    # As Mirror Home writes a copy: each name once, every folder before what it holds (only the root's
+    # own folder, /system, has none above it), and a skipped path present only when read in part.
+    named = {"/" + member.name: member for member in members}
+    folders = {member.name for member in members if member.isdir()}
+    orphan = next((member.name for member in members if posixpath.dirname(member.name) not in folders
+                   and not (posixpath.dirname(member.name) == "" and (root == "/" or member.name == "system"))),
+                  None)
     padded = {entry["path"] for entry in skipped if PADDED in entry["reason"]}
+    contradicted = next((entry["path"] for entry in skipped if (entry["path"] in named) != (entry["path"] in padded)
+                         or (entry["path"] in padded and not named[entry["path"]].isreg())), None)
+    if len(named) != len(members) or orphan is not None or contradicted is not None:
+        why = ("a name appears twice" if len(named) != len(members) else f"{orphan!r} has no folder before it"
+               if orphan is not None else f"{contradicted} is both in it and reported not read in full")
+        return ends(AGAIN, f"it is not a copy as Mirror Home writes one ({why}): run again")
     whole = [member for member in members if member.isreg() and "/" + member.name not in padded]
-    found = {"files": len(whole), "folders": sum(member.isdir() for member in members),
+    found = {"files": len(whole), "folders": len(folders),
              "links": sum(member.issym() for member in members), "bytes": sum(member.size for member in whole)}
     sent = {key: report.get(key) for key in found}
     if found != sent or not all(member.isreg() or member.isdir() or member.issym() for member in members):
@@ -811,12 +847,12 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
     result["unread"] = [[entry["path"], entry["reason"]] for entry in skipped
                         if entry["reason"] not in ("another file system", "never sent")]
     if root == "/":
-        contexts = next((member for member in members if member.name == "file_contexts"), None)
+        contexts = named.get("/file_contexts")
         if "/file_contexts" in padded:
             return ends(AGAIN, "file_contexts was read only in part: run again")
         if contexts is None or not contexts.isreg() or contexts.size == 0:
             return ends(STOP, "file_contexts (the unit's SELinux labels, which userdata.sh gives the new "
-                              "userdata in stage 9) could not be read")
+                              "userdata in stage 9) is not in it as a whole regular file")
     if root == "/system":
         unit_files = unit_files_module()
         try:
@@ -827,42 +863,64 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
                        or UNIT_MODULES.startswith(entry["path"].rstrip("/") + "/")]
             again = bool(modules) and all(PADDED in entry["reason"] for entry in modules)
             return ends(AGAIN if again else STOP, f"the build refuses it: {error}" + (": run again" if again else ""))
+        if not any(member.name.startswith(UNIT_MODULES[1:]) and member.name.endswith(".ko") for member in whole):
+            return ends(STOP, "the build refuses it: no kernel modules (.ko) in the unit's /system")
         result["unread"] = unread
     return result
 
 
+def inside_checkout(place: pathlib.Path) -> pathlib.Path | None:
+    """The checkout PLACE (an existing folder) is in: a .git above it, or git's own answer, which also
+    knows a work tree named by GIT_DIR and GIT_WORK_TREE."""
+    for above in (place, *place.parents):
+        if (above / ".git").exists():
+            return above
+    git = shutil.which("git")
+    if git:
+        try:
+            answer = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=place, capture_output=True,
+                                    text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if answer.returncode == 0 and answer.stdout.strip() == "true":
+            return place
+    return None
+
+
 def prepare_folder(folder: pathlib.Path) -> pathlib.Path:
-    """The folder the copies go to: made if missing (private to its owner), never inside a git checkout."""
+    """The folder the copies go to: never inside a git checkout; made if missing, and on Linux and macOS
+    private to its owner (an existing one must already be)."""
     folder = folder.expanduser().resolve()
-    for place in (folder, *folder.parents):
-        if (place / ".git").exists():
-            raise RuntimeError(f"{folder} is inside a git checkout ({place}); the board's files must stay "
-                               "private, so choose a folder outside any checkout")
     if folder.exists() and not folder.is_dir():
         raise RuntimeError(f"{folder} is not a folder")
+    existing = next(place for place in (folder, *folder.parents) if place.exists())
+    checkout = inside_checkout(existing)
+    if checkout is not None:
+        raise RuntimeError(f"{folder} is inside a git checkout ({checkout}); the board's files must stay "
+                           "private, so choose a folder outside any checkout")
     if not folder.exists():
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, mode=0o700)
         if os.name != "nt":
             os.chmod(folder, 0o700)
+    elif os.name != "nt" and folder.stat().st_mode & 0o077:
+        raise RuntimeError(f"others may read {folder}; make it private first (chmod 700) or choose a new folder")
     return folder
 
 
 def copy_files(open_root: Opener, folder: pathlib.Path, progress: Callable[[str, int], None]) -> dict:
-    """Copies each root into FOLDER as a .part file and checks it; only when every copy is whole are
-    they renamed into place and listed in SHA256SUMS, which is removed first so that it never lists
-    files from two runs."""
-    (folder / COPY_SUMS).unlink(missing_ok=True)
+    """Copies each root into FOLDER as a .part file and checks it. Only when every copy is whole are they
+    put in place and listed in SHA256SUMS: until then an earlier pair and its SHA256SUMS stay as they
+    were, and while the new pair replaces them SHA256SUMS is absent, so it never lists files of two runs."""
     parts = {name: folder / f"{name}.part" for _, name in COPIES}
+    sums_part = folder / f"{COPY_SUMS}.part"
     copies = []
     try:
-        for part in parts.values():
+        for part in (*parts.values(), sums_part):
             part.unlink(missing_ok=True)
         for root, name in COPIES:
             response = open_root(root)
             progress(root, 0)
             received, size = receive(response, parts[name], root, progress)
-            if os.name != "nt":
-                os.chmod(parts[name], 0o600)
             if file_sha256(parts[name]) != received:
                 raise RuntimeError(f"the copy of {root} on disk differs from what was received: this computer's "
                                    "memory or disk changed it (see the guide's What you need)")
@@ -872,18 +930,17 @@ def copy_files(open_root: Opener, folder: pathlib.Path, progress: Callable[[str,
                 break  # a later copy is of no use without this one
         verdict = next((copy["verdict"] for copy in copies if copy["verdict"] != COPIED), COPIED)
         if verdict == COPIED:
-            for name, part in parts.items():
-                os.replace(part, folder / name)
-            sums = folder / f"{COPY_SUMS}.part"
-            with sums.open("w", encoding="ascii", newline="\n") as stream:
-                for copy in copies:
-                    stream.write(f"{copy['sha256']}  {copy['file']}\n")
+            with create_private(sums_part) as stream:
+                stream.write("".join(f"{copy['sha256']}  {copy['file']}\n" for copy in copies).encode("ascii"))
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(sums, folder / COPY_SUMS)
+            (folder / COPY_SUMS).unlink(missing_ok=True)
+            for name, part in parts.items():
+                os.replace(part, folder / name)
+            os.replace(sums_part, folder / COPY_SUMS)
             sync_folder(folder)
     finally:
-        for part in parts.values():
+        for part in (*parts.values(), sums_part):
             part.unlink(missing_ok=True)
     return {"verdict": verdict, "copies": copies}
 
