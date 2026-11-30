@@ -2483,7 +2483,7 @@ def mirror_copy(root, files, links=(), skipped=(), padded=(), counts=None, end=b
     MIRROR-FILES.json counting them, then END (two empty blocks)."""
     prefix = "" if root == "/" else root.strip("/") + "/"
     names = [prefix + name for name in (*files, *(name for name, _ in links))]
-    folders = sorted({name.rsplit("/", 1)[0] for name in names if "/" in name}
+    folders = sorted({"/".join(name.split("/")[:depth]) for name in names for depth in range(1, name.count("/") + 1)}
                      | ({root.strip("/")} if prefix else set()))
     stream = io.BytesIO()
     tar = tarfile.open(fileobj=stream, mode="w", format=tarfile.GNU_FORMAT)
@@ -2518,7 +2518,7 @@ UNIT_RAMDISK_SKIPPED = [("/system", "another file system"), ("/adb_keys", "never
 class Copy(unittest.TestCase):
     def setUp(self):
         self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "unit"
-        self.folder.mkdir()
+        self.folder.mkdir(mode=0o700)
         self.progress = unittest.mock.Mock()
 
     def copy(self, *streams):
@@ -2548,14 +2548,55 @@ class Copy(unittest.TestCase):
         self.assertEqual(result["copies"][0]["unread"], [])  # the ramdisk's mounts and /adb_keys are left out by design
         self.assertEqual(result["copies"][1]["files"], 3)
 
-    def test_a_cut_off_system_copy_leaves_nothing_in_place_and_no_sums(self):
+    def test_a_cut_off_system_copy_keeps_the_earlier_pair_and_its_sums(self):
         ramdisk, system = self.whole()
-        (self.folder / "SHA256SUMS").write_text("old")
-        for cut in (len(system) // 2, len(system) - 1024, len(system) - 512):
+        earlier = {"ramdisk.tar": b"earlier ramdisk", "system.tar": b"earlier system", "SHA256SUMS": b"earlier"}
+        for name, data in earlier.items():
+            (self.folder / name).write_bytes(data)
+        for cut in (len(system) // 2, len(system) - 1024, len(system) - 512, len(system) - 1):
             with self.subTest(cut=cut):
                 result, _ = self.copy(ramdisk, system[:cut])
                 self.assertEqual(result["verdict"], install.AGAIN, result)
-                self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [])
+                self.assertEqual({path.name: path.read_bytes() for path in self.folder.iterdir()}, earlier)
+        result, _ = self.copy(ramdisk, system + b"\0")
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+
+    def test_while_the_new_pair_is_put_in_place_no_sums_list_a_mixed_pair(self):
+        (self.folder / "SHA256SUMS").write_text("earlier")
+        replace = os.replace
+
+        def failing(source, target):
+            if pathlib.Path(target).name == "system.tar":
+                raise PermissionError("in use")
+            replace(source, target)
+
+        with unittest.mock.patch.object(install.os, "replace", side_effect=failing):
+            with self.assertRaises(PermissionError):
+                self.copy(*self.whole())
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["ramdisk.tar"])
+
+    def test_a_copy_that_is_not_as_mirror_home_writes_one_is_copied_again(self):
+        total = sum(map(len, UNIT_SYSTEM.values()))
+        cases = {
+            "appears twice": mirror_copy("/system", UNIT_SYSTEM, extra=["system/build.prop"],
+                                         counts={"files": 4, "bytes": total + 1}),
+            "no folder before it": mirror_copy("/system", UNIT_SYSTEM, extra=["system/nowhere/x"],
+                                               counts={"files": 4, "bytes": total + 1}),
+            "reported not read": mirror_copy("/system", UNIT_SYSTEM,
+                                             skipped=[("/system/bin/qseecomd", "Permission denied")]),
+        }
+        for why, system in cases.items():
+            with self.subTest(why):
+                result, _ = self.copy(self.whole()[0], system)
+                self.assertEqual(result["verdict"], install.AGAIN, result)
+                self.assertIn(why, result["copies"][1]["problem"])
+        padded_but_absent = mirror_copy("/system", UNIT_SYSTEM,
+                                        skipped=[("/system/gone", "read ended early; padded with zeros")])
+        result, _ = self.copy(self.whole()[0], padded_but_absent)
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        denied_but_there = mirror_copy("/", UNIT_RAMDISK, skipped=[("/file_contexts", "Permission denied")])
+        result, calls = self.copy(denied_but_there, self.whole()[1])
+        self.assertEqual((result["verdict"], calls), (install.AGAIN, ["/"]), result)
 
     def test_a_copy_that_does_not_hold_what_mirror_home_counted_is_copied_again(self):
         for counts in ({"files": 4}, {"bytes": 1}, {"folders": 0}, {"links": 1}):
@@ -2589,6 +2630,10 @@ class Copy(unittest.TestCase):
         result, _ = self.copy(self.whole()[0], listed)
         self.assertEqual(result["verdict"], install.COPIED, result)
         self.assertEqual(result["copies"][1]["unread"], [["/system/bin/time_daemon", "Permission denied"]])
+        without = {name: data for name, data in UNIT_SYSTEM.items() if not name.endswith(".ko")}
+        result, _ = self.copy(self.whole()[0], mirror_copy("/system", without))
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("no kernel modules", result["copies"][1]["problem"])
 
     def test_names_the_build_host_must_not_unpack_are_a_stop(self):
         for name in ("etc/passwd", "system/../x", "/system/x"):
@@ -2613,10 +2658,75 @@ class Copy(unittest.TestCase):
             install.prepare_folder(self.folder / "board")
         self.assertFalse((self.folder / "board").exists())
 
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_a_work_tree_git_knows_from_its_environment_is_a_checkout_too(self):
+        bare = self.folder.parent / "repository.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(bare), "GIT_WORK_TREE": str(self.folder)}):
+            with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
+                install.prepare_folder(self.folder / "board")
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_the_copies_are_private_from_their_first_byte(self):
+        os.chmod(self.folder, 0o755)
+        with self.assertRaisesRegex(RuntimeError, "make it private"):
+            install.prepare_folder(self.folder)
+        made = install.prepare_folder(self.folder.parent / "new")
+        self.assertEqual(made.stat().st_mode & 0o777, 0o700)
+        os.chmod(self.folder, 0o700)
+        modes = []
+        names = dict(install.COPIES)
+        self.progress.side_effect = lambda root, received: received and modes.append(
+            (self.folder / f"{names[root]}.part").stat().st_mode & 0o777)
+        old_umask = os.umask(0)
+        try:
+            (self.folder / "SHA256SUMS.part").symlink_to(self.folder / "system.tar")
+            result, _ = self.copy(*self.whole())
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(result["verdict"], install.COPIED, result)
+        self.assertEqual(modes, [0o600, 0o600])
+        for name in ("ramdisk.tar", "system.tar", "SHA256SUMS"):
+            self.assertEqual((self.folder / name).stat().st_mode & 0o777, 0o600, name)
+        self.assertEqual((self.folder / "system.tar").read_bytes(), self.whole()[1])
+
+    def test_the_token_goes_to_the_unit_only_never_through_a_proxy_or_a_redirect(self):
+        import http.server
+        import threading
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.server.server_port, self.headers.get("Authorization")))
+                if self.server is unit:
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_port}/files")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+
+            def log_message(self, *arguments):
+                pass
+
+        unit = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        elsewhere = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        for server in (unit, elsewhere):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        proxies = {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "no_proxy": "",
+                   "NO_PROXY": ""}
+        with unittest.mock.patch.dict(os.environ, proxies):
+            open_root = install.files_opener({"host": "127.0.0.1", "port": unit.server_port, "token": "secret"})
+            with self.assertRaisesRegex(RuntimeError, "answered 302"):
+                open_root("/system")
+        self.assertEqual(seen, [(unit.server_port, "Bearer secret")])
+
     def test_mirror_homes_refusals_are_named(self):
         import urllib.error
         refusal = urllib.error.HTTPError("http://mirror", 409, "Conflict", {}, None)
-        with unittest.mock.patch("urllib.request.urlopen", side_effect=refusal):
+        with unittest.mock.patch("urllib.request.OpenerDirector.open", side_effect=refusal):
             open_root = install.files_opener({"host": "10.0.0.2", "token": "t"})
             with self.assertRaisesRegex(RuntimeError, "already sending a copy"):
                 open_root("/system")

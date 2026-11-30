@@ -140,12 +140,15 @@ python tools\install.py copy --mirror .secrets\mirror-background-video.json --to
 It only reads from the unit. It copies the boot image's ramdisk
 (`ramdisk.tar`, which holds the unit's SELinux labels) and then `/system`
 (`system.tar`: about 750 MB, ten minutes at about 1.4 MB/s on the project's
-unit) into that folder, which must be outside any git checkout. Each copy
-must be whole: it ends with Mirror Home's `MIRROR-FILES.json` and holds
-exactly what that file counts; the ramdisk's holds `file_contexts` in full
-(`userdata.sh` labels the new `userdata` with it in stage 9), and every
-kernel module in `/system` was read. Each file is hashed as it arrives and
-again from disk.
+unit) into that folder, which must be outside any git checkout. On Windows
+keep it inside your user profile, as above, which only you may read; on
+Linux and macOS the installer makes it private, and refuses an existing
+folder others may read. Each copy must be whole and as Mirror Home writes
+one, holding exactly what its `MIRROR-FILES.json` counts; the ramdisk's
+holds `file_contexts` in full (`userdata.sh` labels the new `userdata` with
+it in stage 9), and every kernel module in `/system` was read. Each file is
+hashed as it arrives and again from disk. `SHA256SUMS` lists the two copies
+only when both are whole.
 
 **Expected:** exit 0, `Copied the board's files`, and `SHA256SUMS` beside
 the two copies. Exit 1: run it again (only one copy runs at a time; a second

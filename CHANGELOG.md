@@ -4,16 +4,20 @@
 
 - The installer's `copy` stage (`tools/install.py copy --mirror CONFIG --to
   <folder>`) copies the board's own files for the Silvering build over Wi-Fi
-  through Mirror Home, reading only: the boot image's ramdisk, then
-  `/system`, into a private folder outside any git checkout. Each copy must
-  be whole (ending with Mirror Home's `MIRROR-FILES.json` and its two empty
-  blocks, holding exactly what that file counts, with names the build host
-  may unpack); the ramdisk's must hold `file_contexts` in full, and
-  `/system`'s must pass the build's own refusals (`silvering/unit-files.py`:
-  every kernel module read). Each file is hashed as it arrives and again
-  from disk; only when both copies are whole are they put in place and
-  listed in `SHA256SUMS` for `sha256sum -c` on the build host. Stage 4 of
-  the Silvering guide is now this one command.
+  through Mirror Home, reading only and going straight to the unit (no
+  proxy, no redirect): the boot image's ramdisk, then `/system`, into a
+  folder outside any git checkout, private from the first byte on Linux and
+  macOS. Each copy must be whole and as Mirror Home writes one (ending with
+  `MIRROR-FILES.json` and exactly two empty blocks, each name once and safe
+  to unpack, every folder before its contents, skipped paths present only
+  when read in part, and exactly what that file counts); the ramdisk's must
+  hold `file_contexts` in full, and `/system`'s must pass the build's check
+  of the transfer report (`silvering/unit-files.py`: no kernel module left
+  unread) and hold at least one module. Each file is hashed as it arrives
+  and again from disk; only when both copies are whole are they put in place
+  and listed in `SHA256SUMS` for `sha256sum -c` on the build host. In stage
+  4 of the Silvering guide the copy is now one command; moving it to the
+  build host is still `scp`, `sha256sum -c` and `tar`.
 
 - The installer's `verify` stage (`tools/install.py verify --images <folder>
   --serial <serial>`) checks, after the first boot and over ADB only, that
