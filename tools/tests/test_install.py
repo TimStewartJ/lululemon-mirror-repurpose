@@ -12,6 +12,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import unittest.mock
@@ -2475,6 +2476,163 @@ class Verify(unittest.TestCase):
                 self.assertNotIn("%N", command)
                 self.assertTrue(command.endswith(f"echo {install.VERIFY_MARKER}$?")
                                 or command.endswith(f"echo {install.VERIFY_MARKER}${{PIPESTATUS[0]}}"))
+
+
+def mirror_copy(root, files, links=(), skipped=(), padded=(), counts=None, end=b"\0" * 1024, extra=()):
+    """A device-files transfer of ROOT as Mirror Home writes it: folders, files and links, then
+    MIRROR-FILES.json counting them, then END (two empty blocks)."""
+    prefix = "" if root == "/" else root.strip("/") + "/"
+    names = [prefix + name for name in (*files, *(name for name, _ in links))]
+    folders = sorted({name.rsplit("/", 1)[0] for name in names if "/" in name}
+                     | ({root.strip("/")} if prefix else set()))
+    stream = io.BytesIO()
+    tar = tarfile.open(fileobj=stream, mode="w", format=tarfile.GNU_FORMAT)
+
+    def add(name, kind, data=b"", target=""):
+        info = tarfile.TarInfo(name)
+        info.type, info.size, info.linkname = kind, len(data), target
+        tar.addfile(info, io.BytesIO(data) if data else None)
+
+    for folder in folders:
+        add(folder, tarfile.DIRTYPE)
+    for name, data in files.items():
+        add(prefix + name, tarfile.REGTYPE, b"\0" * len(data) if name in padded else data)
+    for name, target in links:
+        add(prefix + name, tarfile.SYMTYPE, target=target)
+    for name in extra:
+        add(name, tarfile.REGTYPE, b"x")
+    whole = {name: data for name, data in files.items() if name not in padded}
+    report = {"schema": "mirror-files/1", "root": root, "files": len(whole), "folders": len(folders),
+              "links": len(links), "bytes": sum(map(len, whole.values())), **(counts or {}),
+              "skipped": [{"path": path, "reason": reason} for path, reason in skipped]
+              + [{"path": f"/{prefix}{name}", "reason": "read ended early; padded with zeros"} for name in padded]}
+    add("MIRROR-FILES.json", tarfile.REGTYPE, json.dumps(report).encode())
+    return stream.getvalue() + end
+
+
+UNIT_RAMDISK = {"file_contexts": b"/system(/.*)? u:object_r:system_file:s0\n", "init.rc": b"on boot\n"}
+UNIT_SYSTEM = {"lib/modules/wlan.ko": b"module", "bin/qseecomd": b"daemon", "build.prop": b"ro.build.id=MMB29M\n"}
+UNIT_RAMDISK_SKIPPED = [("/system", "another file system"), ("/adb_keys", "never sent")]
+
+
+class Copy(unittest.TestCase):
+    def setUp(self):
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())) / "unit"
+        self.folder.mkdir()
+        self.progress = unittest.mock.Mock()
+
+    def copy(self, *streams):
+        calls = []
+
+        def open_root(root):
+            calls.append(root)
+            return io.BytesIO(streams[len(calls) - 1])
+
+        result = install.copy_files(open_root, self.folder, self.progress)
+        return result, calls
+
+    def whole(self):
+        return mirror_copy("/", UNIT_RAMDISK, skipped=UNIT_RAMDISK_SKIPPED), mirror_copy("/system", UNIT_SYSTEM)
+
+    def test_two_whole_copies_are_put_in_place_and_listed_for_sha256sum(self):
+        ramdisk, system = self.whole()
+        result, calls = self.copy(ramdisk, system)
+        self.assertEqual(result["verdict"], install.COPIED, result)
+        self.assertEqual(calls, ["/", "/system"])
+        self.assertEqual((self.folder / "ramdisk.tar").read_bytes(), ramdisk)
+        self.assertEqual((self.folder / "system.tar").read_bytes(), system)
+        self.assertEqual((self.folder / "SHA256SUMS").read_bytes().decode(),
+                         f"{hashlib.sha256(ramdisk).hexdigest()}  ramdisk.tar\n"
+                         f"{hashlib.sha256(system).hexdigest()}  system.tar\n")
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["SHA256SUMS", "ramdisk.tar", "system.tar"])
+        self.assertEqual(result["copies"][0]["unread"], [])  # the ramdisk's mounts and /adb_keys are left out by design
+        self.assertEqual(result["copies"][1]["files"], 3)
+
+    def test_a_cut_off_system_copy_leaves_nothing_in_place_and_no_sums(self):
+        ramdisk, system = self.whole()
+        (self.folder / "SHA256SUMS").write_text("old")
+        for cut in (len(system) // 2, len(system) - 1024, len(system) - 512):
+            with self.subTest(cut=cut):
+                result, _ = self.copy(ramdisk, system[:cut])
+                self.assertEqual(result["verdict"], install.AGAIN, result)
+                self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [])
+
+    def test_a_copy_that_does_not_hold_what_mirror_home_counted_is_copied_again(self):
+        for counts in ({"files": 4}, {"bytes": 1}, {"folders": 0}, {"links": 1}):
+            with self.subTest(counts):
+                result, _ = self.copy(self.whole()[0], mirror_copy("/system", UNIT_SYSTEM, counts=counts))
+                self.assertEqual(result["verdict"], install.AGAIN, result)
+                self.assertIn("counted", result["copies"][1]["problem"])
+
+    def test_the_ramdisk_needs_file_contexts_in_full_before_system_is_copied(self):
+        cases = {
+            install.STOP: mirror_copy("/", {"init.rc": b"on boot\n"},
+                                      skipped=[("/file_contexts", "Permission denied")]),
+            install.AGAIN: mirror_copy("/", UNIT_RAMDISK, padded=["file_contexts"]),
+        }
+        for verdict, ramdisk in cases.items():
+            with self.subTest(verdict):
+                result, calls = self.copy(ramdisk, self.whole()[1])
+                self.assertEqual(result["verdict"], verdict, result)
+                self.assertEqual(calls, ["/"])
+                self.assertIn("file_contexts", result["copies"][0]["problem"])
+
+    def test_system_must_pass_the_builds_own_refusal_of_unread_kernel_modules(self):
+        denied = mirror_copy("/system", UNIT_SYSTEM, skipped=[("/system/lib/modules/pronto", "Permission denied")])
+        partial = mirror_copy("/system", UNIT_SYSTEM, padded=["lib/modules/wlan.ko"])
+        for verdict, system in ((install.STOP, denied), (install.AGAIN, partial)):
+            with self.subTest(verdict):
+                result, _ = self.copy(self.whole()[0], system)
+                self.assertEqual(result["verdict"], verdict, result)
+                self.assertIn("kernel modules were not all read", result["copies"][1]["problem"])
+        listed = mirror_copy("/system", UNIT_SYSTEM, skipped=[("/system/bin/time_daemon", "Permission denied")])
+        result, _ = self.copy(self.whole()[0], listed)
+        self.assertEqual(result["verdict"], install.COPIED, result)
+        self.assertEqual(result["copies"][1]["unread"], [["/system/bin/time_daemon", "Permission denied"]])
+
+    def test_names_the_build_host_must_not_unpack_are_a_stop(self):
+        for name in ("etc/passwd", "system/../x", "/system/x"):
+            with self.subTest(name):
+                result, _ = self.copy(self.whole()[0], mirror_copy("/system", UNIT_SYSTEM, extra=[name]))
+                self.assertEqual(result["verdict"], install.STOP, result)
+
+    def test_a_manifest_of_another_root_is_a_stop(self):
+        result, calls = self.copy(mirror_copy("/system", UNIT_SYSTEM), self.whole()[1])
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertEqual(calls, ["/"])
+
+    def test_a_copy_that_changed_on_disk_is_refused(self):
+        with unittest.mock.patch.object(install, "file_sha256", return_value="0" * 64):
+            with self.assertRaisesRegex(RuntimeError, "differs from what was received"):
+                self.copy(*self.whole())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_the_folder_may_not_be_inside_a_git_checkout(self):
+        (self.folder / ".git").mkdir()
+        with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
+            install.prepare_folder(self.folder / "board")
+        self.assertFalse((self.folder / "board").exists())
+
+    def test_mirror_homes_refusals_are_named(self):
+        import urllib.error
+        refusal = urllib.error.HTTPError("http://mirror", 409, "Conflict", {}, None)
+        with unittest.mock.patch("urllib.request.urlopen", side_effect=refusal):
+            open_root = install.files_opener({"host": "10.0.0.2", "token": "t"})
+            with self.assertRaisesRegex(RuntimeError, "already sending a copy"):
+                open_root("/system")
+
+    def test_the_stage_answers_with_its_exit_codes(self):
+        config = self.folder.parent / "mirror.json"
+        config.write_text(json.dumps({"host": "10.0.0.2", "token": "t"}))
+        ramdisk, system = self.whole()
+        stop = mirror_copy("/", {"init.rc": b"x"})
+        for code, streams in ((0, (ramdisk, system)), (1, (ramdisk, system[:100])), (3, (stop,))):
+            with self.subTest(code):
+                feed = iter(streams)
+                with unittest.mock.patch.object(install, "files_opener",
+                                                return_value=lambda root: io.BytesIO(next(feed))), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(install.main(["copy", "--mirror", str(config), "--to", str(self.folder)]), code)
 
 
 if __name__ == "__main__":
