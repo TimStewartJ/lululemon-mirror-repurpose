@@ -2478,7 +2478,8 @@ class Verify(unittest.TestCase):
                                 or command.endswith(f"echo {install.VERIFY_MARKER}${{PIPESTATUS[0]}}"))
 
 
-def mirror_copy(root, files, links=(), skipped=(), padded=(), counts=None, end=b"\0" * 1024, extra=()):
+def mirror_copy(root, files, links=(), skipped=(), padded=(), counts=None, end=b"\0" * 1024, extra=(),
+                late_folders=()):
     """A device-files transfer of ROOT as Mirror Home writes it: folders, files and links, then
     MIRROR-FILES.json counting them, then END (two empty blocks)."""
     prefix = "" if root == "/" else root.strip("/") + "/"
@@ -2494,13 +2495,16 @@ def mirror_copy(root, files, links=(), skipped=(), padded=(), counts=None, end=b
         tar.addfile(info, io.BytesIO(data) if data else None)
 
     for folder in folders:
-        add(folder, tarfile.DIRTYPE)
+        if folder not in late_folders:
+            add(folder, tarfile.DIRTYPE)
     for name, data in files.items():
         add(prefix + name, tarfile.REGTYPE, b"\0" * len(data) if name in padded else data)
     for name, target in links:
         add(prefix + name, tarfile.SYMTYPE, target=target)
     for name in extra:
         add(name, tarfile.REGTYPE, b"x")
+    for folder in late_folders:
+        add(folder, tarfile.DIRTYPE)
     whole = {name: data for name, data in files.items() if name not in padded}
     report = {"schema": "mirror-files/1", "root": root, "files": len(whole), "folders": len(folders),
               "links": len(links), "bytes": sum(map(len, whole.values())), **(counts or {}),
@@ -2580,10 +2584,17 @@ class Copy(unittest.TestCase):
         cases = {
             "appears twice": mirror_copy("/system", UNIT_SYSTEM, extra=["system/build.prop"],
                                          counts={"files": 4, "bytes": total + 1}),
-            "no folder before it": mirror_copy("/system", UNIT_SYSTEM, extra=["system/nowhere/x"],
-                                               counts={"files": 4, "bytes": total + 1}),
-            "reported not read": mirror_copy("/system", UNIT_SYSTEM,
-                                             skipped=[("/system/bin/qseecomd", "Permission denied")]),
+            "'system/nowhere/x' comes before its folder": mirror_copy(
+                "/system", UNIT_SYSTEM, extra=["system/nowhere/x"], counts={"files": 4, "bytes": total + 1}),
+            "'system/lib/modules/wlan.ko' comes before its folder": mirror_copy(
+                "/system", UNIT_SYSTEM, late_folders=["system/lib/modules"]),
+            "does not match what it holds": mirror_copy("/system", UNIT_SYSTEM,
+                                                        skipped=[("/system/bin/qseecomd", "Permission denied")]),
+            "not a plain path under /system": mirror_copy(
+                "/system", UNIT_SYSTEM, skipped=[("/system/lib/./modules/extra.ko", "Permission denied")]),
+            "reports a path twice": mirror_copy(
+                "/system", UNIT_SYSTEM, skipped=[("/system/bin/x", "Permission denied"),
+                                                 ("/system/bin/x", "read ended early; padded with zeros")]),
         }
         for why, system in cases.items():
             with self.subTest(why):
@@ -2640,6 +2651,8 @@ class Copy(unittest.TestCase):
             with self.subTest(name):
                 result, _ = self.copy(self.whole()[0], mirror_copy("/system", UNIT_SYSTEM, extra=[name]))
                 self.assertEqual(result["verdict"], install.STOP, result)
+        result, calls = self.copy(mirror_copy("/", UNIT_RAMDISK, extra=["."]), self.whole()[1])
+        self.assertEqual((result["verdict"], calls), (install.STOP, ["/"]), result)
 
     def test_a_manifest_of_another_root_is_a_stop(self):
         result, calls = self.copy(mirror_copy("/system", UNIT_SYSTEM), self.whole()[1])
@@ -2658,11 +2671,25 @@ class Copy(unittest.TestCase):
             install.prepare_folder(self.folder / "board")
         self.assertFalse((self.folder / "board").exists())
 
+    def test_a_work_tree_named_by_git_work_tree_is_a_checkout_even_without_git(self):
+        with unittest.mock.patch.dict(os.environ, {"GIT_WORK_TREE": str(self.folder)}), \
+                unittest.mock.patch.object(install.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
+                install.prepare_folder(self.folder / "board")
+
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_a_work_tree_git_knows_from_its_environment_is_a_checkout_too(self):
         bare = self.folder.parent / "repository.git"
         subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
         with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(bare), "GIT_WORK_TREE": str(self.folder)}):
+            with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
+                install.prepare_folder(self.folder / "board")
+        (self.folder / "board").mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.folder.parent)
+        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": bare.name}):
+            subprocess.run(["git", "config", "core.bare", "false"], check=True)
+            subprocess.run(["git", "config", "core.worktree", str(self.folder)], check=True)
             with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
                 install.prepare_folder(self.folder / "board")
 

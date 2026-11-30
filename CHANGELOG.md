@@ -9,8 +9,9 @@
   folder outside any git checkout, private from the first byte on Linux and
   macOS. Each copy must be whole and as Mirror Home writes one (ending with
   `MIRROR-FILES.json` and exactly two empty blocks, each name once and safe
-  to unpack, every folder before its contents, skipped paths present only
-  when read in part, and exactly what that file counts); the ramdisk's must
+  to unpack, every folder before its contents, each skipped path plain,
+  under the root, listed once and present only when read in part, and
+  exactly what that file counts); the ramdisk's must
   hold `file_contexts` in full, and `/system`'s must pass the build's check
   of the transfer report (`silvering/unit-files.py`: no kernel module left
   unread) and hold at least one module. Each file is hashed as it arrives
