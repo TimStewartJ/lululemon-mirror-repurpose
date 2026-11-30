@@ -907,8 +907,9 @@ def inside_checkout(folder: pathlib.Path) -> pathlib.Path | None:
     GIT_WORK_TREE names one, which the copy refuses to guess about."""
     for key in ("GIT_DIR", "GIT_WORK_TREE"):
         if os.environ.get(key):
-            raise RuntimeError(f"{key} is set, so git may add files from anywhere it names: unset GIT_DIR and "
-                               "GIT_WORK_TREE and run again")
+            raise RuntimeError(f"{key} is set, so git may add files from anywhere it names, this folder too: "
+                               "choose a folder in no git work tree, then run again without GIT_DIR and "
+                               "GIT_WORK_TREE")
     for above in (folder, *folder.parents):
         if (above / ".git").exists():
             return above

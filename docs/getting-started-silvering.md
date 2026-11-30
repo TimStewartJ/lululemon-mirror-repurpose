@@ -140,7 +140,10 @@ python tools\install.py copy --mirror .secrets\mirror-background-video.json --to
 It only reads from the unit. It copies the boot image's ramdisk
 (`ramdisk.tar`, which holds the unit's SELinux labels) and then `/system`
 (`system.tar`: about 750 MB, ten minutes at about 1.4 MB/s on the project's
-unit) into that folder, which must be outside any git checkout. On Windows
+unit) into that folder, which must be in no git work tree. The installer
+refuses a folder with a `.git` above it and will not run while `GIT_DIR` or
+`GIT_WORK_TREE` is set; a work tree whose git data lives elsewhere it cannot
+see, so check that yourself. On Windows
 keep it inside your user profile, as above, which only you may read; on
 Linux and macOS the installer makes it private, and refuses an existing
 folder others may read. Each copy must be whole and as Mirror Home writes
