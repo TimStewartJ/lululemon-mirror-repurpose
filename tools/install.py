@@ -17,8 +17,9 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               are private to their owner from the first byte. Each copy must be
               whole and as Mirror Home writes one: a tar stream ending with
               MIRROR-FILES.json and exactly two empty blocks, each name once and
-              safe to unpack, every folder before what it holds, a path listed
-              as skipped present only when read in part, and exactly the files,
+              safe to unpack, every folder before what it holds, each skipped
+              path plain, under the root and listed once, and present only when
+              read in part, and exactly the files,
               folders, links and bytes that file counts. The ramdisk's copy must
               hold file_contexts in full as a regular file; /system's must pass
               silvering/unit-files.py's check of the transfer report (every
@@ -775,9 +776,17 @@ def unit_files_module():
 
 def safe_member(name: str, root: str) -> bool:
     """A name the build host's tar may unpack as it is: relative, plain, and under the root's folder."""
-    if not name or name.startswith("/") or posixpath.normpath(name) != name or ".." in name.split("/"):
+    if (not name or name == "." or name.startswith("/") or posixpath.normpath(name) != name
+            or ".." in name.split("/")):
         return False
     return root != "/system" or name == "system" or name.startswith("system/")
+
+
+def canonical_path(path: str, root: str) -> bool:
+    """An absolute path as Mirror Home names one (no ., .. or doubled slash) at or under ROOT."""
+    if not path.startswith("/") or path.startswith("//") or posixpath.normpath(path) != path:
+        return False
+    return root == "/" or path == root or path.startswith(root + "/")
 
 
 def check_copy(path: pathlib.Path, root: str) -> dict:
@@ -823,18 +832,35 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
     if unsafe is not None:
         return ends(STOP, f"it holds a name the build host must not unpack: {unsafe!r}")
     # As Mirror Home writes a copy: each name once, every folder before what it holds (only the root's
-    # own folder, /system, has none above it), and a skipped path present only when read in part.
+    # own folder, /system, has none above it), each skipped path plain, under the root and reported
+    # once, and present only when read in part.
     named = {"/" + member.name: member for member in members}
     folders = {member.name for member in members if member.isdir()}
-    orphan = next((member.name for member in members if posixpath.dirname(member.name) not in folders
-                   and not (posixpath.dirname(member.name) == "" and (root == "/" or member.name == "system"))),
-                  None)
     padded = {entry["path"] for entry in skipped if PADDED in entry["reason"]}
-    contradicted = next((entry["path"] for entry in skipped if (entry["path"] in named) != (entry["path"] in padded)
-                         or (entry["path"] in padded and not named[entry["path"]].isreg())), None)
-    if len(named) != len(members) or orphan is not None or contradicted is not None:
-        why = ("a name appears twice" if len(named) != len(members) else f"{orphan!r} has no folder before it"
-               if orphan is not None else f"{contradicted} is both in it and reported not read in full")
+
+    def unlike_mirror_home() -> str | None:
+        if len(named) != len(members):
+            return "a name appears twice"
+        seen = set()
+        for member in members:
+            parent = posixpath.dirname(member.name)
+            if parent not in seen and not (parent == "" and (root == "/" or member.name == "system")):
+                return f"{member.name!r} comes before its folder"
+            if member.isdir():
+                seen.add(member.name)
+        paths = [entry["path"] for entry in skipped]
+        odd = next((path for path in paths if not canonical_path(path, root)), None)
+        if odd is not None:
+            return f"it reports {odd!r}, not a plain path under {root}"
+        if len(set(paths)) != len(paths):
+            return "it reports a path twice"
+        for path in paths:
+            if (path in named) != (path in padded) or (path in padded and not named[path].isreg()):
+                return f"what it reports of {path} does not match what it holds"
+        return None
+
+    why = unlike_mirror_home()
+    if why is not None:
         return ends(AGAIN, f"it is not a copy as Mirror Home writes one ({why}): run again")
     whole = [member for member in members if member.isreg() and "/" + member.name not in padded]
     found = {"files": len(whole), "folders": len(folders),
@@ -870,16 +896,24 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
 
 
 def inside_checkout(place: pathlib.Path) -> pathlib.Path | None:
-    """The checkout PLACE (an existing folder) is in: a .git above it, or git's own answer, which also
-    knows a work tree named by GIT_DIR and GIT_WORK_TREE."""
+    """The checkout PLACE (an existing folder) is in: a .git above it, a work tree named by GIT_WORK_TREE,
+    or git's own answer there, with GIT_DIR and GIT_WORK_TREE taken from where the command was run."""
     for above in (place, *place.parents):
         if (above / ".git").exists():
             return above
+    environment = dict(os.environ)
+    for key in ("GIT_DIR", "GIT_WORK_TREE"):
+        if environment.get(key):
+            environment[key] = os.path.abspath(environment[key])
+    if environment.get("GIT_WORK_TREE"):
+        work_tree = pathlib.Path(environment["GIT_WORK_TREE"]).resolve()
+        if work_tree == place or work_tree in place.parents:
+            return work_tree
     git = shutil.which("git")
     if git:
         try:
-            answer = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=place, capture_output=True,
-                                    text=True, timeout=30)
+            answer = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=place, env=environment,
+                                    capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return None
         if answer.returncode == 0 and answer.stdout.strip() == "true":
