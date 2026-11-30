@@ -12,14 +12,15 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               CONFIG``, straight to the unit: no proxy, no redirect), the
               board's own files for the build (guide stage 4): the boot image's
               ramdisk (``ramdisk.tar``), then /system (``system.tar``), into a
-              folder outside any git checkout (as git itself sees it, too)
-              (``--to FOLDER``); on Linux and macOS the folder and every file
-              are private to their owner from the first byte. Each copy must be
-              whole and as Mirror Home writes one: a tar stream ending with
-              MIRROR-FILES.json and exactly two empty blocks, each name once and
-              safe to unpack, every folder before what it holds, each skipped
-              path plain, under the root and listed once, and present only when
-              read in part, and exactly the files,
+              folder outside any git checkout (refused while GIT_DIR or
+              GIT_WORK_TREE is set) (``--to FOLDER``); on Linux and macOS the
+              folder and every file are private to their owner from the first
+              byte. Each copy must be whole and as Mirror Home writes one: a tar
+              stream ending with MIRROR-FILES.json and exactly two empty
+              blocks, each name once and safe to unpack, every folder before
+              what it holds, each skipped path plain, under the root and listed
+              once, nothing at or under a skipped path but a file read in part,
+              and exactly the files,
               folders, links and bytes that file counts. The ramdisk's copy must
               hold file_contexts in full as a regular file; /system's must pass
               silvering/unit-files.py's check of the transfer report (every
@@ -854,8 +855,14 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
             return f"it reports {odd!r}, not a plain path under {root}"
         if len(set(paths)) != len(paths):
             return "it reports a path twice"
+        # A path skipped for any reason but a short read was never entered: nothing at or under it is sent.
+        covered = set()
+        for name in named:
+            while name not in covered:
+                covered.add(name)
+                name = posixpath.dirname(name)
         for path in paths:
-            if (path in named) != (path in padded) or (path in padded and not named[path].isreg()):
+            if (path in covered) if path not in padded else (path not in named or not named[path].isreg()):
                 return f"what it reports of {path} does not match what it holds"
         return None
 
@@ -895,29 +902,16 @@ def check_copy(path: pathlib.Path, root: str) -> dict:
     return result
 
 
-def inside_checkout(place: pathlib.Path) -> pathlib.Path | None:
-    """The checkout PLACE (an existing folder) is in: a .git above it, a work tree named by GIT_WORK_TREE,
-    or git's own answer there, with GIT_DIR and GIT_WORK_TREE taken from where the command was run."""
-    for above in (place, *place.parents):
+def inside_checkout(folder: pathlib.Path) -> pathlib.Path | None:
+    """The checkout FOLDER would be in: git finds a work tree only by a .git above it, unless GIT_DIR or
+    GIT_WORK_TREE names one, which the copy refuses to guess about."""
+    for key in ("GIT_DIR", "GIT_WORK_TREE"):
+        if os.environ.get(key):
+            raise RuntimeError(f"{key} is set, so git may add files from anywhere it names: unset GIT_DIR and "
+                               "GIT_WORK_TREE and run again")
+    for above in (folder, *folder.parents):
         if (above / ".git").exists():
             return above
-    environment = dict(os.environ)
-    for key in ("GIT_DIR", "GIT_WORK_TREE"):
-        if environment.get(key):
-            environment[key] = os.path.abspath(environment[key])
-    if environment.get("GIT_WORK_TREE"):
-        work_tree = pathlib.Path(environment["GIT_WORK_TREE"]).resolve()
-        if work_tree == place or work_tree in place.parents:
-            return work_tree
-    git = shutil.which("git")
-    if git:
-        try:
-            answer = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=place, env=environment,
-                                    capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if answer.returncode == 0 and answer.stdout.strip() == "true":
-            return place
     return None
 
 
@@ -927,8 +921,7 @@ def prepare_folder(folder: pathlib.Path) -> pathlib.Path:
     folder = folder.expanduser().resolve()
     if folder.exists() and not folder.is_dir():
         raise RuntimeError(f"{folder} is not a folder")
-    existing = next(place for place in (folder, *folder.parents) if place.exists())
-    checkout = inside_checkout(existing)
+    checkout = inside_checkout(folder)
     if checkout is not None:
         raise RuntimeError(f"{folder} is inside a git checkout ({checkout}); the board's files must stay "
                            "private, so choose a folder outside any checkout")
