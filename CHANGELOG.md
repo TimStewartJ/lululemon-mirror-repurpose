@@ -6,12 +6,13 @@
   <folder>`) copies the board's own files for the Silvering build over Wi-Fi
   through Mirror Home, reading only and going straight to the unit (no
   proxy, no redirect): the boot image's ramdisk, then `/system`, into a
-  folder outside any git checkout, private from the first byte on Linux and
+  folder outside any git checkout (refused while `GIT_DIR` or
+  `GIT_WORK_TREE` is set), private from the first byte on Linux and
   macOS. Each copy must be whole and as Mirror Home writes one (ending with
   `MIRROR-FILES.json` and exactly two empty blocks, each name once and safe
   to unpack, every folder before its contents, each skipped path plain,
-  under the root, listed once and present only when read in part, and
-  exactly what that file counts); the ramdisk's must
+  under the root and listed once, nothing at or under a skipped path but a
+  file read in part, and exactly what that file counts); the ramdisk's must
   hold `file_contexts` in full, and `/system`'s must pass the build's check
   of the transfer report (`silvering/unit-files.py`: no kernel module left
   unread) and hold at least one module. Each file is hashed as it arrives

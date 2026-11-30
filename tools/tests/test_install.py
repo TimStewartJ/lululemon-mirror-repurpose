@@ -2601,6 +2601,12 @@ class Copy(unittest.TestCase):
                 result, _ = self.copy(self.whole()[0], system)
                 self.assertEqual(result["verdict"], install.AGAIN, result)
                 self.assertIn(why, result["copies"][1]["problem"])
+        not_entered = mirror_copy("/system", UNIT_SYSTEM, skipped=[("/system/lib", "folder cannot be listed")])
+        result, _ = self.copy(self.whole()[0], not_entered)
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        unlisted_root = mirror_copy("/", UNIT_RAMDISK, skipped=[("/", "folder cannot be listed")])
+        result, calls = self.copy(unlisted_root, self.whole()[1])
+        self.assertEqual((result["verdict"], calls), (install.AGAIN, ["/"]), result)
         padded_but_absent = mirror_copy("/system", UNIT_SYSTEM,
                                         skipped=[("/system/gone", "read ended early; padded with zeros")])
         result, _ = self.copy(self.whole()[0], padded_but_absent)
@@ -2671,27 +2677,12 @@ class Copy(unittest.TestCase):
             install.prepare_folder(self.folder / "board")
         self.assertFalse((self.folder / "board").exists())
 
-    def test_a_work_tree_named_by_git_work_tree_is_a_checkout_even_without_git(self):
-        with unittest.mock.patch.dict(os.environ, {"GIT_WORK_TREE": str(self.folder)}), \
-                unittest.mock.patch.object(install.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
-                install.prepare_folder(self.folder / "board")
-
-    @unittest.skipUnless(shutil.which("git"), "needs git")
-    def test_a_work_tree_git_knows_from_its_environment_is_a_checkout_too(self):
-        bare = self.folder.parent / "repository.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
-        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(bare), "GIT_WORK_TREE": str(self.folder)}):
-            with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
-                install.prepare_folder(self.folder / "board")
-        (self.folder / "board").mkdir()
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.folder.parent)
-        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": bare.name}):
-            subprocess.run(["git", "config", "core.bare", "false"], check=True)
-            subprocess.run(["git", "config", "core.worktree", str(self.folder)], check=True)
-            with self.assertRaisesRegex(RuntimeError, "inside a git checkout"):
-                install.prepare_folder(self.folder / "board")
+    def test_git_named_elsewhere_by_its_environment_is_refused(self):
+        for key in ("GIT_DIR", "GIT_WORK_TREE"):
+            with self.subTest(key), unittest.mock.patch.dict(os.environ, {key: str(self.folder / "elsewhere")}):
+                with self.assertRaisesRegex(RuntimeError, f"{key} is set"):
+                    install.prepare_folder(self.folder.parent / "new")
+                self.assertFalse((self.folder.parent / "new").exists())
 
     @unittest.skipIf(os.name == "nt", "POSIX permissions")
     def test_the_copies_are_private_from_their_first_byte(self):
