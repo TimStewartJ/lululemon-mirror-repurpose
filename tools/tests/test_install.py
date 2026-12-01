@@ -3036,6 +3036,8 @@ class BuildHost(unittest.TestCase):
         self.assertFalse((unit / "incoming").exists())
         for folder in (self.root, self.root / "units", unit):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
+        for name in ("ramdisk.tar", "system.tar", "SHA256SUMS", "ramdisk/file_contexts"):
+            self.assertEqual(stat.S_IMODE((unit / name).stat().st_mode) & 0o077, 0, name)
         self.assertEqual(self.build()["sent"], [])  # a second run sends nothing
 
     def test_a_file_changed_on_the_way_is_sent_again(self):

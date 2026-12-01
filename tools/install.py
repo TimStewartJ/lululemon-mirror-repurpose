@@ -1133,6 +1133,7 @@ main "$@" </dev/null
 BUILD_RUN = "main() {\n" + BUILD_HOST_COMMON + r"""
 set -u
 root=$(home "$1"); checkout=$(home "$2"); profile=$3; mode=$4; shift 4
+umask 077
 unit=$root/units/$profile
 incoming=$unit/incoming
 place() { case $1 in *.apk) printf '%s' "$root/apps/$1" ;; *) printf '%s' "$unit/$1" ;; esac; }
@@ -1150,7 +1151,8 @@ for pair in "$@"; do
     if [ -e "$incoming/$name" ]; then
         got=$(sha256sum < "$incoming/$name" | cut -d' ' -f1)
         [ "$got" = "$sum" ] || again "$name arrived changed (sha256 $got, sent $sum): run again"
-        mv -f "$incoming/$name" "$(place "$name")" || again "cannot put $name in place"
+        { chmod 600 "$incoming/$name" && mv -f "$incoming/$name" "$(place "$name")"; } \
+            || again "cannot put $name in place"
     fi
 done
 rm -rf "$incoming"
