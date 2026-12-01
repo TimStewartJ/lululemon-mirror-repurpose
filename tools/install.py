@@ -30,6 +30,19 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               ``sha256sum -c`` on the build host); until then an earlier pair
               and its SHA256SUMS stay, and while the new pair replaces them
               there is no SHA256SUMS.
+    build     changes no unit: on the build host over SSH (``--host HOST``),
+              an image from the unit's copies (``--unit FOLDER``, the folder
+              `copy` wrote, checked against its SHA256SUMS again) and the apps
+              (guide stage 6). The board profile is the one naming the kernel
+              the copy's own Wi-Fi module was built for. The build host's
+              checkout must be at this checkout's commit with silvering/ as
+              committed. Only files the build host lacks are sent (scp), into
+              the unit's private folder there; each must arrive with this
+              computer's sha256 before it replaces the one there, under the
+              build's lock. Without ``--approved`` it builds a test image (every
+              unread file allowed; never to be written) and saves its list of
+              unread files as unread-proposed.txt; with ``--approved LIST``, the
+              image to write, which must lack exactly the files LIST names.
     plan      reads only: the fastboot client's version, a folder holding
               only system.img, userdata.img and their sha256 files (each image
               hashed, walked chunk by chunk and checked to be ext4), and, with
@@ -110,6 +123,13 @@ disk differs from what arrived, or the folder cannot be used (an earlier pair
 stays listed in SHA256SUMS, or there is no SHA256SUMS); 3 Stop: a copy is
 whole but the build cannot use it (file_contexts or a kernel module cannot be
 read, or /system holds no module).
+
+For build: 0 the image is built (its folder and sha256 named); 1 run again: the
+build host could not be reached, another build was running, a file did not
+arrive whole, or the copies differ from their SHA256SUMS (copy again); 3 Stop:
+no board profile names the copy's kernel, an app or the list cannot be used, the
+build host's checkout or sources are not as stage 5 leaves them, or the build
+failed or refused (its log is named).
 """
 
 from __future__ import annotations
