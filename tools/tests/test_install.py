@@ -2960,7 +2960,7 @@ class BuildHost(unittest.TestCase):
         set -eu
         echo "building silvering-userdebug (systemimage) with 6 CPUs / 24g; log: $SILVERING_ROOT/logs/build-1.log"
         [ -n "${FAIL:-}" ] && { echo "make: *** [systemimage] Error 2"; exit 2; }
-        printf '%s|%s|%s\\n' "$SYSTEM_TAR" "$ALLOW_UNREAD" "$(cat "$SILVERING_ROOT/apps/MirrorHome.apk")" > "$SILVERING_ROOT/seen"
+        printf '%s|%s|%s\\n' "$SYSTEM_TAR" "$ALLOW_UNREAD" "$(sha256sum < "$SILVERING_ROOT/apps/MirrorHome.apk" | cut -d' ' -f1)" > "$SILVERING_ROOT/seen"
         image=$SILVERING_ROOT/images/silvering-userdebug-20261201-100000
         mkdir -p "$image"
         echo '{"unread": [["/system/bin/qseecomd", "denied"]], "unreadBuildCopy": [["/system/etc/x", "denied"]]}' > "$image/unit.json"
@@ -3027,8 +3027,9 @@ class BuildHost(unittest.TestCase):
         self.assertEqual(result["unread"], ["/system/bin/qseecomd", "/system/etc/x"])
         self.assertEqual(result["log"], f"{self.root}/logs/build-1.log")
         unit = self.root / "units" / "msm8916-gtest"
-        system_tar, allow, home = (self.root / "seen").read_bytes().rstrip(b"\n").split(b"|", 2)
-        self.assertEqual((system_tar.decode(), allow, home), (f"{unit}/system.tar", b"1", apk("MirrorHome.apk")))
+        system_tar, allow, home = (self.root / "seen").read_text().rstrip("\n").split("|")
+        self.assertEqual((system_tar, allow, home),
+                         (f"{unit}/system.tar", "1", hashlib.sha256(apk("MirrorHome.apk")).hexdigest()))
         self.assertEqual((unit / "system.tar").read_bytes(), (self.unit / "system.tar").read_bytes())
         self.assertEqual((self.root / "apps" / "MirrorUpdater.apk").read_bytes(), apk("MirrorUpdater.apk"))
         self.assertEqual((unit / "ramdisk" / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])

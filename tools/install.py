@@ -1439,6 +1439,7 @@ def ssh_runner(ssh: str, host: str, echo: Callable[[str], None]) -> Runner:
                 marks.append((kind, text))
             else:
                 echo(line)
+        process.stdout.close()
         code = process.wait()
         feeder.join(5)
         return code, marks
