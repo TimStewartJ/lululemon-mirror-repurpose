@@ -1151,14 +1151,14 @@ for pair in "$@"; do
     if [ -e "$incoming/$name" ]; then
         got=$(sha256sum < "$incoming/$name" | cut -d' ' -f1)
         [ "$got" = "$sum" ] || again "$name arrived changed (sha256 $got, sent $sum): run again"
-        { chmod 600 "$incoming/$name" && mv -f "$incoming/$name" "$(place "$name")"; } \
-            || again "cannot put $name in place"
+        mv -f "$incoming/$name" "$(place "$name")" || again "cannot put $name in place"
     fi
 done
 rm -rf "$incoming"
 for pair in "$@"; do
     name=${pair%%=*}; sum=${pair#*=}; file=$(place "$name")
     if [ -L "$file" ] || [ ! -f "$file" ]; then again "$file is missing: run again"; fi
+    chmod 600 "$file" || again "cannot make $file private"
     got=$(sha256sum < "$file" | cut -d' ' -f1)
     [ "$got" = "$sum" ] || again "$file is not the file this computer holds: run again"
 done

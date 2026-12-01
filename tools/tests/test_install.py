@@ -3038,7 +3038,9 @@ class BuildHost(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
         for name in ("ramdisk.tar", "system.tar", "SHA256SUMS", "ramdisk/file_contexts"):
             self.assertEqual(stat.S_IMODE((unit / name).stat().st_mode) & 0o077, 0, name)
+        (unit / "system.tar").chmod(0o664)  # as an earlier scp left it
         self.assertEqual(self.build()["sent"], [])  # a second run sends nothing
+        self.assertEqual(stat.S_IMODE((unit / "system.tar").stat().st_mode), 0o600)
 
     def test_a_file_changed_on_the_way_is_sent_again(self):
         send = install.scp_sender("scp", "host")
