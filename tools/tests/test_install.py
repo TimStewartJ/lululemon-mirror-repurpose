@@ -3165,7 +3165,7 @@ class BuildHost(unittest.TestCase):
         (self.root / ".git").rmdir()
         elsewhere = self.base / "elsewhere"
         elsewhere.mkdir()
-        (self.root / "units").mkdir(exist_ok=True)
+        shutil.rmtree(self.root / "units" / "msm8916-gtest")
         (self.root / "units" / "msm8916-gtest").symlink_to(elsewhere)
         result = self.build()
         self.assertEqual(result["verdict"], install.STOP, result)
