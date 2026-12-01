@@ -2769,13 +2769,41 @@ class Copy(unittest.TestCase):
 def apk(name="app") -> bytes:
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("AndroidManifest.xml", name)
+        archive.writestr(zipfile.ZipInfo("AndroidManifest.xml", date_time=(2026, 1, 1, 0, 0, 0)), name)
     return stream.getvalue()
 
 
-BUILT_RESULT = {"image": "silvering-userdebug-20261201-100000", "folder": "/home/o/silvering/images/"
+APP_IDENTITIES = {apk("MirrorHome.apk"): ("dev.mirror.repurpose", "2.3.0-dev.32"),
+                  apk("MirrorUpdater.apk"): ("dev.mirror.repurpose.updater", "1.4.1")}
+INCOMING = "/home/o/silvering/units/msm8916-gtest/incoming.Ab3dE5g7"
+BUILT_RESULT = {"image": "silvering-userdebug-20261201-100000", "folder": "/home/mac/silvering/images/"
                 "silvering-userdebug-20261201-100000", "sha256": ["ab" * 32, "system.img"],
-                "unread": ["/system/bin/time_daemon", "/system/bin/qseecomd"]}
+                "unread": ["/system/etc/wifi/macaddr.conf", "/system/bin/qseecomd"]}
+
+
+def unit_copies(folder, system_files=None, links=(("lib/modules/wlan.ko", "pronto/pronto_wlan.ko"),)):
+    """The two copies and SHA256SUMS as `copy` leaves them, /system holding the test kernel's Wi-Fi module."""
+    system = mirror_copy("/system", system_files or {"lib/modules/pronto/pronto_wlan.ko": module(),
+                                                     "build.prop": b"ro.build.id=MMB29M\n"}, links=links)
+    ramdisk = mirror_copy("/", UNIT_RAMDISK, skipped=UNIT_RAMDISK_SKIPPED)
+    (folder / "ramdisk.tar").write_bytes(ramdisk)
+    (folder / "system.tar").write_bytes(system)
+    (folder / "SHA256SUMS").write_bytes(f"{hashlib.sha256(ramdisk).hexdigest()}  ramdisk.tar\n"
+                                        f"{hashlib.sha256(system).hexdigest()}  system.tar\n".encode())
+
+
+def use_apps(test: unittest.TestCase) -> dict:
+    """Mirror Home and the supervisor as two small apps, which aapt is made to read as the real ones."""
+    base = pathlib.Path(test.enterContext(tempfile.TemporaryDirectory()))
+    apps = {}
+    for name in ("MirrorHome.apk", "MirrorUpdater.apk"):
+        apps[name] = base / f"{name}-release.apk"
+        apps[name].write_bytes(apk(name))
+    identity = unittest.mock.patch.object(install, "app_identity",
+                                          side_effect=lambda path: APP_IDENTITIES[pathlib.Path(path).read_bytes()])
+    identity.start()
+    test.addCleanup(identity.stop)
+    return apps
 
 
 class Build(unittest.TestCase):
@@ -2783,12 +2811,8 @@ class Build(unittest.TestCase):
         base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.folder = base / "unit"
         self.folder.mkdir(mode=0o700)
-        self.write_copies()
-        self.apps = {}
-        for name in ("MirrorHome.apk", "MirrorUpdater.apk"):
-            path = base / f"{name}-release.apk"
-            path.write_bytes(apk(name))
-            self.apps[name] = path
+        unit_copies(self.folder)
+        self.apps = use_apps(self)
         use_profiles(self, PROFILE)
         commit = unittest.mock.patch.object(install, "local_commit", return_value="c" * 40)
         commit.start()
@@ -2796,22 +2820,12 @@ class Build(unittest.TestCase):
         self.held = {}
         self.sent = []
         self.runs = []
-        self.answer = (0, [("result", json.dumps(BUILT_RESULT))])
-
-    def write_copies(self, system_files=None, links=(("lib/modules/wlan.ko", "pronto/pronto_wlan.ko"),)):
-        system = mirror_copy("/system", system_files or {"lib/modules/pronto/pronto_wlan.ko": module(),
-                                                         "build.prop": b"ro.build.id=MMB29M\n"}, links=links)
-        ramdisk = mirror_copy("/", UNIT_RAMDISK, skipped=UNIT_RAMDISK_SKIPPED)
-        (self.folder / "ramdisk.tar").write_bytes(ramdisk)
-        (self.folder / "system.tar").write_bytes(system)
-        (self.folder / "SHA256SUMS").write_text(f"{hashlib.sha256(ramdisk).hexdigest()}  ramdisk.tar\n"
-                                                f"{hashlib.sha256(system).hexdigest()}  system.tar\n", newline="\n")
+        self.answer = (0, [("result", json.dumps(BUILT_RESULT)), ("keys", "/home/o/silvering/keys")])
 
     def run_script(self, script, arguments):
         self.runs.append((script, arguments))
         if script is install.BUILD_PREPARE:
-            return 0, [("have", f"{name} {digest}") for name, digest in self.held.items()] + [
-                ("ready", "/home/o/silvering/units/msm8916-gtest/incoming")]
+            return 0, [("have", f"{name} {digest}") for name, digest in self.held.items()] + [("ready", INCOMING)]
         return self.answer
 
     def send(self, paths, target):
@@ -2826,10 +2840,10 @@ class Build(unittest.TestCase):
         result = self.build()
         self.assertEqual(result["verdict"], install.BUILT, result)
         self.assertEqual((result["profile"], result["kernelRelease"], result["mode"]), ("msm8916-gtest", KERNEL, "test"))
-        self.assertEqual(result["unread"], ["/system/bin/qseecomd", "/system/bin/time_daemon"])
-        self.assertEqual(result["sha256"], "ab" * 32)
+        self.assertEqual(result["unread"], ["/system/bin/qseecomd", "/system/etc/wifi/macaddr.conf"])
+        self.assertEqual((result["sha256"], result["keys"]), ("ab" * 32, "/home/o/silvering/keys"))
         (sent, target), = self.sent
-        self.assertEqual(target, "/home/o/silvering/units/msm8916-gtest/incoming")
+        self.assertEqual(target, INCOMING)
         self.assertEqual(dict(sent), {
             "ramdisk.tar": (self.folder / "ramdisk.tar").read_bytes(), "system.tar": (self.folder / "system.tar").read_bytes(),
             "SHA256SUMS": (self.folder / "SHA256SUMS").read_bytes(),
@@ -2838,10 +2852,11 @@ class Build(unittest.TestCase):
         self.assertIs(prepare, install.BUILD_PREPARE)
         self.assertEqual(checked, ["~/silvering", "~/mirror-repurpose", "msm8916-gtest", "c" * 40])
         self.assertIs(run, install.BUILD_RUN)
-        self.assertEqual(arguments[:4], ["~/silvering", "~/mirror-repurpose", "msm8916-gtest", "test"])
-        self.assertEqual(dict(pair.split("=") for pair in arguments[4:]),
+        self.assertEqual(arguments[:6], ["~/silvering", "~/mirror-repurpose", "msm8916-gtest", "test", "c" * 40, INCOMING])
+        self.assertEqual(dict(pair.split("=") for pair in arguments[6:]),
                          {name: hashlib.sha256(data).hexdigest() for name, data in sent})
-        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["SHA256SUMS", "ramdisk.tar", "system.tar"])
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()),
+                         [".copy.lock", "SHA256SUMS", "ramdisk.tar", "system.tar"])
 
     def test_only_what_the_build_host_lacks_is_sent(self):
         self.held = {"system.tar": install.file_sha256(self.folder / "system.tar"),
@@ -2850,10 +2865,9 @@ class Build(unittest.TestCase):
         result = self.build()
         self.assertEqual(result["verdict"], install.BUILT, result)
         self.assertEqual(result["sent"], ["ramdisk.tar", "SHA256SUMS", "MirrorUpdater.apk"])
-        everything = {name: install.file_sha256(path) for name, path in
-                      (("ramdisk.tar", self.folder / "ramdisk.tar"), ("system.tar", self.folder / "system.tar"),
-                       ("SHA256SUMS", self.folder / "SHA256SUMS"), *self.apps.items())}
-        self.held = everything
+        self.held = {name: install.file_sha256(path) for name, path in
+                     (("ramdisk.tar", self.folder / "ramdisk.tar"), ("system.tar", self.folder / "system.tar"),
+                      ("SHA256SUMS", self.folder / "SHA256SUMS"), *self.apps.items())}
         self.sent.clear()
         self.assertEqual(self.build()["sent"], [])
         self.assertEqual(self.sent, [])
@@ -2861,18 +2875,32 @@ class Build(unittest.TestCase):
     def test_copies_that_differ_from_their_sums_are_copied_again_and_nothing_is_sent(self):
         cases = {
             "differs from SHA256SUMS": lambda: (self.folder / "system.tar").write_bytes(b"changed"),
-            "not as `copy` writes it": lambda: (self.folder / "SHA256SUMS").write_text(
-                (self.folder / "SHA256SUMS").read_text() + "extra\n"),
+            "not as `copy` writes it": lambda: (self.folder / "SHA256SUMS").write_bytes(
+                (self.folder / "SHA256SUMS").read_bytes() + b"extra\n"),
             "holds no SHA256SUMS": lambda: (self.folder / "SHA256SUMS").unlink(),
         }
         for why, damage in cases.items():
             with self.subTest(why):
-                self.write_copies()
+                unit_copies(self.folder)
                 damage()
                 result = self.build()
                 self.assertEqual(result["verdict"], install.AGAIN, result)
                 self.assertIn(why, result["problem"])
                 self.assertEqual((self.runs, self.sent), ([], []))
+
+    def test_a_copy_running_into_the_folder_holds_the_build_back(self):
+        with unittest.mock.patch.object(install, "lock", side_effect=OSError("held")):
+            result = self.build()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertIn("a copy into this folder is running", result["problem"])
+        self.assertEqual(self.runs, [])
+
+    @unittest.skipIf(os.name == "nt", "folder modes are POSIX")
+    def test_a_folder_others_may_read_is_a_stop(self):
+        self.folder.chmod(0o755)
+        result = self.build()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("others may read", result["problem"])
 
     def test_the_profile_is_the_one_naming_the_copys_own_wifi_module(self):
         other = module(vermagic="3.10.49-perf-gother SMP preempt mod_unload modversions aarch64")
@@ -2880,27 +2908,45 @@ class Build(unittest.TestCase):
             "no board profile names": dict(system_files={"lib/modules/pronto/pronto_wlan.ko": other}),
             "holds no /system/lib/modules/wlan.ko": dict(links=()),
             "links outside /system": dict(links=(("lib/modules/wlan.ko", "../../../vendor/wlan.ko"),)),
-            "loads aarch64 modules": dict(system_files={"lib/modules/pronto/pronto_wlan.ko":
-                                                        module(elf_class=1)}),
+            "loads aarch64 modules": dict(system_files={"lib/modules/pronto/pronto_wlan.ko": module(elf_class=1)}),
         }
         for why, copies in cases.items():
             with self.subTest(why):
-                self.write_copies(**copies)
+                unit_copies(self.folder, **copies)
                 result = self.build()
                 self.assertEqual(result["verdict"], install.STOP, result)
                 self.assertIn(why, result["problem"])
                 self.assertEqual(self.runs, [])
 
-    def test_an_app_that_is_missing_or_no_app_is_a_stop(self):
-        for why, content in (("does not exist", None), ("is not an Android app", b"not a zip")):
+    def test_the_wifi_module_is_found_through_a_linked_folder(self):
+        for links in ((("lib/modules", "../vendor/modules"),), (("lib/modules", "/system/vendor/modules"),)):
+            with self.subTest(links):
+                unit_copies(self.folder, system_files={"vendor/modules/wlan.ko": module()}, links=links)
+                result = self.build()
+                self.assertEqual((result["verdict"], result["profile"]), (install.BUILT, "msm8916-gtest"), result)
+
+    def test_an_app_that_is_missing_or_not_the_one_the_image_needs_is_a_stop(self):
+        old_updater = apk("old updater")
+        APP_IDENTITIES[old_updater] = ("dev.mirror.repurpose.updater", "1.4.0")
+        self.addCleanup(APP_IDENTITIES.pop, old_updater)
+        cases = (("does not exist", "MirrorUpdater.apk", None),
+                 ("is not an Android app", "MirrorUpdater.apk", b"not a zip"),
+                 ("is dev.mirror.repurpose, not dev.mirror.repurpose.updater", "MirrorUpdater.apk",
+                  apk("MirrorHome.apk")),
+                 ("needs 1.4.1 or later", "MirrorUpdater.apk", old_updater),
+                 ("not dev.mirror.repurpose,", "MirrorHome.apk", apk("MirrorUpdater.apk")))
+        for why, name, content in cases:
             with self.subTest(why):
-                path = self.apps["MirrorUpdater.apk"]
+                self.apps = use_apps(self) if content is not None else self.apps
+                path = self.apps[name]
                 path.unlink(missing_ok=True)
                 if content is not None:
                     path.write_bytes(content)
                 result = self.build()
                 self.assertEqual(result["verdict"], install.STOP, result)
                 self.assertIn(why, result["problem"])
+                self.assertIn(str(path), result["problem"])
+                self.assertEqual(self.runs, [])
 
     def test_the_build_hosts_refusals_and_failures_keep_their_meaning(self):
         cases = [((3, [("stop", "the build host's checkout is at x")]), install.STOP, "checkout is at x"),
@@ -2910,6 +2956,8 @@ class Build(unittest.TestCase):
                  ((0, [("result", json.dumps({**BUILT_RESULT, "sha256": ["x", "system.img"]}))]), install.AGAIN,
                   "did not say which"),
                  ((0, [("result", json.dumps({**BUILT_RESULT, "image": "../x"}))]), install.AGAIN, "did not say which"),
+                 ((0, [("result", json.dumps({**BUILT_RESULT, "folder": "/elsewhere/x"}))]), install.AGAIN,
+                  "did not say which"),
                  ((3, [("log", "/l/build.log"), ("stop", "the build failed (exit 2)")]), install.STOP, "exit 2")]
         for answer, verdict, why in cases:
             with self.subTest(why=why, answer=answer):
@@ -2919,9 +2967,17 @@ class Build(unittest.TestCase):
                 self.assertIn(why, result["problem"])
         self.assertEqual(result["log"], "/l/build.log")
 
+    def test_the_build_host_must_name_this_runs_own_folder_for_the_files(self):
+        for ready in ("/home/o/silvering/units/x/incoming", "/home/o/../incoming.Ab3dE5g7", "relative/incoming.Ab3dE5g7"):
+            with self.subTest(ready):
+                with unittest.mock.patch.object(self, "run_script", return_value=(0, [("ready", ready)])):
+                    result = self.build()
+                self.assertEqual(result["verdict"], install.AGAIN, result)
+                self.assertEqual(self.sent, [])
+
     def test_the_image_to_write_must_lack_exactly_the_approved_files(self):
         approved = self.folder.parent / "approved.txt"
-        approved.write_text("# decided 2026-12-01\n/system/bin/qseecomd\n\n/system/bin/time_daemon\n")
+        approved.write_text("# decided 2026-12-01\n/system/bin/qseecomd\n\n/system/etc/wifi/macaddr.conf\n")
         result = self.build(approved)
         self.assertEqual(result["verdict"], install.BUILT, result)
         self.assertEqual(result["mode"], "approved")
@@ -2931,6 +2987,10 @@ class Build(unittest.TestCase):
         result = self.build(approved)
         self.assertEqual(result["verdict"], install.STOP, result)
         self.assertIn("do not write it", result["problem"])
+        approved.write_text("bin/qseecomd\n")
+        result = self.build(approved)
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("not an absolute path", result["problem"])
 
     def test_the_stage_saves_the_test_builds_list_and_answers_with_its_exit_codes(self):
         arguments = ["build", "--host", "builder", "--unit", str(self.folder),
@@ -2941,26 +3001,41 @@ class Build(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(install.main(arguments), 0)
             self.assertIn("Never write it", out.getvalue())
+            self.assertIn("ab" * 32, out.getvalue())
+            self.assertIn("back up its keys now (/home/o/silvering/keys)", out.getvalue())
             self.assertEqual((self.folder / install.PROPOSED).read_text(),
-                             "/system/bin/qseecomd\n/system/bin/time_daemon\n")
+                             "/system/bin/qseecomd\n/system/etc/wifi/macaddr.conf\n")
             self.answer = (3, [("stop", "no")])
             self.assertEqual(install.main(arguments), 3)
             self.answer = (1, [("again", "busy")])
             self.assertEqual(install.main(arguments), 1)
-            self.assertEqual(install.main(["build", "--host=-oProxyCommand=x", "--unit", str(self.folder)]), 1)
-            self.assertEqual(install.main(["build", "--host", "b", "--unit", str(self.folder), "--root", "~/a b"]), 1)
+            runs = len(self.runs)
+            for refused in (["--host=-oProxyCommand=x"], ["--host", "b"], ["--host", "b", "--root", "~/a b"],
+                            ["--host", "b1", "--checkout", "~/../x"]):
+                with self.subTest(refused):
+                    self.assertEqual(install.main(["build", "--unit", str(self.folder), *refused]), 1)
+            self.assertEqual(len(self.runs), runs)
 
 
 @unittest.skipUnless(os.name != "nt" and all(map(shutil.which, ("bash", "git", "flock", "sha256sum", "tar", "python3"))),
                      "the build host's scripts run with bash")
 class BuildHost(unittest.TestCase):
-    """The build host's scripts, run by bash through stand-ins for ssh and scp, with a stand-in build.sh."""
+    """The build host's scripts, run by bash through stand-ins for ssh and scp, with a stand-in build.sh committed
+    to a checkout."""
 
     FAKE_BUILD = textwrap.dedent("""\
         set -eu
         echo "building silvering-userdebug (systemimage) with 6 CPUs / 24g; log: $SILVERING_ROOT/logs/build-1.log"
         [ -n "${FAIL:-}" ] && { echo "make: *** [systemimage] Error 2"; exit 2; }
-        printf '%s|%s|%s\\n' "$SYSTEM_TAR" "$ALLOW_UNREAD" "$(sha256sum < "$SILVERING_ROOT/apps/MirrorHome.apk" | cut -d' ' -f1)" > "$SILVERING_ROOT/seen"
+        if flock -n "$SILVERING_ROOT/build.lock" true; then lock=free; else lock=held; fi
+        {
+            echo "system=$SYSTEM_TAR"
+            echo "allow=$ALLOW_UNREAD"
+            [ "$ALLOW_UNREAD" = 1 ] || echo "list=$(tr '\\n' ',' < "$ALLOW_UNREAD")"
+            echo "home=$(sha256sum < "$SILVERING_ROOT/apps/MirrorHome.apk" | cut -d' ' -f1)"
+            echo "lock=$lock fd=${SILVERING_LOCK_FD:-}"
+            echo "here=$(pwd -P) head=$(git rev-parse HEAD) recipe=committed"
+        } > "$SILVERING_ROOT/seen"
         image=$SILVERING_ROOT/images/silvering-userdebug-20261201-100000
         mkdir -p "$image"
         echo '{"unread": [["/system/bin/qseecomd", "denied"]], "unreadBuildCopy": [["/system/etc/x", "denied"]]}' > "$image/unit.json"
@@ -2999,41 +3074,38 @@ class BuildHost(unittest.TestCase):
         self.addCleanup(environment.stop)
         self.unit = self.base / "unit"
         self.unit.mkdir(mode=0o700)
-        system = mirror_copy("/system", {"lib/modules/pronto/pronto_wlan.ko": module()},
-                             links=[("lib/modules/wlan.ko", "pronto/pronto_wlan.ko")])
-        ramdisk = mirror_copy("/", UNIT_RAMDISK, skipped=UNIT_RAMDISK_SKIPPED)
-        (self.unit / "ramdisk.tar").write_bytes(ramdisk)
-        (self.unit / "system.tar").write_bytes(system)
-        (self.unit / "SHA256SUMS").write_text(f"{hashlib.sha256(ramdisk).hexdigest()}  ramdisk.tar\n"
-                                              f"{hashlib.sha256(system).hexdigest()}  system.tar\n")
-        self.apps = {}
-        for name in ("MirrorHome.apk", "MirrorUpdater.apk"):
-            self.apps[name] = self.base / name.lower()
-            self.apps[name].write_bytes(apk(name))
+        unit_copies(self.unit)
+        self.apps = use_apps(self)
         use_profiles(self, PROFILE)
         commit = unittest.mock.patch.object(install, "local_commit", side_effect=lambda: self.commit)
         commit.start()
         self.addCleanup(commit.stop)
         self.shown = []
 
-    def build(self, approved=None):
+    def build(self, approved=None, send=None):
         return install.build_image(self.unit, install.ssh_runner("ssh", "host", self.shown.append),
-                                   install.scp_sender("scp", "host"), str(self.root), str(self.checkout),
+                                   send or install.scp_sender("scp", "host"), str(self.root), str(self.checkout),
                                    self.apps, approved, lambda line: None)
+
+    def seen(self):
+        return dict(line.split("=", 1) for line in (self.root / "seen").read_text().splitlines()
+                    for line in line.split(" "))
 
     def test_the_files_arrive_checked_the_ramdisk_is_unpacked_and_the_image_is_named(self):
         result = self.build()
         self.assertEqual(result["verdict"], install.BUILT, (result, self.shown))
         self.assertEqual(result["unread"], ["/system/bin/qseecomd", "/system/etc/x"])
-        self.assertEqual(result["log"], f"{self.root}/logs/build-1.log")
+        self.assertEqual((result["log"], result["keys"]), (f"{self.root}/logs/build-1.log", f"{self.root}/keys"))
         unit = self.root / "units" / "msm8916-gtest"
-        system_tar, allow, home = (self.root / "seen").read_text().rstrip("\n").split("|")
-        self.assertEqual((system_tar, allow, home),
+        seen = self.seen()
+        self.assertEqual((seen["system"], seen["allow"], seen["home"]),
                          (f"{unit}/system.tar", "1", hashlib.sha256(apk("MirrorHome.apk")).hexdigest()))
         self.assertEqual((unit / "system.tar").read_bytes(), (self.unit / "system.tar").read_bytes())
         self.assertEqual((self.root / "apps" / "MirrorUpdater.apk").read_bytes(), apk("MirrorUpdater.apk"))
         self.assertEqual((unit / "ramdisk" / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])
-        self.assertFalse((unit / "incoming").exists())
+        image = self.root / "images" / "silvering-userdebug-20261201-100000"
+        self.assertEqual((image / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])
+        self.assertEqual([path.name for path in unit.iterdir() if path.name.startswith("incoming")], [])
         for folder in (self.root, self.root / "units", unit):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
         for name in ("ramdisk.tar", "system.tar", "SHA256SUMS", "ramdisk/file_contexts"):
@@ -3041,6 +3113,30 @@ class BuildHost(unittest.TestCase):
         (unit / "system.tar").chmod(0o664)  # as an earlier scp left it
         self.assertEqual(self.build()["sent"], [])  # a second run sends nothing
         self.assertEqual(stat.S_IMODE((unit / "system.tar").stat().st_mode), 0o600)
+
+    def test_the_build_runs_from_a_new_work_tree_of_the_commit_under_the_lock_the_files_were_checked_under(self):
+        (self.checkout / "silvering" / "build.sh").write_text("echo changed in the checkout; exit 9\n")
+        (self.checkout / "silvering" / "extra.mk").write_text("not committed")
+        result = self.build()
+        self.assertEqual(result["verdict"], install.BUILT, (result, self.shown))
+        seen = self.seen()
+        self.assertEqual((seen["head"], seen["recipe"], seen["lock"], seen["fd"]), (self.commit, "committed", "held", "9"))
+        self.assertTrue(seen["here"].startswith(f"{self.root.resolve()}/worktrees/build."), seen)
+        self.assertFalse(pathlib.Path(seen["here"]).exists())
+        self.assertEqual(list((self.root / "worktrees").iterdir()), [])
+        worktrees = subprocess.run(["git", "-C", str(self.checkout), "worktree", "list"], capture_output=True,
+                                   text=True).stdout.splitlines()
+        self.assertEqual(len(worktrees), 1, worktrees)
+
+    def test_the_approved_build_takes_the_list_that_was_sent(self):
+        approved = self.base / "approved.txt"
+        approved.write_text("/system/bin/qseecomd\n/system/etc/x\n")
+        result = self.build(approved)
+        self.assertEqual(result["verdict"], install.BUILT, (result, self.shown))
+        unit = self.root / "units" / "msm8916-gtest"
+        seen = self.seen()
+        self.assertEqual((seen["allow"], seen["list"]), (f"{unit}/unread-approved.txt", "/system/bin/qseecomd,/system/etc/x,"))
+        self.assertEqual((unit / "unread-approved.txt").read_bytes(), approved.read_bytes())
 
     def test_a_file_changed_on_the_way_is_sent_again(self):
         send = install.scp_sender("scp", "host")
@@ -3050,23 +3146,31 @@ class BuildHost(unittest.TestCase):
             pathlib.Path(target, "system.tar").write_bytes(b"changed")
             return code
 
-        result = install.build_image(self.unit, install.ssh_runner("ssh", "host", self.shown.append), changing,
-                                     str(self.root), str(self.checkout), self.apps, None, lambda line: None)
+        result = self.build(send=changing)
         self.assertEqual(result["verdict"], install.AGAIN, result)
         self.assertIn("system.tar arrived changed", result["problem"])
         self.assertFalse((self.root / "units" / "msm8916-gtest" / "system.tar").exists())
 
-    def test_the_build_host_must_build_this_commit_from_the_recipe_as_committed(self):
+    def test_the_build_host_must_be_at_this_commit_with_the_units_folder_in_no_work_tree(self):
         self.commit = "0" * 40
         result = self.build()
         self.assertEqual(result["verdict"], install.STOP, result)
         self.assertIn("check out " + "0" * 40, result["problem"])
         self.commit = subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"], capture_output=True,
                                      text=True).stdout.strip()
-        (self.checkout / "silvering" / "extra.mk").write_text("x")
+        (self.root / ".git").mkdir()
         result = self.build()
         self.assertEqual(result["verdict"], install.STOP, result)
-        self.assertIn("put it back as committed", result["problem"])
+        self.assertIn("inside a git work tree", result["problem"])
+        (self.root / ".git").rmdir()
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        (self.root / "units").mkdir(exist_ok=True)
+        (self.root / "units" / "msm8916-gtest").symlink_to(elsewhere)
+        result = self.build()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("must not be a link", result["problem"])
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
     def test_a_failed_build_is_a_stop_with_its_log_and_a_held_lock_runs_again(self):
         with unittest.mock.patch.dict(os.environ, {"FAIL": "1"}):

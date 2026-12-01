@@ -1056,22 +1056,27 @@ def command_copy(arguments: argparse.Namespace) -> int:
 BUILT = "built"
 BUILD_EXIT = {BUILT: 0, AGAIN: 1, STOP: 3}
 REPOSITORY = SILVERING.parent
-# The apps the image carries, by the names silvering/build.sh takes them under, as stage 5 builds them.
+# The apps the image carries, by the names silvering/build.sh takes them under, as stage 5 builds them, with
+# the package each must be and the oldest version that works on Silvering (None: any).
 DEFAULT_APPS = {
     "MirrorHome.apk": REPOSITORY / "android" / "mirror-home" / "build" / "outputs" / "apk" / "release"
     / "mirror-home-release.apk",
     "MirrorUpdater.apk": REPOSITORY / "android" / "ota-updater" / "build" / "outputs" / "apk" / "release"
     / "ota-updater-release.apk",
 }
+APP_PACKAGES = {"MirrorHome.apk": ("dev.mirror.repurpose", None),
+                "MirrorUpdater.apk": ("dev.mirror.repurpose.updater", (1, 4, 1))}
 APPROVED = "unread-approved.txt"
 PROPOSED = "unread-proposed.txt"
 MAX_APP = 256 << 20
 MAX_LIST = 1 << 20
-# A host as ssh takes it (a name from ~/.ssh/config, an address, or user@host): never an option.
+# A host as ssh takes it (a name from ~/.ssh/config, an address, or user@host): never an option. A name of one
+# letter alone is refused: Windows' scp reads "b:/folder" as a drive.
 BUILD_HOST = re.compile(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
 # A folder on the build host: under ~ or absolute, plain names only, so that no shell or scp reads more into it.
 REMOTE_FOLDER = re.compile(r"(?:~|~/[A-Za-z0-9._/-]*|/[A-Za-z0-9._/-]*)")
 IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+INCOMING = re.compile(r"/[A-Za-z0-9._/-]*/incoming\.[A-Za-z0-9]{8}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 BUILD_MARK = "MIRROR-BUILD "
 SSH_OPTIONS = ("-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4")
@@ -1089,13 +1094,25 @@ home() {
         *) printf '%s' "$1" ;;
     esac
 }
+# The unit's folder, as a physical path in no git work tree, reached through no link.
+unit_folder() {
+    [ ! -L "$root/units" ] && [ ! -L "$root/units/$profile" ] || stop "$root/units/$profile must not be a link"
+    unit=$(cd "$root/units/$profile" 2>/dev/null && pwd -P) || again "cannot enter $root/units/$profile"
+    above=$unit
+    while :; do
+        [ -e "$above/.git" ] && stop "$unit is inside a git work tree ($above): keep the unit's files out of it"
+        [ "$above" = / ] && break
+        above=$(dirname "$above")
+    done
+}
 """
 
-# Checks the build host and makes the unit's private folder; lists the sha256 of what is already there.
+# Checks the build host and makes the unit's private folder and a folder for this run's files; lists the
+# sha256 of what is already there.
 BUILD_PREPARE = "main() {\n" + BUILD_HOST_COMMON + r"""
 set -u
 root=$(home "$1"); checkout=$(home "$2"); profile=$3; commit=$4
-for tool in git sha256sum tar python3 flock docker; do
+for tool in git sha256sum tar python3 flock docker mktemp stat; do
     command -v "$tool" >/dev/null 2>&1 || stop "the build host has no $tool"
 done
 case $root$checkout in
@@ -1103,19 +1120,18 @@ case $root$checkout in
 esac
 case $root in /*) ;; *) stop "$root is not a full path" ;; esac
 head=$(git -C "$checkout" rev-parse HEAD 2>/dev/null) || stop "$checkout is not a git checkout: clone the repository there (stage 5)"
-[ "$head" = "$commit" ] || stop "the build host's checkout $checkout is at $head, this computer's at $commit: check out $commit there (stage 5)"
-changes=$(git -C "$checkout" status --porcelain --untracked-files=normal -- silvering) || stop "git cannot read $checkout"
-[ -z "$changes" ] || stop "silvering/ in $checkout has changes or new files, so the image would not be the recipe's: put it back as committed (git status)"
-[ -f "$checkout/silvering/build.sh" ] || stop "$checkout has no silvering/build.sh"
+[ "$head" = "$commit" ] || stop "the build host's checkout $checkout is at $head, this computer's at $commit: check out $commit there and run sync.sh (stage 5)"
 [ -d "$root/src/.repo" ] || stop "no sources in $root/src: run silvering/sync.sh (stage 5)"
 case "$(cd "$root" && pwd -P)/" in
     "$(cd "$checkout" && pwd -P)/"*) stop "$root is inside the checkout $checkout: keep the unit's files out of it" ;;
 esac
 umask 077
-unit=$root/units/$profile
-mkdir -p "$unit" "$root/apps" || again "cannot make $unit"
+[ ! -L "$root/units" ] && [ ! -L "$root/units/$profile" ] || stop "$root/units/$profile must not be a link"
+mkdir -p "$root/units/$profile" "$root/apps" || again "cannot make $root/units/$profile"
+unit_folder
 chmod 700 "$root" "$root/units" "$unit" || again "cannot make $unit private"
-{ rm -rf "$unit/incoming" && mkdir "$unit/incoming"; } || again "cannot make $unit/incoming"
+find "$unit" -maxdepth 1 -name 'incoming.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null
+incoming=$(mktemp -d "$unit/incoming.XXXXXXXX") || again "cannot make a folder in $unit"
 for file in "$unit/ramdisk.tar" "$unit/system.tar" "$unit/SHA256SUMS" "$unit/unread-approved.txt" \
         "$root/apps/MirrorHome.apk" "$root/apps/MirrorUpdater.apk"; do
     if [ -f "$file" ] && [ ! -L "$file" ]; then
@@ -1123,27 +1139,33 @@ for file in "$unit/ramdisk.tar" "$unit/system.tar" "$unit/SHA256SUMS" "$unit/unr
         say have "${file##*/}" "$sum"
     fi
 done
-say ready "$(cd "$unit/incoming" && pwd -P)"
+say ready "$incoming"
 }
 main "$@" </dev/null
 """
 
-# Puts what arrived in place, checks every file the build takes against this computer's sha256, unpacks the
-# ramdisk (for userdata.sh, stage 9) and runs the build; prints the image it made.
+# Under the build's lock from first to last: puts what arrived in place, checks every file the build takes
+# against this computer's sha256, unpacks the ramdisk and runs build.sh from a new work tree of the checked
+# commit; prints the image it made, beside which it leaves the ramdisk's file_contexts (for stage 9).
 BUILD_RUN = "main() {\n" + BUILD_HOST_COMMON + r"""
 set -u
-root=$(home "$1"); checkout=$(home "$2"); profile=$3; mode=$4; shift 4
+root=$(home "$1"); checkout=$(home "$2"); profile=$3; mode=$4; commit=$5; incoming=$6; shift 6
 umask 077
-unit=$root/units/$profile
-incoming=$unit/incoming
+unit_folder
+case ${incoming#"$unit"/} in
+    incoming.*/*|*/*) stop "$incoming is not this unit's folder for arriving files" ;;
+    incoming.*) ;;
+    *) stop "$incoming is not this unit's folder for arriving files" ;;
+esac
+[ -d "$incoming" ] && [ ! -L "$incoming" ] || again "$incoming is gone: run again"
 place() { case $1 in *.apk) printf '%s' "$root/apps/$1" ;; *) printf '%s' "$unit/$1" ;; esac; }
 case $mode in
     test) allow=1 ;;
     approved) allow=$unit/unread-approved.txt ;;
     *) stop "unknown mode $mode" ;;
 esac
-# No build may take the unit's files while they are replaced: build.sh takes this lock itself, after this
-# script lets it go.
+# build.sh takes over this lock (SILVERING_LOCK_FD), so that no other build can replace the files between
+# their check and their use.
 exec 9>"$root/build.lock"
 flock -n 9 || again "another build is running in $root: run again once it ends"
 for pair in "$@"; do
@@ -1151,7 +1173,7 @@ for pair in "$@"; do
     if [ -e "$incoming/$name" ]; then
         got=$(sha256sum < "$incoming/$name" | cut -d' ' -f1)
         [ "$got" = "$sum" ] || again "$name arrived changed (sha256 $got, sent $sum): run again"
-        mv -f "$incoming/$name" "$(place "$name")" || again "cannot put $name in place"
+        mv -fT "$incoming/$name" "$(place "$name")" || again "cannot put $name in place"
     fi
 done
 rm -rf "$incoming"
@@ -1163,25 +1185,32 @@ for pair in "$@"; do
     [ "$got" = "$sum" ] || again "$file is not the file this computer holds: run again"
 done
 rm -rf "$unit/ramdisk.new"
-{ mkdir "$unit/ramdisk.new" && tar -xf "$unit/ramdisk.tar" -C "$unit/ramdisk.new"; } \
-    || stop "the ramdisk copy does not unpack on the build host"
+mkdir "$unit/ramdisk.new" || again "cannot make $unit/ramdisk.new"
+tar -xf "$unit/ramdisk.tar" -C "$unit/ramdisk.new" || stop "the ramdisk copy does not unpack on the build host"
 [ -f "$unit/ramdisk.new/file_contexts" ] || stop "the unpacked ramdisk holds no file_contexts"
-{ rm -rf "$unit/ramdisk" && mv "$unit/ramdisk.new" "$unit/ramdisk"; } || again "cannot put the ramdisk in place"
-exec 9>&-
+{ rm -rf "$unit/ramdisk" && mv -T "$unit/ramdisk.new" "$unit/ramdisk"; } || again "cannot put the ramdisk in place"
+mkdir -p "$root/worktrees" || again "cannot make $root/worktrees"
+tree=$(mktemp -d "$root/worktrees/build.XXXXXXXX") && rmdir "$tree" || again "cannot make a work tree folder"
+trap 'git -C "$checkout" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$tree"' EXIT
+git -C "$checkout" worktree add -q --detach "$tree" "$commit" >/dev/null 2>&1 \
+    || again "git cannot make a work tree of $commit from $checkout"
+[ "$(git -C "$tree" rev-parse HEAD)" = "$commit" ] || stop "the work tree is not at $commit"
 output=$(mktemp) || again "no temporary file on the build host"
-( cd "$checkout/silvering" && SILVERING_ROOT=$root SYSTEM_TAR=$unit/system.tar ALLOW_UNREAD=$allow bash ./build.sh ) 2>&1 \
-    | tee "$output"
+( cd "$tree/silvering" && SILVERING_LOCK_FD=9 SILVERING_ROOT=$root SYSTEM_TAR=$unit/system.tar ALLOW_UNREAD=$allow \
+    bash ./build.sh ) 2>&1 | tee "$output"
 code=${PIPESTATUS[0]}
 log=$(sed -n 's/^building .*; log: \(.*\)$/\1/p' "$output" | tail -n 1)
 image=$(sed -n 's|^system\.img: /images/\([A-Za-z0-9._-]*\) (.*|\1|p' "$output" | tail -n 1)
 busy=$(grep -c '^another build is running' "$output")
 rm -f "$output"
 say log "$log"
+say keys "${SILVERING_KEYS:-$root/keys}"
 if [ "$code" -ne 0 ]; then
     [ "$busy" -eq 0 ] || again "another build is running in $root: run again once it ends"
     stop "the build failed (exit $code); read its log: ${log:-none}"
 fi
 [ -n "$image" ] || stop "the build ended without naming its image; read its log: ${log:-none}"
+cp "$unit/ramdisk/file_contexts" "$root/images/$image/file_contexts" || again "cannot put file_contexts beside the image"
 python3 - "$root/images/$image" <<'EOF' || stop "cannot read unit.json or system.img.sha256 in $root/images/$image"
 import json, os, sys
 folder = sys.argv[1]
@@ -1206,46 +1235,74 @@ Runner = Callable[[str, list[str]], tuple[int, list[tuple[str, str]]]]
 Sender = Callable[[list[pathlib.Path], str], int]
 
 
-def checked_copies(folder: pathlib.Path) -> dict[str, str]:
-    """The sha256 of the two copies, as `copy` listed them in SHA256SUMS and as they are on disk now."""
+def unit_path(path: str) -> bool:
+    """A path the unit or the build host names, fit to show and to compare: absolute, one line, printable."""
+    return isinstance(path, str) and path.startswith("/") and path.isprintable() and len(path) <= 4096
+
+
+def checked_copies(folder: pathlib.Path) -> tuple[dict[str, str], bytes]:
+    """The sha256 of the two copies, as `copy` listed them in SHA256SUMS and as they are on disk now, and the
+    bytes of that SHA256SUMS."""
     sums = folder / COPY_SUMS
     if not sums.is_file():
         raise RuntimeError(f"{folder} holds no {COPY_SUMS}: copy the board's files first (stage 4)")
     with sums.open("rb") as stream:
-        text = stream.read(4097)
+        raw = stream.read(4097)
+    text = raw.decode("ascii", "replace")
     hashes = {}
-    for line in text.decode("ascii", "replace").splitlines():
+    for line in text.splitlines():
         digest, _, name = line.partition("  ")
         hashes.setdefault(name, digest)
     expected = "".join(f"{hashes.get(name, '')}  {name}\n" for _, name in COPIES)
-    if text.decode("ascii", "replace") != expected or not all(SHA256.fullmatch(hashes[name]) for _, name in COPIES):
+    if text != expected or not all(SHA256.fullmatch(hashes[name]) for _, name in COPIES):
         raise RuntimeError(f"{sums} is not as `copy` writes it: copy the board's files again (stage 4)")
     for _, name in COPIES:
         if file_sha256(folder / name) != hashes[name]:
             raise RuntimeError(f"{folder / name} differs from {COPY_SUMS}: copy the board's files again (stage 4)")
-    return {name: hashes[name] for _, name in COPIES}
+    return {name: hashes[name] for _, name in COPIES}, raw
 
 
-def copy_kernel(system_tar: pathlib.Path) -> dict:
-    """The kernel a /system copy was made for, as `plan` reads it from an image: the release its Wi-Fi module's
-    vermagic begins with. Links are followed inside the copy. Raises ValueError when that cannot be told."""
-    with tarfile.open(system_tar) as tar:
-        members = {member.name: member for member in tar}
-        path, links = f"system/{WIFI_MODULE}", 0
-        while True:
-            member = members.get(path)
-            if member is None:
-                raise ValueError(f"it holds no /{safe(path)}")
-            if not member.issym():
-                break
+def copy_member(members: dict, path: str):
+    """The member of a /system copy at PATH (under system/), resolved one name at a time as the kernel would,
+    following links (an absolute one from /system); never above /system."""
+    pending, done, links = path.split("/"), [], 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if len(done) <= 1:
+                raise ValueError(f"/system/{WIFI_MODULE} links outside /system")
+            done.pop()
+            continue
+        name = "/".join(done + [part])
+        member = members.get(name)
+        if member is None:
+            raise ValueError(f"it holds no /{safe(name)}")
+        if member.issym():
             links += 1
             if links > MAX_LINKS:
                 raise ValueError(f"/system/{WIFI_MODULE} goes through more than {MAX_LINKS} links")
             target = member.linkname
-            path = posixpath.normpath(target.lstrip("/") if target.startswith("/")
-                                      else posixpath.join(posixpath.dirname(path), target))
-            if not path.startswith("system/"):
-                raise ValueError(f"/system/{WIFI_MODULE} links outside /system ({safe(target)})")
+            if target.startswith("/"):
+                done, pending = [], target.lstrip("/").split("/") + pending
+            else:
+                pending = target.split("/") + pending
+            continue
+        if pending and not member.isdir():
+            raise ValueError(f"/{safe(name)} is not a folder")
+        done.append(part)
+    if done[:1] != ["system"] or len(done) < 2:
+        raise ValueError(f"/system/{WIFI_MODULE} links outside /system")
+    return members["/".join(done)], "/".join(done)
+
+
+def copy_kernel(system_tar: pathlib.Path) -> dict:
+    """The kernel a /system copy was made for, as `plan` reads it from an image: the release its Wi-Fi module's
+    vermagic begins with. Raises ValueError when that cannot be told."""
+    with tarfile.open(system_tar) as tar:
+        members = {member.name: member for member in tar}
+        member, path = copy_member(members, f"system/{WIFI_MODULE}")
         if not member.isreg():
             raise ValueError(f"/{safe(path)} is not a file")
         if member.size > MAX_MODULE:
@@ -1274,19 +1331,36 @@ def build_profile(kernel: dict, profiles: list[dict]) -> dict:
     return profile
 
 
-def checked_app(name: str, path: pathlib.Path) -> pathlib.Path:
-    path = path.expanduser()
+def app_identity(path: pathlib.Path) -> tuple[str, str]:
+    """An app's package and version name, as the Android SDK's aapt reads them."""
+    import mirrorctl
+    try:
+        return mirrorctl.apk_package_and_version(path)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        raise BuildStop(f"the Android SDK's aapt could not read {path}: {error}") from None
+
+
+def app_bytes(path: pathlib.Path) -> bytes:
     if not path.is_file():
         raise BuildStop(f"{path} does not exist: build the apps first (stage 5)")
     if path.stat().st_size > MAX_APP:
         raise BuildStop(f"{path} is larger than an app")
-    try:
-        with zipfile.ZipFile(path) as apk:
-            if "AndroidManifest.xml" not in apk.namelist():
-                raise BuildStop(f"{path} is not an Android app (no AndroidManifest.xml), so it cannot be {name}")
-    except zipfile.BadZipFile:
-        raise BuildStop(f"{path} is not an Android app, so it cannot be {name}") from None
-    return path
+    return path.read_bytes()
+
+
+def checked_app(name: str, path: pathlib.Path, shown: pathlib.Path) -> None:
+    """Whether the app at PATH (a private copy of SHOWN) is the package NAME must be, recent enough."""
+    if not zipfile.is_zipfile(path):
+        raise BuildStop(f"{shown} is not an Android app, so it cannot be {name}")
+    package, oldest = APP_PACKAGES[name]
+    found, version = app_identity(path)
+    if found != package:
+        raise BuildStop(f"{shown} is {safe(found)}, not {package}, so it cannot be {name}")
+    if oldest is not None:
+        numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+        if not numbers or tuple(map(int, numbers.groups())) < oldest:
+            raise BuildStop(f"{shown} is {package} {safe(version)}; Silvering needs "
+                            f"{'.'.join(map(str, oldest))} or later (stage 5)")
 
 
 def read_list(path: pathlib.Path) -> list[str]:
@@ -1300,9 +1374,9 @@ def read_list(path: pathlib.Path) -> list[str]:
         text = path.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         raise BuildStop(f"{path} is not UTF-8 text") from None
-    paths = sorted({line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")})
-    if any(not plain_text(line) for line in paths):
-        raise BuildStop(f"{path} holds a line that is not plain text")
+    paths = read_list_text(text.encode("utf-8"))
+    if any(not unit_path(line) for line in paths):
+        raise BuildStop(f"{path} holds a line that is not an absolute path")
     return paths
 
 
@@ -1337,16 +1411,29 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
                 progress: Callable[[str], None]) -> dict:
     """Sends the unit's copies, the apps and any approved list to the build host (only what it does not
     hold already), and builds an image there: a test image (every unread file allowed, never to be written)
-    without an approved list, else the image to write."""
+    without an approved list, else the image to write. Holds the folder's copy lock throughout, so that no
+    copy replaces the files on their way."""
     mode = "approved" if approved is not None else "test"
     result = {"verdict": BUILT, "mode": mode, "problem": None, "profile": None, "kernelRelease": None,
-              "sent": [], "image": None, "folder": None, "sha256": None, "unread": None, "log": None}
+              "sent": [], "image": None, "folder": None, "sha256": None, "unread": None, "log": None,
+              "keys": None}
+    holder = None
     try:
         checkout_found = inside_checkout(folder)
         if checkout_found is not None:
             raise BuildStop(f"{folder} is inside a git checkout ({checkout_found}); the board's files must stay "
                             "private")
-        sums = checked_copies(folder)
+        if not folder.is_dir():
+            raise RuntimeError(f"{folder} is not a folder: copy the board's files first (stage 4)")
+        if os.name != "nt" and folder.stat().st_mode & 0o077:
+            raise BuildStop(f"others may read {folder}; make it private (chmod 700) and copy the board's files "
+                            "again, since others may have read them")
+        holder = (folder / COPY_LOCK).open("a+b")
+        try:
+            lock(holder)
+        except OSError:
+            raise RuntimeError("a copy into this folder is running: run again once it ends") from None
+        sums, sums_bytes = checked_copies(folder)
         try:
             kernel = copy_kernel(folder / "system.tar")
         except (ValueError, tarfile.TarError) as error:
@@ -1358,58 +1445,60 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
             raise BuildStop(f"the board profiles cannot be read: {error}") from None
         profile = build_profile(kernel, profiles)["id"]
         result["profile"] = profile
-        files = {name: folder / name for _, name in COPIES}
-        files[COPY_SUMS] = folder / COPY_SUMS
-        sums[COPY_SUMS] = file_sha256(folder / COPY_SUMS)
-        for name, path in apps.items():
-            files[name] = checked_app(name, path)
-            sums[name] = file_sha256(files[name])
-        listed = None
-        if approved is not None:
-            listed = read_list(approved)
-            files[APPROVED] = approved
-            sums[APPROVED] = file_sha256(approved)
+        apps = {name: path.expanduser() for name, path in apps.items()}
+        listed = read_list(approved) if approved is not None else None
         commit = local_commit()
-        progress(f"Checking the build host (checkout {checkout} at {commit[:12]}, folder {root})")
-        code, marks = run(BUILD_PREPARE, [root, checkout, profile, commit])
-        host_answer(code, marks, "be checked")
-        held = {}
-        incoming = None
-        for kind, text in marks:
-            if kind == "have":
-                name, _, digest = text.partition(" ")
-                held[name] = digest
-            elif kind == "ready":
-                incoming = text
-        if incoming is None or not REMOTE_FOLDER.fullmatch(incoming) or not incoming.startswith("/") \
-                or ".." in incoming.split("/"):
-            raise RuntimeError("the build host did not name a folder for the files: run again")
-        wanted = [name for name in files if held.get(name) != sums[name]]
-        result["sent"] = wanted
-        if wanted:
-            with tempfile.TemporaryDirectory(dir=folder, prefix=".send-") as staging:
-                paths = []
-                for name in wanted:
-                    path = files[name]
-                    if path.name != name:  # scp keeps a file's name: send a copy under the name the build takes
-                        path = pathlib.Path(staging) / name
-                        shutil.copyfile(files[name], path)
-                        if file_sha256(path) != sums[name]:
-                            raise RuntimeError(f"the copy of {files[name]} for sending differs from it: run again")
-                    paths.append(path)
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".send-") as staging:
+            # Every file is sent from a private copy under the name the build takes, hashed after it was
+            # made; the two copies are sent as they are, already hashed under the lock.
+            files = {name: folder / name for _, name in COPIES}
+            staged = {COPY_SUMS: sums_bytes}
+            for name, path in apps.items():
+                staged[name] = app_bytes(path)
+            if approved is not None:
+                staged[APPROVED] = approved.read_bytes()
+                if read_list_text(staged[APPROVED]) != listed:
+                    raise RuntimeError(f"{approved} changed while it was read: run again")
+            for name, data in staged.items():
+                with create_private(pathlib.Path(staging) / name) as stream:
+                    stream.write(data)
+                files[name] = pathlib.Path(staging) / name
+                sums[name] = hashlib.sha256(data).hexdigest()
+            for name, path in apps.items():
+                checked_app(name, files[name], path)
+            progress(f"Checking the build host (checkout {checkout} at {commit[:12]}, folder {root})")
+            code, marks = run(BUILD_PREPARE, [root, checkout, profile, commit])
+            host_answer(code, marks, "be checked")
+            held = {}
+            incoming = None
+            for kind, text in marks:
+                if kind == "have":
+                    name, _, digest = text.partition(" ")
+                    held[name] = digest
+                elif kind == "ready":
+                    incoming = text
+            if incoming is None or not INCOMING.fullmatch(incoming) or ".." in incoming.split("/"):
+                raise RuntimeError("the build host did not name a folder for the files: run again")
+            wanted = [name for name in files if held.get(name) != sums[name]]
+            result["sent"] = wanted
+            if wanted:
+                paths = [files[name] for name in wanted]
                 size = sum(path.stat().st_size for path in paths)
                 progress(f"Sending {', '.join(wanted)} ({size / 1e6:,.1f} MB)")
                 code = send(paths, incoming)
-            if code != 0:
-                raise RuntimeError(f"the files could not be sent (scp exit {code}): run again")
-        else:
-            progress("The build host already holds every file")
+                if code != 0:
+                    raise RuntimeError(f"the files could not be sent (scp exit {code}): run again")
+            else:
+                progress("The build host already holds every file")
         progress("Building " + ("a test image" if mode == "test" else "the image to write")
                  + " (minutes; the first build on a host about twenty)")
-        code, marks = run(BUILD_RUN, [root, checkout, profile, mode, *(f"{name}={sums[name]}" for name in files)])
+        code, marks = run(BUILD_RUN, [root, checkout, profile, mode, commit, incoming,
+                                      *(f"{name}={sums[name]}" for name in files)])
         for kind, text in marks:
             if kind == "log":
                 result["log"] = text or None
+            elif kind == "keys":
+                result["keys"] = text or None
         host_answer(code, marks, "build")
         answers = [text for kind, text in marks if kind == "result"]
         try:
@@ -1418,8 +1507,8 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
             if not (isinstance(image, str) and IMAGE_NAME.fullmatch(image) and isinstance(line, list)
                     and len(line) == 2 and isinstance(line[0], str) and SHA256.fullmatch(line[0])
                     and line[1] == "system.img" and isinstance(unread, list)
-                    and all(isinstance(path, str) and plain_text(path) for path in unread)
-                    and isinstance(built.get("folder"), str) and plain_text(built["folder"])):
+                    and all(unit_path(path) for path in unread) and unit_path(built.get("folder"))
+                    and built["folder"].endswith(f"/images/{image}")):
                 raise ValueError
         except (IndexError, ValueError, KeyError, TypeError):
             raise RuntimeError("the build host built an image but did not say which: run again") from None
@@ -1430,7 +1519,18 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
         result.update(verdict=STOP, problem=str(error))
     except (RuntimeError, OSError) as error:
         result.update(verdict=AGAIN, problem=str(error))
+    finally:
+        if holder is not None:
+            holder.close()
     return result
+
+
+def read_list_text(data: bytes) -> list[str] | None:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return sorted({line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")})
 
 
 def ssh_runner(ssh: str, host: str, echo: Callable[[str], None]) -> Runner:
@@ -1487,17 +1587,18 @@ def print_build(result: dict, host: str, folder: pathlib.Path) -> None:
         return
     count = len(result["unread"])
     if result["mode"] == "test":
-        print(f"Built a TEST image on {host} for profile {result['profile']}: {result['image']}. "
-              "Never write it.")
+        print(f"Built a TEST image on {host} for profile {result['profile']}: {result['folder']}. Never write it.")
+        print(f"  system.img sha256 {result['sha256']}")
         print(f"  It lacks {count} of the unit's files that could not be read; {folder / PROPOSED} lists them.")
         print("  Decide whether to go on without them (stage 6). If you do, save that list as "
               f"{folder / APPROVED} and run build again with --approved {folder / APPROVED}.")
-        print(f"  If this was the build host's first build, back up its keys now ({result['folder'].rsplit('/images/', 1)[0]}/keys).")
+        if result["keys"]:
+            print(f"  If this was the build host's first build, back up its keys now ({result['keys']}).")
     else:
-        print(f"Built the image to write on {host} for profile {result['profile']}: {result['image']}")
+        print(f"Built the image to write on {host} for profile {result['profile']}: {result['folder']}")
         print(f"  system.img sha256 {result['sha256']}")
         print(f"  It lacks the {count} files {APPROVED} lists. Next: stage 7 copies system.img and "
-              f"system.img.sha256 from {result['folder']}.")
+              "system.img.sha256 from that folder; stage 9 uses its file_contexts.")
     if result["log"]:
         print(f"  The build's log on {host}: {result['log']}")
 
@@ -1507,6 +1608,9 @@ def command_build(arguments: argparse.Namespace) -> int:
     problems = []
     if not BUILD_HOST.fullmatch(host):
         problems.append(f"--host {safe(host)} is not a host name or user@host")
+    elif len(host) == 1:
+        problems.append(f"--host {safe(host)}: scp reads a name of one letter as a drive; use user@{safe(host)} "
+                        "or a longer name")
     for option, value in (("--root", arguments.root), ("--checkout", arguments.checkout)):
         if not REMOTE_FOLDER.fullmatch(value) or ".." in value.split("/"):
             problems.append(f"{option} {safe(value)}: use a folder under ~ or a full path of plain names")
