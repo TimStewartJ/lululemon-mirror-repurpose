@@ -265,6 +265,13 @@ def check_signers(system, public_dir, platform_pem, signers_in):
         fail("apps refused:\n  " + "\n  ".join(sorted(refused)))
     if signers.get("framework/framework-res.apk") != set([platform_sha]):
         fail("framework/framework-res.apk is not signed with the host's platform key")
+    # The OTA supervisor updates only a Mirror Home signed exactly as it is
+    # (android/ota-updater ApkInspector): as Android 6 verifies them, here.
+    home = signers.get("app/MirrorHome/MirrorHome.apk")
+    updater = signers.get("app/MirrorUpdater/MirrorUpdater.apk")
+    if home is not None and updater is not None and home != updater:
+        fail("app/MirrorHome and app/MirrorUpdater are signed with different keys: the OTA supervisor "
+             "updates only a Mirror Home signed as it is")
     # PackageManager gives an app the SELinux domain of the seinfo its
     # signer maps to: the platform key must map to "platform".
     import xml.etree.ElementTree as ElementTree
