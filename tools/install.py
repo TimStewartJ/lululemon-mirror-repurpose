@@ -1117,7 +1117,8 @@ private_folders() {
     outside_work_trees "$root/images"
     outside_work_trees "$keys"
     mkdir -p "$root/images" "$keys" || again "cannot make $root/images or $keys"
-    keys=$(cd "$keys" && pwd -P)
+    keys=$(cd "$keys" && pwd -P) || again "cannot enter $keys"
+    case $keys in /?*) ;; *) again "cannot resolve the keys' folder" ;; esac
 }
 """
 
@@ -1137,8 +1138,8 @@ head=$(git -C "$checkout" rev-parse HEAD 2>/dev/null) || stop "$checkout is not 
 [ "$head" = "$commit" ] || stop "the build host's checkout $checkout is at $head, this computer's at $commit: check out $commit there and run sync.sh (stage 5)"
 # sync.sh (with the manifest) and userdata.sh run from the checkout itself (stages 5 and 9).
 changes=$(git -C "$checkout" status --porcelain --untracked-files=all --ignored -- silvering/manifest silvering/sync.sh \
-    silvering/userdata.sh) || stop "git cannot read $checkout"
-[ -z "$changes" ] || stop "silvering/manifest, sync.sh or userdata.sh in $checkout differ from the commit: put them back (git status), then run sync.sh again"
+    silvering/userdata.sh silvering/check-ext4.sh silvering/docker) || stop "git cannot read $checkout"
+[ -z "$changes" ] || stop "silvering/manifest, sync.sh, userdata.sh, check-ext4.sh or docker in $checkout differ from the commit: put them back (git status), then run sync.sh again"
 [ -d "$root/src/.repo" ] || stop "no sources in $root/src: run silvering/sync.sh (stage 5)"
 case "$(cd "$root" && pwd -P)/" in
     "$(cd "$checkout" && pwd -P)/"*) stop "$root is inside the checkout $checkout: keep the unit's files out of it" ;;
@@ -1365,11 +1366,21 @@ def app_identity(path: pathlib.Path) -> tuple[str, str, tuple[str, ...]]:
     import mirrorctl
     try:
         package, version = mirrorctl.apk_package_and_version(path)
-        printed = mirrorctl.run([str(mirrorctl.find_build_tool("apksigner")), "verify", "--print-certs", str(path)])
+        # apksigner.jar from aapt's build-tools, run by java itself: Windows' apksigner.bat would hand the path
+        # to cmd.exe, which reads & and the like in it. As Android 6 verifies (API 23: JAR signing only), and
+        # only the app's own signers, not a source stamp's.
+        jar = mirrorctl.find_build_tool("aapt").parent / "lib" / "apksigner.jar"
+        java = shutil.which("java", path=str(pathlib.Path(os.environ["JAVA_HOME"]) / "bin")) \
+            if os.environ.get("JAVA_HOME") else None
+        java = java or shutil.which("java")
+        if not jar.is_file() or not java:
+            raise RuntimeError(f"apksigner needs java and {jar}")
+        printed = mirrorctl.run([java, "-jar", str(jar), "verify", "--min-sdk-version", "23", "--max-sdk-version",
+                                 "23", "--print-certs", str(path)])
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         raise BuildStop(f"the Android SDK's aapt or apksigner could not read {path}: {error}") from None
-    signers = tuple(sorted({digest.lower() for digest in
-                            re.findall(r"certificate SHA-256 digest: ([0-9a-fA-F]{64})", printed)}))
+    signers = tuple(sorted({digest.lower() for digest in re.findall(
+        r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$", printed, re.MULTILINE)}))
     return package, version, signers
 
 

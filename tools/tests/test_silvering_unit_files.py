@@ -418,6 +418,16 @@ class CheckSignersTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("lists framework/framework-res.apk twice", err)
 
+    def test_refuses_mirror_home_and_the_supervisor_signed_with_different_keys(self):
+        self.apk("app/MirrorHome/MirrorHome.apk", self.HOST_RELEASE)
+        self.apk("app/MirrorUpdater/MirrorUpdater.apk", self.HOST_RELEASE)
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+        self.apk("app/MirrorUpdater/MirrorUpdater.apk", self.HOST_PLATFORM)
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("app/MirrorHome and app/MirrorUpdater are signed with different keys", err)
+
     def test_refuses_public_keys_anywhere(self):
         self.apk("priv-app/Shell/Shell.apk", self.HOST_PLATFORM, self.PUBLIC_PLATFORM)
         code, _, err = self.check()

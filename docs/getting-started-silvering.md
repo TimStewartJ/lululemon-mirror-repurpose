@@ -382,12 +382,18 @@ scp "$env:USERPROFILE\.android\adbkey.pub" BUILD_HOST:silvering/units/PROFILE/
 ```
 
 ```sh
+git -C ~/mirror-repurpose rev-parse HEAD
+git -C ~/mirror-repurpose status --porcelain --ignored
 mkdir -p ~/silvering/units/PROFILE/userdata && cd ~/silvering/units/PROFILE/userdata
 FILE_CONTEXTS=IMAGE/file_contexts \
     ~/mirror-repurpose/silvering/userdata.sh 0xSIZE ../adbkey.pub userdata.img
 ```
 
-Use the size exactly as the plan printed it, with `0x`. The script checks
+The checkout must still be at `COMMIT`, the commit `system.img` was built
+from (stage 5), and `git status` must print nothing: `userdata.sh` runs from
+it. With `build --root` or `--checkout`, use those folders here and set
+`SILVERING_ROOT` to the root. Use the size exactly as the plan printed it,
+with `0x`. The script checks
 the new file system and writes `userdata.img.sha256` beside it. Copy both
 into the images folder and plan again:
 
