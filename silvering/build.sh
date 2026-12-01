@@ -20,6 +20,8 @@
 #   CPUS            CPU cap for the container (default 6)
 #   MEMORY          memory cap (default 24g)
 #   JOBS            make -j (default CPUS)
+#   SILVERING_LOCK_FD  a descriptor on $SILVERING_ROOT/build.lock whose lock
+#                   the caller already holds (see "One build at a time")
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -42,9 +44,22 @@ esac
 
 [ -d "$root/src/.repo" ] || { echo "no sources in $root/src: run sync.sh first" >&2; exit 1; }
 # One build at a time per root: a second one would rewrite the product tree
-# under the first.
-exec 9>"$root/build.lock"
-flock -n 9 || { echo "another build is running in $root" >&2; exit 1; }
+# under the first. A caller that already holds the lock (the installer's build
+# stage, which checks the unit's files under it) passes its descriptor in
+# SILVERING_LOCK_FD.
+if [ -n "${SILVERING_LOCK_FD:-}" ]; then
+    case $SILVERING_LOCK_FD in
+        [3-9]) ;;
+        *) echo "SILVERING_LOCK_FD must be a descriptor from 3 to 9" >&2; exit 1 ;;
+    esac
+    [ "$(stat -L -c %d:%i "/proc/self/fd/$SILVERING_LOCK_FD" 2>/dev/null)" = \
+        "$(stat -c %d:%i "$root/build.lock" 2>/dev/null)" ] || {
+        echo "SILVERING_LOCK_FD is not open on $root/build.lock" >&2; exit 1; }
+    flock -n "$SILVERING_LOCK_FD" || { echo "another build is running in $root" >&2; exit 1; }
+else
+    exec 9>"$root/build.lock"
+    flock -n 9 || { echo "another build is running in $root" >&2; exit 1; }
+fi
 # The sources, images and a unit's files hold Qualcomm's and the board maker's
 # files, and the keys sign the system: keep them out of this checkout.
 if [ -n "$keys" ]; then

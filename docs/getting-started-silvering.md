@@ -186,7 +186,9 @@ cd silvering
 ```
 
 `git rev-parse HEAD` must print `COMMIT` again. (Other folders: give
-`build` `--checkout` and `--root`.)
+`build` `--checkout` and `--root`.) The build stage checks the commit, and
+that `~/silvering/src` holds sources, not which revisions: run `sync.sh`
+again whenever you check out another commit.
 
 On the flashing computer, build Mirror Home and the OTA supervisor with your
 release key:
@@ -214,23 +216,26 @@ python tools\install.py build --host BUILD_HOST --unit $unit
 It checks the two copies against `SHA256SUMS` again and reads which kernel
 the unit's Wi-Fi module (`/system/lib/modules/wlan.ko`) was built for, which
 names the board profile (`PROFILE`); a kernel no profile names is a Stop.
-On the build host it checks the checkout (at this commit, `silvering/`
-as committed) and the sources, and makes the private folder
-`~/silvering/units/PROFILE`, which, like `~/silvering`, only you may read. It
-sends what the build host does not already hold, by `scp`: the two copies,
-`SHA256SUMS`, and the apps as `~/silvering/apps/MirrorHome.apk` and
-`MirrorUpdater.apk`. Each file must arrive with this computer's sha256
-before it replaces the one there. It unpacks the ramdisk to
-`~/silvering/units/PROFILE/ramdisk` (stage 9 needs its `file_contexts`),
-then runs `silvering/build.sh` with every unread file allowed, showing its
-output.
+It checks that the apps are Mirror Home and the OTA supervisor 1.4.1 or
+later, with the Android SDK's `aapt`. On the build host it checks the
+checkout (at this commit) and makes the private folder
+`~/silvering/units/PROFILE`, which, like `~/silvering`, only you may read,
+outside any git work tree. It sends what the build host does not already
+hold, by `scp`: the two copies, `SHA256SUMS`, and the apps as
+`~/silvering/apps/MirrorHome.apk` and `MirrorUpdater.apk`. Then, holding the
+build's lock until the image is made, it checks that each file arrived with
+this computer's sha256 before it replaces the one there, unpacks the
+ramdisk to `~/silvering/units/PROFILE/ramdisk`, and runs `silvering/build.sh`
+with every unread file allowed from a new work tree of the commit, so that
+nothing changed in the checkout reaches the image. It shows the build's
+output. While it runs, `copy` into the same folder refuses to start.
 
 The first build makes the build host's signing keys in `~/silvering/keys`.
 **Back them up now**, private keys and certificates together. Every later
 system image for this unit must carry the same platform key; with another
 key, `userdata` has to be erased again.
 
-**Expected:** exit 0, `Built a TEST image` and its folder name (in
+**Expected:** exit 0, `Built a TEST image` and its folder (in
 `~/silvering/images` on the build host), and `unread-proposed.txt` in
 `$unit`. Exit 1: run it again (another build was running, a file did not
 arrive whole, or the build host could not be reached). Exit 3: **Stop**;
@@ -258,8 +263,8 @@ build refuses unless the files it could not read are exactly the ones
 listed, and the installer checks the image's own list again.
 **Expected:** exit 0, `Built the image to write`, its folder (`IMAGE`) and
 its `system.img` sha256. Note both: that folder, and only that one, holds
-the image you will write.
-
+the image you will write, and beside it the `file_contexts` of the ramdisk
+it was built with, which stage 9 uses.
 
 ## 7. Check the image on the flashing computer
 
@@ -371,7 +376,7 @@ scp "$env:USERPROFILE\.android\adbkey.pub" BUILD_HOST:silvering/units/PROFILE/
 
 ```sh
 mkdir -p ~/silvering/units/PROFILE/userdata && cd ~/silvering/units/PROFILE/userdata
-FILE_CONTEXTS=~/silvering/units/PROFILE/ramdisk/file_contexts \
+FILE_CONTEXTS=~/silvering/images/IMAGE/file_contexts \
     ~/mirror-repurpose/silvering/userdata.sh 0xSIZE ../adbkey.pub userdata.img
 ```
 
