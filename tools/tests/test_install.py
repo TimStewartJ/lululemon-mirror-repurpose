@@ -2773,9 +2773,10 @@ def apk(name="app") -> bytes:
     return stream.getvalue()
 
 
-APP_IDENTITIES = {apk("MirrorHome.apk"): ("dev.mirror.repurpose", "2.3.0-dev.32"),
-                  apk("MirrorUpdater.apk"): ("dev.mirror.repurpose.updater", "1.4.1")}
-INCOMING = "/home/o/silvering/units/msm8916-gtest/incoming.Ab3dE5g7"
+RELEASE_KEY = ("ab" * 32,)
+APP_IDENTITIES = {apk("MirrorHome.apk"): ("dev.mirror.repurpose", "2.3.0-dev.32", RELEASE_KEY),
+                  apk("MirrorUpdater.apk"): ("dev.mirror.repurpose.updater", "1.4.1", RELEASE_KEY)}
+INCOMING = "/home/o/silvering/units/msm8916-gtest/.incoming/run.Ab3dE5g7"
 BUILT_RESULT = {"image": "silvering-userdebug-20261201-100000", "folder": "/home/mac/silvering/images/"
                 "silvering-userdebug-20261201-100000", "sha256": ["ab" * 32, "system.img"],
                 "unread": ["/system/etc/wifi/macaddr.conf", "/system/bin/qseecomd"]}
@@ -2919,21 +2920,30 @@ class Build(unittest.TestCase):
                 self.assertEqual(self.runs, [])
 
     def test_the_wifi_module_is_found_through_a_linked_folder(self):
-        for links in ((("lib/modules", "../vendor/modules"),), (("lib/modules", "/system/vendor/modules"),)):
-            with self.subTest(links):
-                unit_copies(self.folder, system_files={"vendor/modules/wlan.ko": module()}, links=links)
+        for target in ("prima", "/system/lib/modules/prima", "../modules/prima"):
+            with self.subTest(target):
+                unit_copies(self.folder, system_files={"lib/modules/prima/wlan_real.ko": module()},
+                            links=(("lib/modules/pronto", target), ("lib/modules/wlan.ko", "pronto/wlan_real.ko")))
+                self.assertEqual(install.check_copy(self.folder / "system.tar", "/system")["verdict"], install.COPIED)
                 result = self.build()
                 self.assertEqual((result["verdict"], result["profile"]), (install.BUILT, "msm8916-gtest"), result)
 
     def test_an_app_that_is_missing_or_not_the_one_the_image_needs_is_a_stop(self):
-        old_updater = apk("old updater")
-        APP_IDENTITIES[old_updater] = ("dev.mirror.repurpose.updater", "1.4.0")
-        self.addCleanup(APP_IDENTITIES.pop, old_updater)
+        apps = {"old": ("dev.mirror.repurpose.updater", "1.4.0", RELEASE_KEY),
+                "candidate": ("dev.mirror.repurpose.updater", "1.4.1-rc.1", RELEASE_KEY),
+                "unsigned": ("dev.mirror.repurpose.updater", "1.4.1", ()),
+                "other key": ("dev.mirror.repurpose.updater", "1.5.0", ("cd" * 32,))}
+        for label, identity in apps.items():
+            APP_IDENTITIES[apk(label)] = identity
+            self.addCleanup(APP_IDENTITIES.pop, apk(label))
         cases = (("does not exist", "MirrorUpdater.apk", None),
                  ("is not an Android app", "MirrorUpdater.apk", b"not a zip"),
                  ("is dev.mirror.repurpose, not dev.mirror.repurpose.updater", "MirrorUpdater.apk",
                   apk("MirrorHome.apk")),
-                 ("needs 1.4.1 or later", "MirrorUpdater.apk", old_updater),
+                 ("needs a release 1.4.1 or later", "MirrorUpdater.apk", apk("old")),
+                 ("needs a release 1.4.1 or later", "MirrorUpdater.apk", apk("candidate")),
+                 ("is not signed", "MirrorUpdater.apk", apk("unsigned")),
+                 ("signed with different keys", "MirrorUpdater.apk", apk("other key")),
                  ("not dev.mirror.repurpose,", "MirrorHome.apk", apk("MirrorUpdater.apk")))
         for why, name, content in cases:
             with self.subTest(why):
@@ -2945,7 +2955,8 @@ class Build(unittest.TestCase):
                 result = self.build()
                 self.assertEqual(result["verdict"], install.STOP, result)
                 self.assertIn(why, result["problem"])
-                self.assertIn(str(path), result["problem"])
+                if why != "signed with different keys":
+                    self.assertIn(str(path), result["problem"])
                 self.assertEqual(self.runs, [])
 
     def test_the_build_hosts_refusals_and_failures_keep_their_meaning(self):
@@ -2968,7 +2979,8 @@ class Build(unittest.TestCase):
         self.assertEqual(result["log"], "/l/build.log")
 
     def test_the_build_host_must_name_this_runs_own_folder_for_the_files(self):
-        for ready in ("/home/o/silvering/units/x/incoming", "/home/o/../incoming.Ab3dE5g7", "relative/incoming.Ab3dE5g7"):
+        for ready in ("/home/o/silvering/units/x/incoming", "/home/o/../.incoming/run.Ab3dE5g7",
+                      "relative/.incoming/run.Ab3dE5g7", "/home/o/x/incoming.Ab3dE5g7"):
             with self.subTest(ready):
                 with unittest.mock.patch.object(self, "run_script", return_value=(0, [("ready", ready)])):
                     result = self.build()
@@ -3035,6 +3047,7 @@ class BuildHost(unittest.TestCase):
             echo "home=$(sha256sum < "$SILVERING_ROOT/apps/MirrorHome.apk" | cut -d' ' -f1)"
             echo "lock=$lock fd=${SILVERING_LOCK_FD:-}"
             echo "here=$(pwd -P) head=$(git rev-parse HEAD) recipe=committed"
+            echo "keys=$SILVERING_KEYS"
         } > "$SILVERING_ROOT/seen"
         image=$SILVERING_ROOT/images/silvering-userdebug-20261201-100000
         mkdir -p "$image"
@@ -3095,7 +3108,8 @@ class BuildHost(unittest.TestCase):
         result = self.build()
         self.assertEqual(result["verdict"], install.BUILT, (result, self.shown))
         self.assertEqual(result["unread"], ["/system/bin/qseecomd", "/system/etc/x"])
-        self.assertEqual((result["log"], result["keys"]), (f"{self.root}/logs/build-1.log", f"{self.root}/keys"))
+        self.assertEqual((result["log"], result["keys"]), (f"{self.root}/logs/build-1.log", f"{self.root.resolve()}/keys"))
+        self.assertEqual(self.seen()["keys"], f"{self.root.resolve()}/keys")
         unit = self.root / "units" / "msm8916-gtest"
         seen = self.seen()
         self.assertEqual((seen["system"], seen["allow"], seen["home"]),
@@ -3105,7 +3119,7 @@ class BuildHost(unittest.TestCase):
         self.assertEqual((unit / "ramdisk" / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])
         image = self.root / "images" / "silvering-userdebug-20261201-100000"
         self.assertEqual((image / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])
-        self.assertEqual([path.name for path in unit.iterdir() if path.name.startswith("incoming")], [])
+        self.assertEqual(list((unit / ".incoming").iterdir()), [])
         for folder in (self.root, self.root / "units", unit):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
         for name in ("ramdisk.tar", "system.tar", "SHA256SUMS", "ramdisk/file_contexts"):
@@ -3186,6 +3200,28 @@ class BuildHost(unittest.TestCase):
         result = self.build()
         self.assertEqual(result["verdict"], install.AGAIN, result)
         self.assertIn("another build is running", result["problem"])
+        self.assertEqual(list((self.root / "units" / "msm8916-gtest" / ".incoming").iterdir()), [])
+
+    def test_keys_and_images_stay_out_of_work_trees_and_the_checkouts_own_scripts_as_committed(self):
+        with unittest.mock.patch.dict(os.environ, {"SILVERING_KEYS": "../keys"}):
+            result = self.build()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("name the keys' folder by its full path", result["problem"])
+        with unittest.mock.patch.dict(os.environ, {"SILVERING_KEYS": str(self.checkout / "keys")}):
+            result = self.build()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("inside a git work tree", result["problem"])
+        self.assertFalse((self.checkout / "keys").exists())
+        (self.root / "images").symlink_to(self.checkout)
+        result = self.build()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("inside a git work tree", result["problem"])
+        (self.root / "images").unlink()
+        (self.checkout / "silvering" / "manifest").mkdir()
+        (self.checkout / "silvering" / "manifest" / "default.xml").write_text("<manifest/>")
+        result = self.build()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("differ from the commit", result["problem"])
 
 
 if __name__ == "__main__":

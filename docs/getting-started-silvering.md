@@ -181,11 +181,14 @@ git clone https://github.com/TimStewartJ/lululemon-mirror-repurpose.git ~/mirror
 cd ~/mirror-repurpose
 git checkout --detach COMMIT
 git rev-parse HEAD
+git status --porcelain --ignored
 cd silvering
 ./sync.sh
 ```
 
-`git rev-parse HEAD` must print `COMMIT` again. (Other folders: give
+`git rev-parse HEAD` must print `COMMIT` again, and `git status` nothing:
+`sync.sh` takes the manifest from this checkout as it is, and stage 9 runs
+`userdata.sh` from it. (Other folders: give
 `build` `--checkout` and `--root`.) The build stage checks the commit, and
 that `~/silvering/src` holds sources, not which revisions: run `sync.sh`
 again whenever you check out another commit.
@@ -217,8 +220,10 @@ It checks the two copies against `SHA256SUMS` again and reads which kernel
 the unit's Wi-Fi module (`/system/lib/modules/wlan.ko`) was built for, which
 names the board profile (`PROFILE`); a kernel no profile names is a Stop.
 It checks that the apps are Mirror Home and the OTA supervisor 1.4.1 or
-later, with the Android SDK's `aapt`. On the build host it checks the
-checkout (at this commit) and makes the private folder
+later, both signed with the same key, with the Android SDK's `aapt` and
+`apksigner`. On the build host it checks the checkout (at this commit, with
+its manifest, `sync.sh` and `userdata.sh` as committed) and makes the
+private folder
 `~/silvering/units/PROFILE`, which, like `~/silvering`, only you may read,
 outside any git work tree. It sends what the build host does not already
 hold, by `scp`: the two copies, `SHA256SUMS`, and the apps as
@@ -235,8 +240,8 @@ The first build makes the build host's signing keys in `~/silvering/keys`.
 system image for this unit must carry the same platform key; with another
 key, `userdata` has to be erased again.
 
-**Expected:** exit 0, `Built a TEST image` and its folder (in
-`~/silvering/images` on the build host), and `unread-proposed.txt` in
+**Expected:** exit 0, `Built a TEST image`, its folder on the build host
+(`TEST_IMAGE`), and `unread-proposed.txt` in
 `$unit`. Exit 1: run it again (another build was running, a file did not
 arrive whole, or the build host could not be reached). Exit 3: **Stop**;
 when the build itself failed, its log on the build host is named.
@@ -261,8 +266,10 @@ python tools\install.py build --host BUILD_HOST --unit $unit --approved "$unit\u
 It sends the list as `~/silvering/units/PROFILE/unread-approved.txt`. The
 build refuses unless the files it could not read are exactly the ones
 listed, and the installer checks the image's own list again.
-**Expected:** exit 0, `Built the image to write`, its folder (`IMAGE`) and
-its `system.img` sha256. Note both: that folder, and only that one, holds
+**Expected:** exit 0, `Built the image to write`, its folder on the build
+host (`IMAGE`, a full path such as
+`/home/you/silvering/images/silvering-userdebug-20261201-094808`) and its
+`system.img` sha256. Note both: that folder, and only that one, holds
 the image you will write, and beside it the `file_contexts` of the ramdisk
 it was built with, which stage 9 uses.
 
@@ -274,7 +281,7 @@ Copy `system.img` and `system.img.sha256` from `IMAGE` (never from
 ```powershell
 $images = "$env:USERPROFILE\mirror-images"
 New-Item -ItemType Directory $images | Out-Null
-scp BUILD_HOST:silvering/images/IMAGE/system.img BUILD_HOST:silvering/images/IMAGE/system.img.sha256 $images
+scp BUILD_HOST:IMAGE/system.img BUILD_HOST:IMAGE/system.img.sha256 $images
 python tools\install.py plan --images $images
 ```
 
@@ -376,7 +383,7 @@ scp "$env:USERPROFILE\.android\adbkey.pub" BUILD_HOST:silvering/units/PROFILE/
 
 ```sh
 mkdir -p ~/silvering/units/PROFILE/userdata && cd ~/silvering/units/PROFILE/userdata
-FILE_CONTEXTS=~/silvering/images/IMAGE/file_contexts \
+FILE_CONTEXTS=IMAGE/file_contexts \
     ~/mirror-repurpose/silvering/userdata.sh 0xSIZE ../adbkey.pub userdata.img
 ```
 
