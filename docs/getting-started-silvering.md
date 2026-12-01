@@ -53,8 +53,11 @@ Lost for good once `system` is written:
   ones erase a partition before writing it. The examples are PowerShell.
 - **A build host**: Linux with Docker, git, curl, rsync, e2fsprogs
   (`e2fsck`) and Python 3.6 or newer, about 120 GB free, on the same
-  private network. The build container takes at most 6 CPUs and 24 GB of
-  memory (`CPUS` and `MEMORY` change that).
+  private network. The flashing computer must reach it with `ssh BUILD_HOST`
+  (`BUILD_HOST` is its name or address, or `user@host`; a key saves typing
+  the password at each step, since the build stage logs in three times). The
+  build container takes at most 6 CPUs and 24 GB of memory (`CPUS` and
+  `MEMORY` in the build host's environment change that).
 - A data-capable USB cable, the unit within reach (its VOL- button and
   power), and a private WPA-PSK Wi-Fi network.
 - Time: about 25 GB of sources to fetch once. The first build takes one to
@@ -155,49 +158,23 @@ only when both are whole.
 
 **Expected:** exit 0, `Copied the board's files`, and `SHA256SUMS` beside
 the two copies. Exit 1: run it again (only one copy runs at a time; a second
-answers 409). Exit 3: **Stop**.
-
-On the build host, make a private folder for the unit:
-
-```sh
-mkdir -p ~/silvering/units/PROFILE ~/silvering/apps
-chmod 700 ~/silvering ~/silvering/units ~/silvering/units/PROFILE
-```
-
-Copy the three files into it from the flashing computer (`BUILD_HOST` is the
-build host's name or address):
-
-```powershell
-scp "$unit\system.tar" "$unit\ramdisk.tar" "$unit\SHA256SUMS" BUILD_HOST:silvering/units/PROFILE/
-```
-
-On the build host, check that both copies arrived as they were made, then
-unpack the ramdisk:
-
-```sh
-cd ~/silvering/units/PROFILE
-sha256sum -c SHA256SUMS
-mkdir ramdisk
-tar -xf ramdisk.tar -C ramdisk
-```
-
-**Expected:** `ramdisk.tar: OK` and `system.tar: OK`. Anything else: copy
-them again with `scp`.
+answers 409). Exit 3: **Stop**. Stage 6 sends them to the build host.
 
 ## 5. Prepare the build host
 
 Build on the same commit as the flashing computer's checkout: the image
 carries that commit in its fingerprint, and the recipe's manifest pins the
-sources. On the flashing computer:
+sources. The build stage refuses a build host at another commit. On the
+flashing computer:
 
 ```powershell
 git rev-parse HEAD
 ```
 
 On the build host, check out that commit (`COMMIT`, the full hash just
-printed), outside `~/silvering`, and fetch the sources (Qualcomm's public
+printed) in `~/mirror-repurpose`, and fetch the sources (Qualcomm's public
 CAF release `LA.BR.1.2.7-01010-8x16.0`, which the factory image was built
-from):
+from) into `~/silvering/src`:
 
 ```sh
 git clone https://github.com/TimStewartJ/lululemon-mirror-repurpose.git ~/mirror-repurpose
@@ -208,7 +185,8 @@ cd silvering
 ./sync.sh
 ```
 
-`git rev-parse HEAD` must print `COMMIT` again.
+`git rev-parse HEAD` must print `COMMIT` again. (Other folders: give
+`build` `--checkout` and `--root`.)
 
 On the flashing computer, build Mirror Home and the OTA supervisor with your
 release key:
@@ -222,67 +200,66 @@ The first `build-supervisor` makes `.secrets\mirror-ota-bootstrap.txt`;
 later builds reuse it. Back it up privately: setting up OTA after the flash
 (stage 12) needs the one your image's supervisor was built with. The
 supervisor must be 1.4.1 or later; older ones refuse updates on Silvering.
-
-Copy both apps to the build host under the names the build looks for:
-
-```powershell
-scp .\android\mirror-home\build\outputs\apk\release\mirror-home-release.apk BUILD_HOST:silvering/apps/MirrorHome.apk
-scp .\android\ota-updater\build\outputs\apk\release\ota-updater-release.apk BUILD_HOST:silvering/apps/MirrorUpdater.apk
-```
+The build stage takes both apps from where these commands leave them
+(`--mirror-home` and `--updater` name others).
 
 ## 6. Build the image
 
 First a test image, to learn which of the unit's files it cannot have:
 
-```sh
-cd ~/mirror-repurpose/silvering
-SYSTEM_TAR=~/silvering/units/PROFILE/system.tar ALLOW_UNREAD=1 ./build.sh
+```powershell
+python tools\install.py build --host BUILD_HOST --unit $unit
 ```
 
-The first build makes this host's signing keys in `~/silvering/keys`. **Back
-them up now**, private keys and certificates together. Every later system
-image for this unit must carry the same platform key; with another key,
-`userdata` has to be erased again. The build log (in `~/silvering/logs/`)
-shows `verified signers of N apps`, then names the image's folder as
-`/images/TEST_IMAGE`, which is `~/silvering/images/TEST_IMAGE` on the host.
-It holds `system.img`, `system.img.sha256` and `unit.json`.
+It checks the two copies against `SHA256SUMS` again and reads which kernel
+the unit's Wi-Fi module (`/system/lib/modules/wlan.ko`) was built for, which
+names the board profile (`PROFILE`); a kernel no profile names is a Stop.
+On the build host it checks the checkout (at this commit, `silvering/`
+as committed) and the sources, and makes the private folder
+`~/silvering/units/PROFILE`, which, like `~/silvering`, only you may read. It
+sends what the build host does not already hold, by `scp`: the two copies,
+`SHA256SUMS`, and the apps as `~/silvering/apps/MirrorHome.apk` and
+`MirrorUpdater.apk`. Each file must arrive with this computer's sha256
+before it replaces the one there. It unpacks the ramdisk to
+`~/silvering/units/PROFILE/ramdisk` (stage 9 needs its `file_contexts`),
+then runs `silvering/build.sh` with every unread file allowed, showing its
+output.
 
-**Never write this test image.** List what the unit would lose: files the
-transfer could not read, which are either absent from the image or carried
-in the build's own version:
+The first build makes the build host's signing keys in `~/silvering/keys`.
+**Back them up now**, private keys and certificates together. Every later
+system image for this unit must carry the same platform key; with another
+key, `userdata` has to be erased again.
 
-```sh
-python3 - ~/silvering/images/TEST_IMAGE/unit.json <<'EOF'
-import json, sys
-unit = json.load(open(sys.argv[1]))
-for path, reason in unit["unread"] + unit["unreadBuildCopy"]:
-    print(path)
-EOF
+**Expected:** exit 0, `Built a TEST image` and its folder name (in
+`~/silvering/images` on the build host), and `unread-proposed.txt` in
+`$unit`. Exit 1: run it again (another build was running, a file did not
+arrive whole, or the build host could not be reached). Exit 3: **Stop**;
+when the build itself failed, its log on the build host is named.
+
+**Never write this test image.** `unread-proposed.txt` lists what the unit
+would lose: files the transfer could not read, which are either absent from
+the image or carried in the build's own version. On the project's unit this
+lists 65 files, among them `qseecomd` (TrustZone), `time_daemon` (the
+clock), and `rmt_storage` and `tftp_server` (the modem's storage). Neither
+Mirror Home nor `adb` may read them under the factory policy, and once
+`system` is written they are gone. What Silvering lacks without them is not
+known until it runs. Decide whether to go on without them. **Stop** if not.
+
+If you go on, save that list as `unread-approved.txt` and build the image
+you will write:
+
+```powershell
+Copy-Item "$unit\unread-proposed.txt" "$unit\unread-approved.txt"
+python tools\install.py build --host BUILD_HOST --unit $unit --approved "$unit\unread-approved.txt"
 ```
 
-On the project's unit this lists 65 files, among them `qseecomd`
-(TrustZone), `time_daemon` (the clock), and `rmt_storage` and `tftp_server`
-(the modem's storage). Neither Mirror Home nor `adb` may read them under the
-factory policy, and once `system` is written they are gone. What Silvering
-lacks without them is not known until it runs. Decide whether to go on
-without them. **Stop** if not.
+It sends the list as `~/silvering/units/PROFILE/unread-approved.txt`. The
+build refuses unless the files it could not read are exactly the ones
+listed, and the installer checks the image's own list again.
+**Expected:** exit 0, `Built the image to write`, its folder (`IMAGE`) and
+its `system.img` sha256. Note both: that folder, and only that one, holds
+the image you will write.
 
-If you go on, save that list, one path per line, as
-`~/silvering/units/PROFILE/unread-approved.txt`, and build the image you will
-write:
-
-```sh
-SYSTEM_TAR=~/silvering/units/PROFILE/system.tar \
-    ALLOW_UNREAD=~/silvering/units/PROFILE/unread-approved.txt ./build.sh
-```
-
-The build refuses unless the files it could not read are exactly the ones
-listed. Its log names a new folder, `/images/IMAGE`; that one, and only
-that one, holds the image you will write. Note its hash:
-
-```sh
-cat ~/silvering/images/IMAGE/system.img.sha256
-```
 
 ## 7. Check the image on the flashing computer
 
@@ -562,6 +539,6 @@ hand, and the installer will take them over:
 - `plan` and `flash` check the image's profile and that the unit was seen
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
-- Moving the copies to the build host (stage 4) and building the image
-  (stages 5 and 6) are commands you run yourself.
+- Preparing the build host (stage 5), copying the image back (stage 7)
+  and building `userdata.img` (stage 9) are commands you run yourself.
 - Stage 8's storage check, stage 12 and stage 13.
