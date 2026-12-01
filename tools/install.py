@@ -1076,7 +1076,7 @@ BUILD_HOST = re.compile(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}"
 # A folder on the build host: under ~ or absolute, plain names only, so that no shell or scp reads more into it.
 REMOTE_FOLDER = re.compile(r"(?:~|~/[A-Za-z0-9._/-]*|/[A-Za-z0-9._/-]*)")
 IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-INCOMING = re.compile(r"/[A-Za-z0-9._/-]*/incoming\.[A-Za-z0-9]{8}")
+INCOMING = re.compile(r"/[A-Za-z0-9._/-]*/\.incoming/run\.[A-Za-z0-9]{8}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 BUILD_MARK = "MIRROR-BUILD "
 SSH_OPTIONS = ("-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4")
@@ -1094,16 +1094,30 @@ home() {
         *) printf '%s' "$1" ;;
     esac
 }
-# The unit's folder, as a physical path in no git work tree, reached through no link.
-unit_folder() {
-    [ ! -L "$root/units" ] && [ ! -L "$root/units/$profile" ] || stop "$root/units/$profile must not be a link"
-    unit=$(cd "$root/units/$profile" 2>/dev/null && pwd -P) || again "cannot enter $root/units/$profile"
-    above=$unit
+# Refuses a folder whose physical path (that of its nearest folder that exists) lies in a git work tree: the
+# unit's files, the images made from them and the keys must never be where git may add them.
+outside_work_trees() {
+    above=$1
+    while [ ! -d "$above" ]; do above=$(dirname "$above"); done
+    above=$(cd "$above" 2>/dev/null && pwd -P) || again "cannot enter $1"
     while :; do
-        [ -e "$above/.git" ] && stop "$unit is inside a git work tree ($above): keep the unit's files out of it"
+        [ -e "$above/.git" ] && stop "$1 is inside a git work tree ($above): keep the unit's files, images and keys out of it"
         [ "$above" = / ] && break
         above=$(dirname "$above")
     done
+}
+# The unit's folder, as a physical path in no git work tree, reached through no link; the images and keys
+# folders (made if missing) in none either. The keys must be named by a full path: build.sh runs from a work tree.
+private_folders() {
+    [ ! -L "$root/units" ] && [ ! -L "$root/units/$profile" ] || stop "$root/units/$profile must not be a link"
+    unit=$(cd "$root/units/$profile" 2>/dev/null && pwd -P) || again "cannot enter $root/units/$profile"
+    outside_work_trees "$unit"
+    keys=${SILVERING_KEYS:-$root/keys}
+    case $keys in /*) ;; *) stop "SILVERING_KEYS=$keys: name the keys' folder by its full path" ;; esac
+    outside_work_trees "$root/images"
+    outside_work_trees "$keys"
+    mkdir -p "$root/images" "$keys" || again "cannot make $root/images or $keys"
+    keys=$(cd "$keys" && pwd -P)
 }
 """
 
@@ -1121,6 +1135,10 @@ esac
 case $root in /*) ;; *) stop "$root is not a full path" ;; esac
 head=$(git -C "$checkout" rev-parse HEAD 2>/dev/null) || stop "$checkout is not a git checkout: clone the repository there (stage 5)"
 [ "$head" = "$commit" ] || stop "the build host's checkout $checkout is at $head, this computer's at $commit: check out $commit there and run sync.sh (stage 5)"
+# sync.sh (with the manifest) and userdata.sh run from the checkout itself (stages 5 and 9).
+changes=$(git -C "$checkout" status --porcelain --untracked-files=all --ignored -- silvering/manifest silvering/sync.sh \
+    silvering/userdata.sh) || stop "git cannot read $checkout"
+[ -z "$changes" ] || stop "silvering/manifest, sync.sh or userdata.sh in $checkout differ from the commit: put them back (git status), then run sync.sh again"
 [ -d "$root/src/.repo" ] || stop "no sources in $root/src: run silvering/sync.sh (stage 5)"
 case "$(cd "$root" && pwd -P)/" in
     "$(cd "$checkout" && pwd -P)/"*) stop "$root is inside the checkout $checkout: keep the unit's files out of it" ;;
@@ -1128,10 +1146,12 @@ esac
 umask 077
 [ ! -L "$root/units" ] && [ ! -L "$root/units/$profile" ] || stop "$root/units/$profile must not be a link"
 mkdir -p "$root/units/$profile" "$root/apps" || again "cannot make $root/units/$profile"
-unit_folder
+private_folders
 chmod 700 "$root" "$root/units" "$unit" || again "cannot make $unit private"
-find "$unit" -maxdepth 1 -name 'incoming.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null
-incoming=$(mktemp -d "$unit/incoming.XXXXXXXX") || again "cannot make a folder in $unit"
+# Each run's files arrive in a folder of their own; one a run left more than a day ago is removed.
+mkdir -p "$unit/.incoming" && [ ! -L "$unit/.incoming" ] || again "cannot make $unit/.incoming"
+find "$unit/.incoming" -mindepth 1 -maxdepth 1 -name 'run.????????' -mmin +1440 -exec rm -rf {} + 2>/dev/null
+incoming=$(mktemp -d "$unit/.incoming/run.XXXXXXXX") || again "cannot make a folder in $unit/.incoming"
 for file in "$unit/ramdisk.tar" "$unit/system.tar" "$unit/SHA256SUMS" "$unit/unread-approved.txt" \
         "$root/apps/MirrorHome.apk" "$root/apps/MirrorUpdater.apk"; do
     if [ -f "$file" ] && [ ! -L "$file" ]; then
@@ -1151,13 +1171,22 @@ BUILD_RUN = "main() {\n" + BUILD_HOST_COMMON + r"""
 set -u
 root=$(home "$1"); checkout=$(home "$2"); profile=$3; mode=$4; commit=$5; incoming=$6; shift 6
 umask 077
-unit_folder
-case ${incoming#"$unit"/} in
-    incoming.*/*|*/*) stop "$incoming is not this unit's folder for arriving files" ;;
-    incoming.*) ;;
+private_folders
+case ${incoming#"$unit"/.incoming/} in
+    */*) stop "$incoming is not this unit's folder for arriving files" ;;
+    run.????????) ;;
     *) stop "$incoming is not this unit's folder for arriving files" ;;
 esac
 [ -d "$incoming" ] && [ ! -L "$incoming" ] || again "$incoming is gone: run again"
+tree=
+cleanup() {
+    if [ -n "$tree" ]; then
+        git -C "$checkout" worktree remove --force "$tree" >/dev/null 2>&1
+        rm -rf "$tree"
+    fi
+    rm -rf "$incoming"
+}
+trap cleanup EXIT
 place() { case $1 in *.apk) printf '%s' "$root/apps/$1" ;; *) printf '%s' "$unit/$1" ;; esac; }
 case $mode in
     test) allow=1 ;;
@@ -1191,20 +1220,19 @@ tar -xf "$unit/ramdisk.tar" -C "$unit/ramdisk.new" || stop "the ramdisk copy doe
 { rm -rf "$unit/ramdisk" && mv -T "$unit/ramdisk.new" "$unit/ramdisk"; } || again "cannot put the ramdisk in place"
 mkdir -p "$root/worktrees" || again "cannot make $root/worktrees"
 tree=$(mktemp -d "$root/worktrees/build.XXXXXXXX") && rmdir "$tree" || again "cannot make a work tree folder"
-trap 'git -C "$checkout" worktree remove --force "$tree" >/dev/null 2>&1; rm -rf "$tree"' EXIT
 git -C "$checkout" worktree add -q --detach "$tree" "$commit" >/dev/null 2>&1 \
     || again "git cannot make a work tree of $commit from $checkout"
 [ "$(git -C "$tree" rev-parse HEAD)" = "$commit" ] || stop "the work tree is not at $commit"
 output=$(mktemp) || again "no temporary file on the build host"
-( cd "$tree/silvering" && SILVERING_LOCK_FD=9 SILVERING_ROOT=$root SYSTEM_TAR=$unit/system.tar ALLOW_UNREAD=$allow \
-    bash ./build.sh ) 2>&1 | tee "$output"
+( cd "$tree/silvering" && SILVERING_LOCK_FD=9 SILVERING_ROOT=$root SILVERING_KEYS=$keys SYSTEM_TAR=$unit/system.tar \
+    ALLOW_UNREAD=$allow bash ./build.sh ) 2>&1 | tee "$output"
 code=${PIPESTATUS[0]}
 log=$(sed -n 's/^building .*; log: \(.*\)$/\1/p' "$output" | tail -n 1)
 image=$(sed -n 's|^system\.img: /images/\([A-Za-z0-9._-]*\) (.*|\1|p' "$output" | tail -n 1)
 busy=$(grep -c '^another build is running' "$output")
 rm -f "$output"
 say log "$log"
-say keys "${SILVERING_KEYS:-$root/keys}"
+say keys "$keys"
 if [ "$code" -ne 0 ]; then
     [ "$busy" -eq 0 ] || again "another build is running in $root: run again once it ends"
     stop "the build failed (exit $code); read its log: ${log:-none}"
@@ -1331,13 +1359,18 @@ def build_profile(kernel: dict, profiles: list[dict]) -> dict:
     return profile
 
 
-def app_identity(path: pathlib.Path) -> tuple[str, str]:
-    """An app's package and version name, as the Android SDK's aapt reads them."""
+def app_identity(path: pathlib.Path) -> tuple[str, str, tuple[str, ...]]:
+    """An app's package and version name, as the Android SDK's aapt reads them, and the sha256 of each
+    certificate it is signed with, once apksigner has verified the signatures."""
     import mirrorctl
     try:
-        return mirrorctl.apk_package_and_version(path)
+        package, version = mirrorctl.apk_package_and_version(path)
+        printed = mirrorctl.run([str(mirrorctl.find_build_tool("apksigner")), "verify", "--print-certs", str(path)])
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-        raise BuildStop(f"the Android SDK's aapt could not read {path}: {error}") from None
+        raise BuildStop(f"the Android SDK's aapt or apksigner could not read {path}: {error}") from None
+    signers = tuple(sorted({digest.lower() for digest in
+                            re.findall(r"certificate SHA-256 digest: ([0-9a-fA-F]{64})", printed)}))
+    return package, version, signers
 
 
 def app_bytes(path: pathlib.Path) -> bytes:
@@ -1348,19 +1381,23 @@ def app_bytes(path: pathlib.Path) -> bytes:
     return path.read_bytes()
 
 
-def checked_app(name: str, path: pathlib.Path, shown: pathlib.Path) -> None:
-    """Whether the app at PATH (a private copy of SHOWN) is the package NAME must be, recent enough."""
+def checked_app(name: str, path: pathlib.Path, shown: pathlib.Path) -> tuple[str, ...]:
+    """Whether the app at PATH (a private copy of SHOWN) is the package NAME must be, a release recent enough,
+    signed; returns its signers."""
     if not zipfile.is_zipfile(path):
         raise BuildStop(f"{shown} is not an Android app, so it cannot be {name}")
     package, oldest = APP_PACKAGES[name]
-    found, version = app_identity(path)
+    found, version, signers = app_identity(path)
+    if not signers:
+        raise BuildStop(f"{shown} is not signed, so it cannot be {name}")
     if found != package:
         raise BuildStop(f"{shown} is {safe(found)}, not {package}, so it cannot be {name}")
     if oldest is not None:
-        numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+        numbers = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
         if not numbers or tuple(map(int, numbers.groups())) < oldest:
-            raise BuildStop(f"{shown} is {package} {safe(version)}; Silvering needs "
+            raise BuildStop(f"{shown} is {package} {safe(version)}; Silvering needs a release "
                             f"{'.'.join(map(str, oldest))} or later (stage 5)")
+    return signers
 
 
 def read_list(path: pathlib.Path) -> list[str]:
@@ -1464,8 +1501,11 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
                     stream.write(data)
                 files[name] = pathlib.Path(staging) / name
                 sums[name] = hashlib.sha256(data).hexdigest()
-            for name, path in apps.items():
-                checked_app(name, files[name], path)
+            signers = {name: checked_app(name, files[name], path) for name, path in apps.items()}
+            if len(set(signers.values())) != 1:
+                raise BuildStop("Mirror Home and the OTA supervisor are signed with different keys, and the "
+                                "supervisor updates only a Mirror Home signed as it is: build both with your "
+                                "release key (stage 5)")
             progress(f"Checking the build host (checkout {checkout} at {commit[:12]}, folder {root})")
             code, marks = run(BUILD_PREPARE, [root, checkout, profile, commit])
             host_answer(code, marks, "be checked")
