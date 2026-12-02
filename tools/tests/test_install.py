@@ -3240,17 +3240,24 @@ USERDATA_TEST_BLOCKS = 64
 USERDATA_TEST_SIZE = USERDATA_TEST_BLOCKS * BLOCK + install.CRYPT_FOOTER
 
 
-def userdata_image(key=None, usb=install.USB_CONFIG, key_mode=0o640, blocks=USERDATA_TEST_BLOCKS) -> bytes:
-    """A sparse userdata.img as userdata.sh makes it: /misc/adb/adb_keys and /property/persist.sys.usb.config."""
+def userdata_image(key=None, usb=install.USB_CONFIG, key_mode=0o640, blocks=USERDATA_TEST_BLOCKS, key_label=None,
+                   extra=False) -> bytes:
+    """A sparse userdata.img as userdata.sh makes it: /misc/adb/adb_keys and /property/persist.sys.usb.config,
+    owned and labelled as the board makes them; ``extra`` adds a file userdata.sh never writes."""
+    data, adb, prop = ("u:object_r:system_data_file:s0", "u:object_r:adb_keys_file:s0",
+                       "u:object_r:property_data_file:s0")
     image = test_ext4image.Builder(blocks=blocks)
-    image.directory(2, 2, 2, [("lost+found", 11), ("misc", 12), ("property", 15)])
-    image.directory(11, 11, 2, [], mode=0o40700)
-    image.directory(12, 12, 2, [("adb", 13)], mode=0o41771, uid=1000, gid=9998)
-    image.directory(13, 13, 12, [("adb_keys", 14)], mode=0o42750, uid=1000, gid=2000)
+    image.directory(2, 2, 2, [("lost+found", 11), ("misc", 12), ("property", 15)] + ([("x", 17)] if extra else []),
+                    label=data)
+    image.directory(11, 11, 2, [], mode=0o40700, label=data)
+    image.directory(12, 12, 2, [("adb", 13)], mode=0o41771, uid=1000, gid=9998, label=data)
+    image.directory(13, 13, 12, [("adb_keys", 14)], mode=0o42750, uid=1000, gid=2000, label=adb)
     image.file(14, install.adb_key_line_text(adb_key()) if key is None else key, mode=0o100000 | key_mode,
-               uid=1000, gid=2000)
-    image.directory(15, 15, 2, [("persist.sys.usb.config", 16)], mode=0o40700)
-    image.file(16, usb, mode=0o100600)
+               uid=1000, gid=2000, label=key_label or adb)
+    image.directory(15, 15, 2, [("persist.sys.usb.config", 16)], mode=0o40700, label=prop)
+    image.file(16, usb, mode=0o100600, label=prop)
+    if extra:
+        image.file(17, b"x", label=data)
     return encode_sparse(image.image(), BLOCK)
 
 
@@ -3313,7 +3320,10 @@ class Userdata(unittest.TestCase):
         cases = (
             ("another key", userdata_image(key=install.adb_key_line_text(adb_key(low=0x12345679))), None,
              install.STOP, "not this computer's ADB key"),
-            ("another mode", userdata_image(key_mode=0o644), None, install.STOP, "not 1000:2000 0640"),
+            ("another mode", userdata_image(key_mode=0o644), None, install.STOP, "not 1000:2000 100640"),
+            ("another label", userdata_image(key_label="u:object_r:system_data_file:s0"), None, install.STOP,
+             "labelled u:object_r:system_data_file:s0, not u:object_r:adb_keys_file:s0"),
+            ("another file", userdata_image(extra=True), None, install.STOP, "not hold exactly what"),
             ("another USB setting", userdata_image(usb=b"adb"), None, install.STOP, "not mtp,adb"),
             ("another partition", userdata_image(blocks=USERDATA_TEST_BLOCKS - 1), None, install.STOP,
              "not the 262144 bytes"),
@@ -3328,6 +3338,53 @@ class Userdata(unittest.TestCase):
                 self.assertEqual(sorted(entry.name for entry in self.images.iterdir()),
                                  ["system.img", "system.img.sha256"])
                 self.assertEqual(self.calls[-1][0], install.USERDATA_CLEAN)
+
+    def test_only_a_run_folder_it_named_is_fetched_or_removed_and_nothing_replaces_a_userdata_img(self):
+        self.REMOTE = "/home/owner/silvering/userdata/run.Ab/../.."
+        result = self.make()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertEqual([script for script, _ in self.calls], [install.USERDATA_RUN])
+        self.REMOTE = Userdata.REMOTE
+        fetch = self.fetch
+
+        def another_run_first(paths, target):
+            (self.images / "userdata.img").write_bytes(b"another run's")
+            return fetch(paths, target)
+
+        self.fetch = another_run_first
+        result = self.make()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertIn("gained a userdata.img", result["problem"])
+        self.assertEqual((self.images / "userdata.img").read_bytes(), b"another run's")
+        self.assertFalse((self.images / "userdata.img.sha256").exists())
+        (self.images / "userdata.img").unlink()
+        self.fetch, real_place = fetch, install.place_new
+
+        def second_fails(source, target):
+            if target.name.endswith(".sha256"):
+                raise OSError("disk full")
+            real_place(source, target)
+
+        with unittest.mock.patch.object(install, "place_new", side_effect=second_fails):
+            result = self.make()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertEqual(sorted(entry.name for entry in self.images.iterdir()), ["system.img", "system.img.sha256"])
+
+    def test_a_system_img_replaced_while_userdata_is_made_for_it_keeps_nothing(self):
+        run_script = self.run_script
+
+        def replacing(script, arguments):
+            if script == install.USERDATA_RUN:
+                other = system_image(blocks=33)
+                (self.images / "system.img").write_bytes(other)
+                (self.images / "system.img.sha256").write_text(f"{hashlib.sha256(other).hexdigest()}  system.img\n")
+            return run_script(script, arguments)
+
+        self.run_script = replacing
+        result = self.make()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertIn("system.img in", result["problem"])
+        self.assertFalse((self.images / "userdata.img").exists())
 
     def test_nothing_reaches_the_build_host_without_a_size_a_key_and_a_checked_system_img(self):
         not_a_key = self.base / "not-a-key.pub"
@@ -3476,6 +3533,25 @@ class UserdataHost(unittest.TestCase):
         self.assertIn("a build is running", result["problem"])
         self.assertEqual(list((self.root / "userdata").iterdir()), [])
         self.assertEqual(sorted(entry.name for entry in self.images.iterdir()), ["system.img", "system.img.sha256"])
+
+    def test_the_cleanup_removes_only_a_run_folder_and_a_linked_lock_is_refused(self):
+        runner = install.ssh_runner("ssh", "host", self.shown.append)
+        keep = self.root / "userdata" / "keep"
+        keep.mkdir(parents=True)
+        for crafted in (f"{self.root}/userdata/run.ab/../keep", f"{self.root}/userdata/run.Abcd1234/..",
+                        f"{self.root}/userdata/../userdata/keep", f"{self.root}/other/run.Abcd1234"):
+            code, marks = runner(install.USERDATA_CLEAN, [str(self.root), crafted])
+            self.assertEqual((code, marks[0][0]), (3, "stop"), crafted)
+        self.assertTrue(keep.is_dir())
+        run = self.root / "userdata" / "run.Abcd1234"
+        run.mkdir()
+        self.assertEqual(runner(install.USERDATA_CLEAN, [str(self.root), str(run)]), (0, []))
+        self.assertFalse(run.exists())
+        (self.root / "build.lock").symlink_to(self.base / "elsewhere.lock")
+        result = self.make()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("build.lock must not be a link", result["problem"])
+        self.assertFalse((self.base / "elsewhere.lock").exists())
 
 
 if __name__ == "__main__":

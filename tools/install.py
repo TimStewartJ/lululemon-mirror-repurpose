@@ -1716,12 +1716,19 @@ MADE = "made"
 USERDATA_EXIT = {MADE: 0, AGAIN: 1, STOP: 3}
 DEFAULT_ADB_KEY = pathlib.Path.home() / ".android" / "adbkey.pub"
 MAX_KEY_FILE = 4096
+MAX_DATA_FILE = 1 << 16
 RUN_FOLDER = re.compile(r"/[A-Za-z0-9._/-]*/userdata/run\.[A-Za-z0-9]{8}")
 USERDATA_PARTS = ("userdata.img", "userdata.img.sha256")
-# What userdata.sh puts in the new userdata, by path under /data, with the owner, group and mode the board's
-# init.rc gives each; read back from the image before it is kept.
-USERDATA_FILES = {"misc/adb/adb_keys": (1000, 2000, 0o640),
-                  "property/persist.sys.usb.config": (0, 0, 0o600)}
+# Everything userdata.sh puts in the new userdata (paths under /data), as the board's init.rc owns and the
+# unit's file_contexts labels each: type and mode, owner, group, SELinux type. Read back from the image
+# before it is kept; adbd reads the key only through these labels, and the unit has no screen to fall back on.
+USERDATA_TREE = {"": (0o40755, 0, 0, "system_data_file"),
+                 "lost+found": (0o40700, 0, 0, "system_data_file"),
+                 "misc": (0o41771, 1000, 9998, "system_data_file"),
+                 "misc/adb": (0o42750, 1000, 2000, "adb_keys_file"),
+                 "misc/adb/adb_keys": (0o100640, 1000, 2000, "adb_keys_file"),
+                 "property": (0o40700, 0, 0, "property_data_file"),
+                 "property/persist.sys.usb.config": (0o100600, 0, 0, "property_data_file")}
 USB_CONFIG = b"mtp,adb"
 
 Fetcher = Callable[[list[str], pathlib.Path], int]
@@ -1744,12 +1751,19 @@ git -C "$checkout" cat-file -e "$commit^{commit}" 2>/dev/null \
     || stop "the build host's checkout $checkout lacks this computer's commit $commit: fetch it there (git -C $checkout fetch)"
 [ -d "$root/src/.repo" ] || stop "no sources in $root/src: run silvering/sync.sh (stage 5)"
 umask 077
-[ -d "$root/images" ] && [ ! -L "$root/images" ] || stop "$root/images holds no images: build the image first (stage 6)"
+# None of the folders this run writes in, nor the lock, may lead elsewhere through a link.
+for path in "$root/images" "$root/userdata" "$root/worktrees" "$root/build.lock"; do
+    [ ! -L "$path" ] || stop "$path must not be a link"
+done
+[ -d "$root/images" ] || stop "$root/images holds no images: build the image first (stage 6)"
 outside_work_trees "$root/images"
 outside_work_trees "$root/userdata"
+# The lock first, so that no build replaces the image or its labels while they are found and used.
+exec 9>>"$root/build.lock" || again "cannot open $root/build.lock"
+flock -n 9 || again "a build is running in $root: run again once it ends"
 found=
 for sums in "$root"/images/*/system.img.sha256; do
-    [ -f "$sums" ] && [ ! -L "$sums" ] || continue
+    [ -f "$sums" ] && [ ! -L "$sums" ] && [ ! -L "${sums%/*}" ] || continue
     set -f
     set -- $(head -c 1024 "$sums")
     set +f
@@ -1765,10 +1779,7 @@ contexts=$found/file_contexts
 [ -f "$contexts" ] && [ ! -L "$contexts" ] \
     || stop "$found holds no file_contexts beside system.img (an image built before the installer's build stage): build it again with build --approved (stage 6)"
 say image "$found"
-exec 9>"$root/build.lock"
-flock -n 9 || again "a build is running in $root: run again once it ends"
-[ ! -L "$root/userdata" ] && mkdir -p "$root/userdata" "$root/worktrees" && chmod 700 "$root/userdata" \
-    || again "cannot make $root/userdata"
+mkdir -p "$root/userdata" "$root/worktrees" && chmod 700 "$root/userdata" || again "cannot make $root/userdata"
 find "$root/userdata" -mindepth 1 -maxdepth 1 -name 'run.????????' -mmin +1440 -exec rm -rf {} + 2>/dev/null
 run=$(mktemp -d "$root/userdata/run.XXXXXXXX") || again "cannot make a folder in $root/userdata"
 tree=
@@ -1801,10 +1812,14 @@ main "$@" </dev/null
 
 USERDATA_CLEAN = "main() {\n" + BUILD_HOST_COMMON + r"""
 root=$(home "$1"); run=$2
-case $run in
-    "$root"/userdata/run.????????) rm -rf "$run" ;;
+# Only a folder USERDATA_RUN made: run. and eight letters or digits (no /), straight under $root/userdata.
+case ${run#"$root"/userdata/} in
+    run.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;;
     *) stop "$run is not a userdata run folder" ;;
 esac
+[ "${run%/*}" = "$root/userdata" ] && [ ! -L "$root/userdata" ] && [ ! -L "$run" ] \
+    || stop "$run is not a userdata run folder"
+rm -rf "$run" || again "cannot remove $run"
 }
 main "$@" </dev/null
 """
@@ -1875,29 +1890,35 @@ def partition_bytes(text: str) -> int:
     return size
 
 
-def userdata_files(image: pathlib.Path) -> dict[str, tuple[dict, bytes]]:
-    """The files userdata.sh puts in a userdata image (USERDATA_FILES), each with its inode and bytes; raises
-    ValueError when one is missing or is not a plain file."""
+def userdata_tree(image: pathlib.Path) -> dict[str, tuple[int, int, int, str | None, bytes | None]]:
+    """Every entry of a userdata image's file system (paths under /data, "" for /data itself): its type and
+    mode, owner, group, SELinux label and, for a file, its bytes. Raises ValueError when it cannot be read or
+    holds more than userdata.sh ever puts there."""
     found = {}
     with image.open("rb") as stream:
         file_system = ext4image.Ext4(ext4image.Unpacked(stream, os.fstat(stream.fileno()).st_size))
-        for path in USERDATA_FILES:
-            inode = file_system.inode(ext4image.ROOT_INODE)
-            for part in path.split("/"):
-                if not stat.S_ISDIR(inode["mode"]):
-                    raise ValueError(f"/data/{path} is not reached through folders")
-                numbers = [number for name, number in file_system.directory(inode) if name == part.encode()]
-                if len(numbers) != 1:
-                    raise ValueError(f"it holds no /data/{path}" if not numbers else f"it holds /data/{path} twice")
-                inode = file_system.inode(numbers[0])
-            if not stat.S_ISREG(inode["mode"]) or inode["size"] > MAX_KEY_FILE:
-                raise ValueError(f"/data/{path} is not a small file")
-            found[path] = (inode, b"".join(file_system.data(inode)))
+        pending = [("", file_system.inode(ext4image.ROOT_INODE))]
+        while pending:
+            path, inode = pending.pop()
+            if len(found) >= 4 * len(USERDATA_TREE):
+                raise ValueError("it holds more than userdata.sh puts in it")
+            label = file_system.attributes(inode).get((ext4image.SELINUX_INDEX, ext4image.SELINUX_NAME))
+            data = None
+            if stat.S_ISDIR(inode["mode"]):
+                pending += [(f"{path}/{name.decode('utf-8', 'replace')}".lstrip("/"), file_system.inode(number))
+                            for name, number in file_system.directory(inode)]
+            elif stat.S_ISREG(inode["mode"]):
+                if inode["size"] > MAX_DATA_FILE:
+                    raise ValueError(f"/data/{path} is larger than userdata.sh writes")
+                data = b"".join(file_system.data(inode))
+            found[path] = (inode["mode"], inode["uid"], inode["gid"],
+                           label.decode("ascii", "replace") if label is not None else None, data)
     return found
 
 
 def check_userdata(image: pathlib.Path, hash_file: pathlib.Path, sha256: str, size: int, key_line: bytes) -> dict:
-    """Whether a fetched userdata image is the one the build host made, for this partition, with this key."""
+    """Whether a fetched userdata image is the one the build host made, for this partition, with this key, and
+    holds only what userdata.sh puts there, owned and labelled as the board's init.rc and file_contexts make it."""
     try:
         checked = check_image(image, hash_file)
     except ValueError as error:
@@ -1913,19 +1934,36 @@ def check_userdata(image: pathlib.Path, hash_file: pathlib.Path, sha256: str, si
                         f"bytes a {size}-byte partition takes: the build host's userdata.sh is not this "
                         "computer's")
     try:
-        files = userdata_files(image)
+        tree = userdata_tree(image)
     except ValueError as error:
         raise BuildStop(f"userdata.img cannot be read as userdata.sh makes it: {error}") from None
-    expected = {"misc/adb/adb_keys": key_line, "property/persist.sys.usb.config": USB_CONFIG}
-    for path, (inode, data) in files.items():
-        uid, gid, mode = USERDATA_FILES[path]
-        if (inode["uid"], inode["gid"], stat.S_IMODE(inode["mode"])) != (uid, gid, mode):
-            raise BuildStop(f"/data/{path} in userdata.img is {inode['uid']}:{inode['gid']} "
-                            f"{stat.S_IMODE(inode['mode']):04o}, not {uid}:{gid} {mode:04o}")
-        if data != expected[path]:
-            raise BuildStop(f"/data/{path} in userdata.img is not "
+    if sorted(tree) != sorted(USERDATA_TREE):
+        others = sorted(set(tree) ^ set(USERDATA_TREE))
+        raise BuildStop("userdata.img does not hold exactly what userdata.sh puts in it: "
+                        + ", ".join(f"/data/{path}".rstrip("/") for path in others))
+    contents = {"misc/adb/adb_keys": key_line, "property/persist.sys.usb.config": USB_CONFIG}
+    for path, (mode, uid, gid, kind) in USERDATA_TREE.items():
+        found_mode, found_uid, found_gid, label, data = tree[path]
+        shown = f"/data/{path}".rstrip("/")
+        if (found_mode, found_uid, found_gid) != (mode, uid, gid):
+            raise BuildStop(f"{shown} in userdata.img is {found_uid}:{found_gid} {found_mode:o}, not "
+                            f"{uid}:{gid} {mode:o}")
+        if label != f"u:object_r:{kind}:s0\0":
+            raise BuildStop(f"{shown} in userdata.img is labelled {safe((label or 'nothing').rstrip(chr(0)))}, "
+                            f"not u:object_r:{kind}:s0: adbd could not read the key")
+        if path in contents and data != contents[path]:
+            raise BuildStop(f"{shown} in userdata.img is not "
                             + ("this computer's ADB key" if path.endswith("adb_keys") else USB_CONFIG.decode()))
     return checked
+
+
+def place_new(source: pathlib.Path, target: pathlib.Path) -> None:
+    """Moves SOURCE to TARGET only if nothing is there yet (FileExistsError otherwise): never replaces a file."""
+    if os.name == "nt":
+        os.rename(source, target)  # Windows' rename never replaces an existing file
+    else:
+        os.link(source, target)
+        os.unlink(source)
 
 
 def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, checkout: str, size_text: str,
@@ -1934,7 +1972,7 @@ def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, 
     file_contexts beside the image folder that holds this folder's system.img, fetches it and its sha256 into
     the folder once both are checked, and removes the build host's copy."""
     result = {"verdict": MADE, "problem": None, "image": None, "sha256": None, "partitionBytes": None,
-              "fileSystemBytes": None}
+              "fileSystemBytes": None, "hostCopy": None}
     remote = None
     try:
         if not folder.is_dir():
@@ -1956,15 +1994,18 @@ def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, 
                  f"{system['sha256'][:12]}..., commit {commit[:12]})")
         code, marks = run(USERDATA_RUN, [root, checkout, commit, system["sha256"], f"{size:#x}",
                                          base64.b64encode(raw).decode("ascii")])
+        named = None
         for kind, text in marks:
             if kind == "image":
                 result["image"] = text
             elif kind == "result":
-                remote = text
+                named = text
+        # Only a run folder of the form USERDATA_RUN makes is ever fetched from or removed.
+        if named is not None and RUN_FOLDER.fullmatch(named) and ".." not in named.split("/"):
+            remote = named
         host_answer(code, marks, "build userdata.img")
         sha256 = next((text for kind, text in marks if kind == "sha256"), "")
-        if remote is None or not RUN_FOLDER.fullmatch(remote) or ".." in remote.split("/") \
-                or not SHA256.fullmatch(sha256):
+        if remote is None or not SHA256.fullmatch(sha256):
             raise RuntimeError("the build host made userdata.img but did not say where: run again")
         with tempfile.TemporaryDirectory(dir=folder, prefix=".userdata-") as staging:
             arrived = pathlib.Path(staging)
@@ -1976,10 +2017,25 @@ def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, 
                 raise RuntimeError("the fetch did not bring userdata.img and its .sha256 alone: run again")
             checked = check_userdata(arrived / USERDATA_PARTS[0], arrived / USERDATA_PARTS[1], sha256, size,
                                      key_line)
-            if any((folder / name).exists() for name in USERDATA_PARTS):
-                raise RuntimeError(f"{folder} gained a userdata.img while this ran: run again")
-            for name in USERDATA_PARTS:
-                os.replace(arrived / name, folder / name)
+            # The labels came from the image folder holding this system.img: it must still be the one here.
+            try:
+                same = identity((folder / "system.img").stat()) == system["identity"] \
+                    and recorded_hash(folder / "system.img.sha256", "system.img") == system["sha256"]
+            except (OSError, ValueError):
+                same = False
+            if not same:
+                raise RuntimeError(f"system.img in {folder} changed while userdata.img was made for it: run again")
+            placed = []
+            try:
+                for name in USERDATA_PARTS:
+                    place_new(arrived / name, folder / name)
+                    placed.append(name)
+            except BaseException as error:
+                for name in placed:
+                    (folder / name).unlink(missing_ok=True)
+                if isinstance(error, FileExistsError):
+                    raise RuntimeError(f"{folder} gained a userdata.img while this ran: run again") from None
+                raise
         result.update(sha256=checked["sha256"], fileSystemBytes=checked["fileSystemBytes"])
     except BuildStop as error:
         result.update(verdict=STOP, problem=str(error))
@@ -1988,9 +2044,10 @@ def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, 
     finally:
         if remote is not None:
             try:
-                run(USERDATA_CLEAN, [root, remote])
+                code, marks = run(USERDATA_CLEAN, [root, remote])
+                result["hostCopy"] = "removed" if code == 0 else remote
             except RuntimeError:
-                pass
+                result["hostCopy"] = remote
     return result
 
 
@@ -2024,11 +2081,14 @@ def remote_problems(host: str, root: str, checkout: str) -> list[str]:
 def print_userdata(result: dict, folder: pathlib.Path) -> None:
     if result["verdict"] != MADE:
         print(f"Userdata: {'STOP' if result['verdict'] == STOP else 'RUN AGAIN'}: {result['problem']}")
-        return
-    print(f"Made userdata.img for a {result['partitionBytes']}-byte userdata partition: {folder / 'userdata.img'}")
-    print(f"  sha256 {result['sha256']}; a {result['fileSystemBytes']}-byte file system holding this computer's "
-          f"ADB key, with the SELinux labels beside {result['image']}")
-    print("  Next: run plan again (stage 9).")
+    else:
+        print(f"Made userdata.img for a {result['partitionBytes']}-byte userdata partition: {folder / 'userdata.img'}")
+        print(f"  sha256 {result['sha256']}; a {result['fileSystemBytes']}-byte file system holding this computer's "
+              f"ADB key, with the SELinux labels beside {result['image']}")
+        print("  Next: run plan again (stage 9).")
+    if result["hostCopy"] not in (None, "removed"):
+        print(f"  The build host's copy in {result['hostCopy']} could not be removed; a later run removes it once "
+              "it is a day old.")
 
 
 def command_userdata(arguments: argparse.Namespace) -> int:
