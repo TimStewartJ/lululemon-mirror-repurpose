@@ -230,9 +230,9 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    --first-flash msm8916-g52cbf28` asks
    the bootloader exactly these two questions and nothing else, checks the
    fastboot client's version and the images (Before the cable, step 4), and
-   prints the `userdata.sh` command with the size in hex.
-4. **userdata image** from the size just read; copy and check it (Before the
-   cable, steps 3 and 4). Both images are on the flashing computer with
+   prints the `install.py userdata` command with the size in hex.
+4. **userdata image** from the size just read: that command, or by hand as
+   Before the cable, steps 3 and 4. Both images are on the flashing computer with
    matching hashes before anything is written: `install.py plan` answers
    `ready` (exit 0) only then, with a userdata file system that leaves the
    partition's last 16 KiB free, and lists the two writes below with the

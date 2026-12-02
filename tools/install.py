@@ -43,6 +43,21 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               unread file allowed; never to be written) and saves its list of
               unread files as unread-proposed.txt; with ``--approved LIST``, the
               image to write, which must lack exactly the files LIST names.
+    userdata  changes no unit: on the build host over SSH, userdata.img for
+              the unit's userdata partition (``--size``, as ``plan`` printed
+              it) holding this computer's ADB key (``--key``, default
+              ~/.android/adbkey.pub), so that Silvering trusts this computer
+              from its first boot (guide stage 9). The build host finds the
+              image folder holding the images folder's system.img by its
+              sha256 (hashed again) and labels the new file system with the
+              file_contexts `build` left there; under the build's lock it runs
+              silvering/userdata.sh from a new work tree of this computer's
+              commit. The image and its sha256 are fetched into the images
+              folder only once both check out: the hash the build host
+              printed, a whole ext4 file system exactly the size the
+              partition takes less its 16 KiB encryption footer, and inside
+              it this key and the USB setting, with the owners and modes
+              init.rc gives them. The build host's copy is removed.
     plan      reads only: the fastboot client's version, a folder holding
               only system.img, userdata.img and their sha256 files (each image
               hashed, walked chunk by chunk and checked to be ext4), and, with
@@ -130,11 +145,21 @@ arrive whole, or the copies differ from their SHA256SUMS (copy again); 3 Stop:
 no board profile names the copy's kernel, an app or the list cannot be used, the
 build host's checkout or sources are not as stage 5 leaves them, or the build
 failed or refused (its log is named).
+
+For userdata: 0 userdata.img and its sha256 are in the images folder; 1 run
+again: the build host could not be reached, a build was running, or the image
+did not arrive whole; 3 Stop: the size, the key or the images folder cannot be
+used (it holds no checked system.img, or a userdata.img already), no image
+folder on the build host holds that system.img with its file_contexts, the
+build host's checkout lacks this commit, or userdata.sh failed or made an
+image other than this computer's would.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import codecs
 import datetime
 import hashlib
@@ -1136,7 +1161,8 @@ esac
 case $root in /*) ;; *) stop "$root is not a full path" ;; esac
 head=$(git -C "$checkout" rev-parse HEAD 2>/dev/null) || stop "$checkout is not a git checkout: clone the repository there (stage 5)"
 [ "$head" = "$commit" ] || stop "the build host's checkout $checkout is at $head, this computer's at $commit: check out $commit there and run sync.sh (stage 5)"
-# sync.sh (with the manifest) and userdata.sh run from the checkout itself (stages 5 and 9).
+# sync.sh (with the manifest) runs from the checkout itself (stage 5); userdata.sh, check-ext4.sh and docker are
+# kept as committed too, as the guide has always asked.
 changes=$(git -C "$checkout" status --porcelain --untracked-files=all --ignored -- silvering/manifest silvering/sync.sh \
     silvering/userdata.sh silvering/check-ext4.sh silvering/docker) || stop "git cannot read $checkout"
 [ -z "$changes" ] || stop "silvering/manifest, sync.sh, userdata.sh, check-ext4.sh or docker in $checkout differ from the commit: put them back (git status), then run sync.sh again"
@@ -1656,21 +1682,11 @@ def print_build(result: dict, host: str, folder: pathlib.Path) -> None:
 
 def command_build(arguments: argparse.Namespace) -> int:
     host = arguments.host
-    problems = []
-    if not BUILD_HOST.fullmatch(host):
-        problems.append(f"--host {safe(host)} is not a host name or user@host")
-    elif len(host) == 1:
-        problems.append(f"--host {safe(host)}: scp reads a name of one letter as a drive; use user@{safe(host)} "
-                        "or a longer name")
-    for option, value in (("--root", arguments.root), ("--checkout", arguments.checkout)):
-        if not REMOTE_FOLDER.fullmatch(value) or ".." in value.split("/"):
-            problems.append(f"{option} {safe(value)}: use a folder under ~ or a full path of plain names")
-    ssh, scp = shutil.which("ssh"), shutil.which("scp")
-    if not ssh or not scp:
-        problems.append("ssh and scp are needed (OpenSSH; Windows has it as an optional feature)")
+    problems = remote_problems(host, arguments.root, arguments.checkout)
     if problems:
         print("Could not build: " + "; ".join(problems), file=sys.stderr)
         return 1
+    ssh, scp = shutil.which("ssh"), shutil.which("scp")
     folder = pathlib.Path(arguments.unit).expanduser().resolve()
     apps = {"MirrorHome.apk": pathlib.Path(arguments.mirror_home) if arguments.mirror_home
             else DEFAULT_APPS["MirrorHome.apk"],
@@ -1690,6 +1706,347 @@ def command_build(arguments: argparse.Namespace) -> int:
     else:
         print_build(result, host, folder)
     return BUILD_EXIT[result["verdict"]]
+
+
+# ---------------------------------------------------------------------------
+# The userdata image: built on the build host for the unit's partition, with this computer's ADB key.
+# ---------------------------------------------------------------------------
+
+MADE = "made"
+USERDATA_EXIT = {MADE: 0, AGAIN: 1, STOP: 3}
+DEFAULT_ADB_KEY = pathlib.Path.home() / ".android" / "adbkey.pub"
+MAX_KEY_FILE = 4096
+RUN_FOLDER = re.compile(r"/[A-Za-z0-9._/-]*/userdata/run\.[A-Za-z0-9]{8}")
+USERDATA_PARTS = ("userdata.img", "userdata.img.sha256")
+# What userdata.sh puts in the new userdata, by path under /data, with the owner, group and mode the board's
+# init.rc gives each; read back from the image before it is kept.
+USERDATA_FILES = {"misc/adb/adb_keys": (1000, 2000, 0o640),
+                  "property/persist.sys.usb.config": (0, 0, 0o600)}
+USB_CONFIG = b"mtp,adb"
+
+Fetcher = Callable[[list[str], pathlib.Path], int]
+
+# Finds the image folder holding the flashing computer's system.img (by its sha256, hashed again) and the
+# file_contexts `build` left beside it; under the build's lock, runs userdata.sh from a new work tree of this
+# computer's commit into a private run folder, which it names (the installer fetches from it, then removes it).
+USERDATA_RUN = "main() {\n" + BUILD_HOST_COMMON + r"""
+set -u
+root=$(home "$1"); checkout=$(home "$2"); commit=$3; want=$4; size=$5; key=$6
+for tool in git sha256sum python3 flock docker mktemp base64; do
+    command -v "$tool" >/dev/null 2>&1 || stop "the build host has no $tool"
+done
+case $root$checkout in
+    *[!A-Za-z0-9._/-]*) stop "use folders whose names hold only letters, digits, '.', '_', '-' and '/': $root, $checkout" ;;
+esac
+case $root in /*) ;; *) stop "$root is not a full path" ;; esac
+git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 || stop "$checkout is not a git checkout: clone the repository there (stage 5)"
+git -C "$checkout" cat-file -e "$commit^{commit}" 2>/dev/null \
+    || stop "the build host's checkout $checkout lacks this computer's commit $commit: fetch it there (git -C $checkout fetch)"
+[ -d "$root/src/.repo" ] || stop "no sources in $root/src: run silvering/sync.sh (stage 5)"
+umask 077
+[ -d "$root/images" ] && [ ! -L "$root/images" ] || stop "$root/images holds no images: build the image first (stage 6)"
+outside_work_trees "$root/images"
+outside_work_trees "$root/userdata"
+set -f
+found=
+for sums in "$root"/images/*/system.img.sha256; do
+    [ -f "$sums" ] && [ ! -L "$sums" ] || continue
+    set -- $(head -c 1024 "$sums")
+    [ "${1:-}" = "$want" ] && [ "${2:-}" = system.img ] && [ $# -eq 2 ] || continue
+    [ -z "$found" ] || stop "two image folders hold this system.img ($found, ${sums%/*}): remove the one you will not write"
+    found=${sums%/*}
+done
+set +f
+[ -n "$found" ] || stop "no folder in $root/images holds this system.img (sha256 $want): copy it from the folder build --approved named (stage 7)"
+[ -f "$found/system.img" ] && [ ! -L "$found/system.img" ] || stop "$found holds no system.img"
+got=$(sha256sum < "$found/system.img" | cut -d' ' -f1) || again "cannot read $found/system.img"
+[ "$got" = "$want" ] || stop "$found/system.img is not what its system.img.sha256 records: build the image again (stage 6)"
+contexts=$found/file_contexts
+[ -f "$contexts" ] && [ ! -L "$contexts" ] \
+    || stop "$found holds no file_contexts beside system.img (an image built before the installer's build stage): build it again with build --approved (stage 6)"
+say image "$found"
+exec 9>"$root/build.lock"
+flock -n 9 || again "a build is running in $root: run again once it ends"
+[ ! -L "$root/userdata" ] && mkdir -p "$root/userdata" "$root/worktrees" && chmod 700 "$root/userdata" \
+    || again "cannot make $root/userdata"
+find "$root/userdata" -mindepth 1 -maxdepth 1 -name 'run.????????' -mmin +1440 -exec rm -rf {} + 2>/dev/null
+run=$(mktemp -d "$root/userdata/run.XXXXXXXX") || again "cannot make a folder in $root/userdata"
+tree=
+kept=
+cleanup() {
+    if [ -n "$tree" ]; then
+        git -C "$checkout" worktree remove --force "$tree" >/dev/null 2>&1
+        rm -rf "$tree"
+    fi
+    [ -n "$kept" ] || rm -rf "$run"
+}
+trap cleanup EXIT
+printf '%s' "$key" | base64 -d > "$run/adbkey.pub" 2>/dev/null || stop "the ADB key did not arrive whole"
+tree=$(mktemp -d "$root/worktrees/userdata.XXXXXXXX") && rmdir "$tree" || again "cannot make a work tree folder"
+git -C "$checkout" worktree add -q --detach "$tree" "$commit" >/dev/null 2>&1 \
+    || again "git cannot make a work tree of $commit from $checkout"
+[ "$(git -C "$tree" rev-parse HEAD)" = "$commit" ] || stop "the work tree is not at $commit"
+( cd "$tree/silvering" && SILVERING_ROOT=$root FILE_CONTEXTS=$contexts \
+    bash ./userdata.sh "$size" "$run/adbkey.pub" "$run/userdata.img" ) 2>&1
+code=$?
+[ "$code" -eq 0 ] || stop "userdata.sh failed (exit $code); its output is above"
+[ -f "$run/userdata.img" ] && [ -f "$run/userdata.img.sha256" ] || stop "userdata.sh made no userdata.img"
+rm -f "$run/adbkey.pub"
+say sha256 "$(cut -d' ' -f1 < "$run/userdata.img.sha256")"
+kept=1
+say result "$run"
+}
+main "$@" </dev/null
+"""
+
+USERDATA_CLEAN = "main() {\n" + BUILD_HOST_COMMON + r"""
+root=$(home "$1"); run=$2
+case $run in
+    "$root"/userdata/run.????????) rm -rf "$run" ;;
+    *) stop "$run is not a userdata run folder" ;;
+esac
+}
+main "$@" </dev/null
+"""
+
+
+def adb_key_line_text(raw: bytes) -> bytes:
+    """The line userdata.sh writes to /data/misc/adb/adb_keys for an ADB public key file's bytes (adbkey.pub),
+    checked as userdata.sh and Android 6's adbd read one: base64 of a 2048-bit RSAPublicKey (len 64, n0inv,
+    n[64], rr[64], exponent, little-endian), then a name. Raises ValueError saying why it is not one."""
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError("not plain text") from None
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise ValueError(f"{len(lines)} lines, not one")
+    fields = lines[0].strip().split(None, 1)
+    try:
+        blob = base64.b64decode(fields[0], validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("not base64") from None
+    if len(blob) != 524:
+        raise ValueError(f"{len(blob)} bytes, not 524")
+    words = struct.unpack("<131I", blob)
+    n = int.from_bytes(blob[8:264], "little")
+    if words[0] != 64:
+        raise ValueError(f"length {words[0]}, not 64 words")
+    if n.bit_length() != 2048 or n % 2 == 0:
+        raise ValueError("the modulus is not an odd 2048-bit number")
+    if (words[1] * n) % (1 << 32) != (1 << 32) - 1:
+        raise ValueError("n0inv does not match the modulus")
+    if int.from_bytes(blob[264:520], "little") != pow(2, 4096, n):
+        raise ValueError("rr does not match the modulus")
+    if words[130] not in (3, 65537):
+        raise ValueError(f"exponent {words[130]}")
+    name = re.sub(r"[^\x21-\x7e ]", "", fields[1]).strip() if len(fields) > 1 else ""
+    return (base64.b64encode(blob).decode("ascii") + " " + (name or "owner") + "\n").encode("ascii")
+
+
+def adb_key_line(path: pathlib.Path) -> tuple[bytes, bytes]:
+    """An ADB public key file's bytes and the line userdata.sh writes for it (adb_key_line_text)."""
+    try:
+        if path.stat().st_size > MAX_KEY_FILE:
+            raise BuildStop(f"{path} is not an ADB public key (adbkey.pub): too large")
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise BuildStop(f"{path} does not exist: run `adb devices` once on this computer to make its key, or "
+                        "name it with --key") from None
+    except OSError as error:
+        raise BuildStop(f"{path} cannot be read: {error}") from None
+    try:
+        return raw, adb_key_line_text(raw)
+    except ValueError as error:
+        raise BuildStop(f"{path} is not an ADB public key (adbkey.pub): {error}") from None
+
+
+def partition_bytes(text: str) -> int:
+    """A userdata partition's size as `plan` prints it (0x hex) or in decimal; hex without 0x is refused, since
+    it would read as decimal."""
+    if re.fullmatch(r"0[xX][0-9a-fA-F]{1,16}", text):
+        size = int(text, 16)
+    elif re.fullmatch(r"[1-9][0-9]{0,18}", text):
+        size = int(text)
+    else:
+        raise BuildStop(f"--size {safe(text)} is not a number of bytes: use it as `plan` printed it, with 0x")
+    if not USERDATA_RANGE[0] <= size <= USERDATA_RANGE[1]:
+        raise BuildStop(f"--size {size} is not between 1 and 64 GiB, so it is not a MIRROR's userdata partition")
+    return size
+
+
+def userdata_files(image: pathlib.Path) -> dict[str, tuple[dict, bytes]]:
+    """The files userdata.sh puts in a userdata image (USERDATA_FILES), each with its inode and bytes; raises
+    ValueError when one is missing or is not a plain file."""
+    found = {}
+    with image.open("rb") as stream:
+        file_system = ext4image.Ext4(ext4image.Unpacked(stream, os.fstat(stream.fileno()).st_size))
+        for path in USERDATA_FILES:
+            inode = file_system.inode(ext4image.ROOT_INODE)
+            for part in path.split("/"):
+                if not stat.S_ISDIR(inode["mode"]):
+                    raise ValueError(f"/data/{path} is not reached through folders")
+                numbers = [number for name, number in file_system.directory(inode) if name == part.encode()]
+                if len(numbers) != 1:
+                    raise ValueError(f"it holds no /data/{path}" if not numbers else f"it holds /data/{path} twice")
+                inode = file_system.inode(numbers[0])
+            if not stat.S_ISREG(inode["mode"]) or inode["size"] > MAX_KEY_FILE:
+                raise ValueError(f"/data/{path} is not a small file")
+            found[path] = (inode, b"".join(file_system.data(inode)))
+    return found
+
+
+def check_userdata(image: pathlib.Path, hash_file: pathlib.Path, sha256: str, size: int, key_line: bytes) -> dict:
+    """Whether a fetched userdata image is the one the build host made, for this partition, with this key."""
+    try:
+        checked = check_image(image, hash_file)
+    except ValueError as error:
+        raise RuntimeError(f"the fetched userdata.img cannot be used: {error}: run again") from None
+    if checked["sha256"] != sha256:
+        raise RuntimeError(f"the fetched userdata.img.sha256 records {checked['sha256']}, the build host "
+                           f"{sha256}: run again")
+    wanted = (size - CRYPT_FOOTER) // 4096 * 4096
+    if checked["afterFileSystem"] == "unknown" or checked["unpackedBytes"] != checked["fileSystemBytes"]:
+        raise BuildStop("userdata.img holds bytes after its file system, which userdata.sh never writes")
+    if checked["fileSystemBytes"] != wanted:
+        raise BuildStop(f"userdata.img holds a {checked['fileSystemBytes']}-byte file system, not the {wanted} "
+                        f"bytes a {size}-byte partition takes: the build host's userdata.sh is not this "
+                        "computer's")
+    try:
+        files = userdata_files(image)
+    except ValueError as error:
+        raise BuildStop(f"userdata.img cannot be read as userdata.sh makes it: {error}") from None
+    expected = {"misc/adb/adb_keys": key_line, "property/persist.sys.usb.config": USB_CONFIG}
+    for path, (inode, data) in files.items():
+        uid, gid, mode = USERDATA_FILES[path]
+        if (inode["uid"], inode["gid"], stat.S_IMODE(inode["mode"])) != (uid, gid, mode):
+            raise BuildStop(f"/data/{path} in userdata.img is {inode['uid']}:{inode['gid']} "
+                            f"{stat.S_IMODE(inode['mode']):04o}, not {uid}:{gid} {mode:04o}")
+        if data != expected[path]:
+            raise BuildStop(f"/data/{path} in userdata.img is not "
+                            + ("this computer's ADB key" if path.endswith("adb_keys") else USB_CONFIG.decode()))
+    return checked
+
+
+def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, checkout: str, size_text: str,
+                  key: pathlib.Path, progress: Callable[[str], None]) -> dict:
+    """Builds userdata.img on the build host for a partition of SIZE bytes with this computer's ADB key, using the
+    file_contexts beside the image folder that holds this folder's system.img, fetches it and its sha256 into
+    the folder once both are checked, and removes the build host's copy."""
+    result = {"verdict": MADE, "problem": None, "image": None, "sha256": None, "partitionBytes": None,
+              "fileSystemBytes": None}
+    remote = None
+    try:
+        if not folder.is_dir():
+            raise BuildStop(f"{folder} is not a folder: copy system.img into it first (stage 7)")
+        present = [name for name in USERDATA_PARTS if (folder / name).exists()]
+        if present:
+            raise BuildStop(f"{folder} already holds {', '.join(present)}: remove {'them' if len(present) > 1 else 'it'} "
+                            "first, if that image is not the one to write")
+        size = partition_bytes(size_text)
+        result["partitionBytes"] = size
+        try:
+            system = check_image(folder / "system.img", folder / "system.img.sha256")
+        except (OSError, ValueError) as error:
+            raise BuildStop(f"{folder} holds no checked system.img ({error}): copy it and its .sha256 from the "
+                            "image folder build --approved named (stage 7)") from None
+        raw, key_line = adb_key_line(key)
+        commit = local_commit()
+        progress(f"Building userdata.img on the build host for a {size}-byte partition (system.img sha256 "
+                 f"{system['sha256'][:12]}..., commit {commit[:12]})")
+        code, marks = run(USERDATA_RUN, [root, checkout, commit, system["sha256"], f"{size:#x}",
+                                         base64.b64encode(raw).decode("ascii")])
+        for kind, text in marks:
+            if kind == "image":
+                result["image"] = text
+            elif kind == "result":
+                remote = text
+        host_answer(code, marks, "build userdata.img")
+        sha256 = next((text for kind, text in marks if kind == "sha256"), "")
+        if remote is None or not RUN_FOLDER.fullmatch(remote) or ".." in remote.split("/") \
+                or not SHA256.fullmatch(sha256):
+            raise RuntimeError("the build host made userdata.img but did not say where: run again")
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".userdata-") as staging:
+            arrived = pathlib.Path(staging)
+            progress("Fetching userdata.img")
+            code = fetch([f"{remote}/{name}" for name in USERDATA_PARTS], arrived)
+            if code != 0:
+                raise RuntimeError(f"userdata.img could not be fetched (scp exit {code}): run again")
+            if sorted(entry.name for entry in arrived.iterdir()) != sorted(USERDATA_PARTS):
+                raise RuntimeError("the fetch did not bring userdata.img and its .sha256 alone: run again")
+            checked = check_userdata(arrived / USERDATA_PARTS[0], arrived / USERDATA_PARTS[1], sha256, size,
+                                     key_line)
+            if any((folder / name).exists() for name in USERDATA_PARTS):
+                raise RuntimeError(f"{folder} gained a userdata.img while this ran: run again")
+            for name in USERDATA_PARTS:
+                os.replace(arrived / name, folder / name)
+        result.update(sha256=checked["sha256"], fileSystemBytes=checked["fileSystemBytes"])
+    except BuildStop as error:
+        result.update(verdict=STOP, problem=str(error))
+    except (RuntimeError, OSError) as error:
+        result.update(verdict=AGAIN, problem=str(error))
+    finally:
+        if remote is not None:
+            try:
+                run(USERDATA_CLEAN, [root, remote])
+            except RuntimeError:
+                pass
+    return result
+
+
+def scp_fetcher(scp: str, host: str) -> Fetcher:
+    def fetch(paths: list[str], target: pathlib.Path) -> int:
+        try:
+            return subprocess.run([scp, "-q", *SSH_OPTIONS, "--", *(f"{host}:{path}" for path in paths),
+                                   str(target)]).returncode
+        except OSError as error:
+            raise RuntimeError(f"scp could not be started ({error})") from None
+
+    return fetch
+
+
+def remote_problems(host: str, root: str, checkout: str) -> list[str]:
+    """What is wrong with the build host and its folders as given, and whether ssh and scp are there."""
+    problems = []
+    if not BUILD_HOST.fullmatch(host):
+        problems.append(f"--host {safe(host)} is not a host name or user@host")
+    elif len(host) == 1:
+        problems.append(f"--host {safe(host)}: scp reads a name of one letter as a drive; use user@{safe(host)} "
+                        "or a longer name")
+    for option, value in (("--root", root), ("--checkout", checkout)):
+        if not REMOTE_FOLDER.fullmatch(value) or ".." in value.split("/"):
+            problems.append(f"{option} {safe(value)}: use a folder under ~ or a full path of plain names")
+    if not shutil.which("ssh") or not shutil.which("scp"):
+        problems.append("ssh and scp are needed (OpenSSH; Windows has it as an optional feature)")
+    return problems
+
+
+def print_userdata(result: dict, folder: pathlib.Path) -> None:
+    if result["verdict"] != MADE:
+        print(f"Userdata: {'STOP' if result['verdict'] == STOP else 'RUN AGAIN'}: {result['problem']}")
+        return
+    print(f"Made userdata.img for a {result['partitionBytes']}-byte userdata partition: {folder / 'userdata.img'}")
+    print(f"  sha256 {result['sha256']}; a {result['fileSystemBytes']}-byte file system holding this computer's "
+          f"ADB key, with the SELinux labels beside {result['image']}")
+    print("  Next: run plan again (stage 9).")
+
+
+def command_userdata(arguments: argparse.Namespace) -> int:
+    problems = remote_problems(arguments.host, arguments.root, arguments.checkout)
+    if problems:
+        print("Could not make userdata.img: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    ssh, scp = shutil.which("ssh"), shutil.which("scp")
+    folder = pathlib.Path(arguments.images).expanduser().resolve()
+    key = pathlib.Path(arguments.key).expanduser() if arguments.key else DEFAULT_ADB_KEY
+    result = make_userdata(folder, ssh_runner(ssh, arguments.host, lambda line: say(line, error=True)),
+                           scp_fetcher(scp, arguments.host), arguments.root, arguments.checkout, arguments.size,
+                           key, lambda line: say(line, error=True))
+    if arguments.json:
+        print(json.dumps({"schema": "mirror-install-userdata/1", **result}, indent=1))
+    else:
+        print_userdata(result, folder)
+    return USERDATA_EXIT[result["verdict"]]
 
 
 # ---------------------------------------------------------------------------
@@ -2388,8 +2745,9 @@ def checked_plan(tools: identify.Tools, folder: pathlib.Path, serial: str | None
     notes = profile_notes + evaluate_plan(images, sizes, stops, unresolved)
     userdata_command = None
     if "userdata" in sizes and "userdata" not in images and USERDATA_RANGE[0] <= sizes["userdata"] <= USERDATA_RANGE[1]:
-        userdata_command = (f"FILE_CONTEXTS=~/silvering/units/{profile['id'] if profile else '<profile>'}/ramdisk/"
-                            f"file_contexts ./userdata.sh {sizes['userdata']:#x} adbkey.pub userdata.img")
+        userdata_command = render(["python", str(pathlib.Path("tools") / "install.py"), "userdata", "--host",
+                                   "BUILD_HOST", "--images", str(folder.resolve()), "--size", f"{sizes['userdata']:#x}"],
+                                  "powershell" if os.name == "nt" else "posix")
     if not stops and not unresolved and not unchanged(folder, names, images):
         stops.append("The images folder changed while it was being checked")
     verdict = STOP if stops else INCOMPLETE if unresolved else READY
@@ -2418,7 +2776,8 @@ def print_plan(result: dict, show_writes: bool = True) -> None:
     for note in result["notes"]:
         print(f"  {note}")
     if result["userdataCommand"]:
-        print("  Build userdata.img on the build host, then copy it and its .sha256 here and run this stage again:")
+        print("  Build userdata.img for this partition on the build host (it arrives in this folder), then run "
+              "this stage again:")
         print(f"    {result['userdataCommand']}")
     if result["writes"] and show_writes:
         shell = "powershell" if os.name == "nt" else "posix"
@@ -3972,6 +4331,24 @@ def main(argv: list[str] | None = None) -> int:
                                   "(default ~/mirror-repurpose)")
     build_stage.add_argument("--json", action="store_true", help="print the result as JSON")
     build_stage.set_defaults(run=command_build)
+    userdata_stage = stages.add_parser("userdata", help="changes no unit: builds userdata.img on the build host "
+                                                        "for the unit's partition with this computer's ADB key, "
+                                                        "and fetches it into the images folder")
+    userdata_stage.add_argument("--host", required=True, help="the build host, as `ssh HOST` reaches it")
+    userdata_stage.add_argument("--images", required=True, metavar="FOLDER",
+                                help="the images folder holding system.img (stage 7); userdata.img arrives there")
+    userdata_stage.add_argument("--size", required=True,
+                                help="the userdata partition's size in bytes, as `plan` printed it (0x...)")
+    userdata_stage.add_argument("--key", metavar="ADBKEY_PUB",
+                                help="the ADB public key the new system trusts (default: this computer's, "
+                                     "~/.android/adbkey.pub)")
+    userdata_stage.add_argument("--root", default="~/silvering",
+                                help="the build host's Silvering folder, as for build (default ~/silvering)")
+    userdata_stage.add_argument("--checkout", default="~/mirror-repurpose",
+                                help="the build host's checkout of this repository, holding this commit "
+                                     "(default ~/mirror-repurpose)")
+    userdata_stage.add_argument("--json", action="store_true", help="print the result as JSON")
+    userdata_stage.set_defaults(run=command_userdata)
     plan = stages.add_parser("plan", help="reads only: checks the images and the unit in fastboot, and prints "
                                           "the only writes allowed")
     plan.add_argument("--images", required=True, metavar="FOLDER",
