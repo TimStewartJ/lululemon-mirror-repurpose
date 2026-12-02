@@ -3241,14 +3241,17 @@ USERDATA_TEST_SIZE = USERDATA_TEST_BLOCKS * BLOCK + install.CRYPT_FOOTER
 
 
 def userdata_image(key=None, usb=install.USB_CONFIG, key_mode=0o640, blocks=USERDATA_TEST_BLOCKS, key_label=None,
-                   extra=False) -> bytes:
+                   extra=False, twice=False) -> bytes:
     """A sparse userdata.img as userdata.sh makes it: /misc/adb/adb_keys and /property/persist.sys.usb.config,
-    owned and labelled as the board makes them; ``extra`` adds a file userdata.sh never writes."""
+    owned and labelled as the board makes them; ``extra`` adds a file userdata.sh never writes, ``twice`` a
+    second folder named misc (holding nothing) after the first."""
     data, adb, prop = ("u:object_r:system_data_file:s0", "u:object_r:adb_keys_file:s0",
                        "u:object_r:property_data_file:s0")
     image = test_ext4image.Builder(blocks=blocks)
-    image.directory(2, 2, 2, [("lost+found", 11), ("misc", 12), ("property", 15)] + ([("x", 17)] if extra else []),
-                    label=data)
+    image.directory(2, 2, 2, [("lost+found", 11), ("misc", 12), ("property", 15)] + ([("x", 17)] if extra else [])
+                    + ([("misc", 18)] if twice else []), label=data)
+    if twice:
+        image.directory(18, 18, 2, [], mode=0o41771, uid=1000, gid=9998, label=data)
     image.directory(11, 11, 2, [], mode=0o40700, label=data)
     image.directory(12, 12, 2, [("adb", 13)], mode=0o41771, uid=1000, gid=9998, label=data)
     image.directory(13, 13, 12, [("adb_keys", 14)], mode=0o42750, uid=1000, gid=2000, label=adb)
@@ -3324,6 +3327,7 @@ class Userdata(unittest.TestCase):
             ("another label", userdata_image(key_label="u:object_r:system_data_file:s0"), None, install.STOP,
              "labelled u:object_r:system_data_file:s0, not u:object_r:adb_keys_file:s0"),
             ("another file", userdata_image(extra=True), None, install.STOP, "not hold exactly what"),
+            ("a name twice", userdata_image(twice=True), None, install.STOP, "names an entry twice"),
             ("another USB setting", userdata_image(usb=b"adb"), None, install.STOP, "not mtp,adb"),
             ("another partition", userdata_image(blocks=USERDATA_TEST_BLOCKS - 1), None, install.STOP,
              "not the 262144 bytes"),
