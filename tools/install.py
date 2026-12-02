@@ -1747,16 +1747,16 @@ umask 077
 [ -d "$root/images" ] && [ ! -L "$root/images" ] || stop "$root/images holds no images: build the image first (stage 6)"
 outside_work_trees "$root/images"
 outside_work_trees "$root/userdata"
-set -f
 found=
 for sums in "$root"/images/*/system.img.sha256; do
     [ -f "$sums" ] && [ ! -L "$sums" ] || continue
+    set -f
     set -- $(head -c 1024 "$sums")
+    set +f
     [ "${1:-}" = "$want" ] && [ "${2:-}" = system.img ] && [ $# -eq 2 ] || continue
     [ -z "$found" ] || stop "two image folders hold this system.img ($found, ${sums%/*}): remove the one you will not write"
     found=${sums%/*}
 done
-set +f
 [ -n "$found" ] || stop "no folder in $root/images holds this system.img (sha256 $want): copy it from the folder build --approved named (stage 7)"
 [ -f "$found/system.img" ] && [ ! -L "$found/system.img" ] || stop "$found holds no system.img"
 got=$(sha256sum < "$found/system.img" | cut -d' ' -f1) || again "cannot read $found/system.img"
