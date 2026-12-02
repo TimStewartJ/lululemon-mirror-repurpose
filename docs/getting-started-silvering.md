@@ -392,8 +392,9 @@ must hold that commit), which checks the new file system before hashing
 it. It fetches `userdata.img` and its sha256 into `$images` only after
 checking them here: the sha256 the build host printed, a whole ext4 file
 system exactly the size the partition takes less its 16 KiB encryption
-footer, and inside it this computer's key and the USB setting, owned and
-labelled as the board's `init.rc` makes them. The build host's copy is
+footer, and in it exactly what `userdata.sh` writes: this computer's key
+and the USB setting, with the owners, modes and SELinux labels the board's
+`init.rc` and `file_contexts` give them. The build host's copy is
 removed. **Expected:** exit 0 and `Made userdata.img`. Exit 1: run it
 again. Exit 3: **Stop** and read why; an image folder without
 `file_contexts` (built before the installer's `build` stage) needs
