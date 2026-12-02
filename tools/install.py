@@ -55,9 +55,11 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               commit. The image and its sha256 are fetched into the images
               folder only once both check out: the hash the build host
               printed, a whole ext4 file system exactly the size the
-              partition takes less its 16 KiB encryption footer, and inside
-              it this key and the USB setting, with the owners and modes
-              init.rc gives them. The build host's copy is removed.
+              partition takes less its 16 KiB encryption footer, and in it
+              exactly what userdata.sh writes: this key and the USB setting,
+              with the owners, modes and SELinux labels the board gives them.
+              Nothing replaces a userdata.img already there. The build host's
+              copy is removed.
     plan      reads only: the fastboot client's version, a folder holding
               only system.img, userdata.img and their sha256 files (each image
               hashed, walked chunk by chunk and checked to be ext4), and, with
