@@ -1,4 +1,5 @@
 import argparse
+import base64
 import contextlib
 import hashlib
 import io
@@ -686,7 +687,10 @@ class Plan(unittest.TestCase):
         result = self.plan({"system.img": SYSTEM})
         self.assertEqual(result["verdict"], install.INCOMPLETE)
         self.assertEqual(result["writes"], [])
-        self.assertIn("./userdata.sh 0x40000000 adbkey.pub userdata.img", result["userdataCommand"])
+        command = result["userdataCommand"]
+        self.assertIn(" userdata --host BUILD_HOST --images ", command)
+        self.assertTrue(command.endswith(" --size 0x40000000"), command)
+        self.assertIn(result["folder"], command)
 
     def test_without_the_unit_in_fastboot_only_the_images_are_checked(self):
         for unit in ({"fastboot": ""}, {"fastboot": "", "adb": f"{SERIAL}\tdevice\n"}):
@@ -898,7 +902,6 @@ class Plan(unittest.TestCase):
         self.assertEqual(result["verdict"], install.READY, result)
         self.assertTrue(result["profile"]["firstFlash"])
         self.assertIn("FIRST FLASH", result["notes"][0])
-        self.assertIn("/units/msm8916-gtest/ramdisk/", self.plan({"system.img": SYSTEM})["userdataCommand"])
 
     def test_a_unit_running_android_must_run_the_kernel_the_image_was_made_for_and_is_kept_in_its_journal(self):
         self.journal.unlink()
@@ -3222,6 +3225,257 @@ class BuildHost(unittest.TestCase):
         result = self.build()
         self.assertEqual(result["verdict"], install.STOP, result)
         self.assertIn("differ from the commit", result["problem"])
+
+
+def adb_key(name="owner@pc", low=0x5DEECE66D) -> bytes:
+    """An adbkey.pub as adb writes one: base64 of a 2048-bit RSAPublicKey whose fields agree, then a name."""
+    n = (1 << 2047) | low | 1
+    blob = (struct.pack("<II", 64, -pow(n, -1, 1 << 32) % (1 << 32)) + n.to_bytes(256, "little")
+            + pow(2, 4096, n).to_bytes(256, "little") + struct.pack("<I", 65537))
+    return (base64.b64encode(blob).decode() + " " + name + "\n").encode()
+
+
+USERDATA_TEST_BLOCKS = 64
+# The partition a 64-block file system is made for: 16 KiB more for the encryption footer.
+USERDATA_TEST_SIZE = USERDATA_TEST_BLOCKS * BLOCK + install.CRYPT_FOOTER
+
+
+def userdata_image(key=None, usb=install.USB_CONFIG, key_mode=0o640, blocks=USERDATA_TEST_BLOCKS) -> bytes:
+    """A sparse userdata.img as userdata.sh makes it: /misc/adb/adb_keys and /property/persist.sys.usb.config."""
+    image = test_ext4image.Builder(blocks=blocks)
+    image.directory(2, 2, 2, [("lost+found", 11), ("misc", 12), ("property", 15)])
+    image.directory(11, 11, 2, [], mode=0o40700)
+    image.directory(12, 12, 2, [("adb", 13)], mode=0o41771, uid=1000, gid=9998)
+    image.directory(13, 13, 12, [("adb_keys", 14)], mode=0o42750, uid=1000, gid=2000)
+    image.file(14, install.adb_key_line_text(adb_key()) if key is None else key, mode=0o100000 | key_mode,
+               uid=1000, gid=2000)
+    image.directory(15, 15, 2, [("persist.sys.usb.config", 16)], mode=0o40700)
+    image.file(16, usb, mode=0o100600)
+    return encode_sparse(image.image(), BLOCK)
+
+
+def userdata_range(test: unittest.TestCase) -> None:
+    patcher = unittest.mock.patch.object(install, "USERDATA_RANGE", (1, 64 << 30))
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+class Userdata(unittest.TestCase):
+    REMOTE = "/home/owner/silvering/userdata/run.Ab12Cd34"
+
+    def setUp(self):
+        self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.images = self.base / "images"
+        self.images.mkdir()
+        (self.images / "system.img").write_bytes(SYSTEM)
+        (self.images / "system.img.sha256").write_text(f"{hashlib.sha256(SYSTEM).hexdigest()}  system.img\n")
+        self.key = self.base / "adbkey.pub"
+        self.key.write_bytes(adb_key())
+        userdata_range(self)
+        commit = unittest.mock.patch.object(install, "local_commit", return_value="c" * 40)
+        commit.start()
+        self.addCleanup(commit.stop)
+        self.calls = []
+        self.made = userdata_image()
+        self.recorded = None
+
+    def run_script(self, script, arguments):
+        self.calls.append((script, arguments))
+        if script == install.USERDATA_CLEAN:
+            return 0, []
+        sha256 = self.recorded or hashlib.sha256(self.made).hexdigest()
+        return 0, [("image", "/home/owner/silvering/images/silvering-userdebug-1"), ("sha256", sha256),
+                   ("result", self.REMOTE)]
+
+    def fetch(self, paths, target):
+        self.assertEqual(paths, [f"{self.REMOTE}/userdata.img", f"{self.REMOTE}/userdata.img.sha256"])
+        (target / "userdata.img").write_bytes(self.made)
+        (target / "userdata.img.sha256").write_text(f"{hashlib.sha256(self.made).hexdigest()}  userdata.img\n")
+        return 0
+
+    def make(self, size=f"{USERDATA_TEST_SIZE:#x}"):
+        return install.make_userdata(self.images, self.run_script, self.fetch, "~/silvering", "~/mirror-repurpose",
+                                     size, self.key, lambda line: None)
+
+    def test_the_image_arrives_checked_with_this_computers_key_and_the_build_hosts_copy_is_removed(self):
+        result = self.make()
+        self.assertEqual(result["verdict"], install.MADE, result)
+        self.assertEqual((self.images / "userdata.img").read_bytes(), self.made)
+        self.assertEqual(result["sha256"], hashlib.sha256(self.made).hexdigest())
+        self.assertEqual(sorted(entry.name for entry in self.images.iterdir()), sorted(install.IMAGE_FILES))
+        (script, arguments), (clean, cleaned) = self.calls
+        self.assertEqual(script, install.USERDATA_RUN)
+        self.assertEqual(arguments, ["~/silvering", "~/mirror-repurpose", "c" * 40, hashlib.sha256(SYSTEM).hexdigest(),
+                                     f"{USERDATA_TEST_SIZE:#x}", base64.b64encode(adb_key()).decode()])
+        self.assertEqual((clean, cleaned), (install.USERDATA_CLEAN, ["~/silvering", self.REMOTE]))
+
+    def test_an_image_that_is_not_the_one_userdata_sh_makes_for_this_partition_and_key_is_not_kept(self):
+        cases = (
+            ("another key", userdata_image(key=install.adb_key_line_text(adb_key(low=0x12345679))), None,
+             install.STOP, "not this computer's ADB key"),
+            ("another mode", userdata_image(key_mode=0o644), None, install.STOP, "not 1000:2000 0640"),
+            ("another USB setting", userdata_image(usb=b"adb"), None, install.STOP, "not mtp,adb"),
+            ("another partition", userdata_image(blocks=USERDATA_TEST_BLOCKS - 1), None, install.STOP,
+             "not the 262144 bytes"),
+            ("changed on the way", userdata_image(), "0" * 64, install.AGAIN, "the build host 000"),
+        )
+        for name, made, recorded, verdict, problem in cases:
+            with self.subTest(name):
+                self.calls, self.made, self.recorded = [], made, recorded
+                result = self.make()
+                self.assertEqual(result["verdict"], verdict, result)
+                self.assertIn(problem, result["problem"])
+                self.assertEqual(sorted(entry.name for entry in self.images.iterdir()),
+                                 ["system.img", "system.img.sha256"])
+                self.assertEqual(self.calls[-1][0], install.USERDATA_CLEAN)
+
+    def test_nothing_reaches_the_build_host_without_a_size_a_key_and_a_checked_system_img(self):
+        not_a_key = self.base / "not-a-key.pub"
+        not_a_key.write_text("ssh-rsa AAAA owner\n")
+        cases = (
+            ("hex without 0x", lambda: self.make("4a000"), "with 0x"),
+            ("not a key", lambda: install.make_userdata(self.images, self.run_script, self.fetch, "~/s", "~/c",
+                                                        f"{USERDATA_TEST_SIZE:#x}", not_a_key, lambda line: None),
+             "not an ADB public key"),
+            ("no key", lambda: install.make_userdata(self.images, self.run_script, self.fetch, "~/s", "~/c",
+                                                     f"{USERDATA_TEST_SIZE:#x}", self.base / "none.pub",
+                                                     lambda line: None), "adb devices"),
+        )
+        with unittest.mock.patch.object(install, "USERDATA_RANGE", (1 << 30, 64 << 30)):
+            result = self.make()
+        self.assertIn("not between 1 and 64 GiB", result["problem"])
+        for name, make, problem in cases:
+            with self.subTest(name):
+                result = make()
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertIn(problem, result["problem"])
+        (self.images / "userdata.img").write_bytes(b"old")
+        self.assertIn("already holds userdata.img", self.make()["problem"])
+        (self.images / "userdata.img").unlink()
+        (self.images / "system.img").write_bytes(SYSTEM[:-1])
+        self.assertIn("no checked system.img", self.make()["problem"])
+        self.assertEqual(self.calls, [])
+
+
+@unittest.skipUnless(os.name != "nt" and all(map(shutil.which, ("bash", "git", "flock", "sha256sum", "base64"))),
+                     "the build host's scripts need bash, git, flock, sha256sum and base64")
+class UserdataHost(unittest.TestCase):
+    """USERDATA_RUN and USERDATA_CLEAN run by bash through stand-ins for ssh and scp, with a stand-in
+    userdata.sh committed to a checkout."""
+
+    FAKE_USERDATA = textwrap.dedent("""\
+        set -eu
+        if flock -n "$SILVERING_ROOT/build.lock" true; then lock=free; else lock=held; fi
+        echo "size=$1 contexts=$FILE_CONTEXTS lock=$lock here=$(pwd -P) head=$(git rev-parse HEAD)" \\
+            "key=$(sha256sum < "$2" | cut -d' ' -f1)" > "$SILVERING_ROOT/seen"
+        [ -n "${FAIL:-}" ] && { echo "e2fsck: bad"; exit 1; }
+        cp "$TEST_USERDATA" "$3"
+        ( cd "$(dirname "$3")" && sha256sum userdata.img > userdata.img.sha256 )
+        echo "userdata: $3"
+        """)
+
+    def setUp(self):
+        self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.base / "silvering"
+        (self.root / "src" / ".repo").mkdir(parents=True)
+        self.image = self.root / "images" / "silvering-userdebug-1"
+        self.image.mkdir(parents=True)
+        (self.image / "system.img").write_bytes(SYSTEM)
+        (self.image / "system.img.sha256").write_text(f"{hashlib.sha256(SYSTEM).hexdigest()}  system.img\n")
+        (self.image / "file_contexts").write_bytes(UNIT_RAMDISK["file_contexts"])
+        self.checkout = self.base / "checkout"
+        (self.checkout / "silvering").mkdir(parents=True)
+        (self.checkout / "silvering" / "userdata.sh").write_text(self.FAKE_USERDATA)
+        git = ["git", "-C", str(self.checkout), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", str(self.checkout)], check=True)
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "recipe"], check=True)
+        self.commit = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        bin_folder = self.base / "bin"
+        bin_folder.mkdir()
+        tools = {
+            "ssh": 'while [ "$1" != "--" ]; do shift; done; shift 2; exec sh -c "$1"',
+            # scp -q [options] -- HOST:FILES... FOLDER
+            "scp": 'while [ "$1" != "--" ]; do shift; done; shift\n'
+                   'for last; do :; done\n'
+                   'while [ "$#" -gt 1 ]; do cp "${1#*:}" "$last"; shift; done',
+            "docker": "exit 0",
+        }
+        for name, body in tools.items():
+            (bin_folder / name).write_text("#!/bin/sh\n" + body + "\n")
+            (bin_folder / name).chmod(0o755)
+        self.made = self.base / "made.img"
+        self.made.write_bytes(userdata_image())
+        environment = unittest.mock.patch.dict(os.environ, {"PATH": f"{bin_folder}:{os.environ['PATH']}",
+                                                            "TEST_USERDATA": str(self.made)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.images = self.base / "images"
+        self.images.mkdir()
+        shutil.copy(self.image / "system.img", self.images)
+        shutil.copy(self.image / "system.img.sha256", self.images)
+        self.key = self.base / "adbkey.pub"
+        self.key.write_bytes(adb_key())
+        userdata_range(self)
+        commit = unittest.mock.patch.object(install, "local_commit", side_effect=lambda: self.commit)
+        commit.start()
+        self.addCleanup(commit.stop)
+        self.shown = []
+
+    def make(self):
+        return install.make_userdata(self.images, install.ssh_runner("ssh", "host", self.shown.append),
+                                     install.scp_fetcher("scp", "host"), str(self.root), str(self.checkout),
+                                     f"{USERDATA_TEST_SIZE:#x}", self.key, lambda line: None)
+
+    def seen(self):
+        return dict(field.split("=", 1) for field in (self.root / "seen").read_text().split())
+
+    def test_it_runs_from_a_work_tree_of_this_commit_under_the_lock_with_the_images_labels_and_leaves_nothing(self):
+        (self.checkout / "silvering" / "userdata.sh").write_text("echo changed in the checkout; exit 9\n")
+        result = self.make()
+        self.assertEqual(result["verdict"], install.MADE, (result, self.shown))
+        self.assertEqual(result["image"], str(self.image))
+        self.assertEqual((self.images / "userdata.img").read_bytes(), self.made.read_bytes())
+        seen = self.seen()
+        self.assertEqual((seen["size"], seen["contexts"], seen["lock"], seen["head"], seen["key"]),
+                         (f"{USERDATA_TEST_SIZE:#x}", f"{self.image}/file_contexts", "held", self.commit,
+                          hashlib.sha256(adb_key()).hexdigest()))
+        self.assertTrue(seen["here"].startswith(f"{self.root.resolve()}/worktrees/userdata."), seen)
+        self.assertEqual(list((self.root / "userdata").iterdir()), [])
+        self.assertEqual(list((self.root / "worktrees").iterdir()), [])
+        self.assertEqual(stat.S_IMODE((self.root / "userdata").stat().st_mode), 0o700)
+
+    def test_the_build_host_must_hold_the_image_with_its_labels_this_commit_and_a_free_lock(self):
+        (self.image / "file_contexts").unlink()
+        result = self.make()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("holds no file_contexts beside system.img", result["problem"])
+        (self.image / "file_contexts").write_bytes(UNIT_RAMDISK["file_contexts"])
+        self.commit = "0" * 40
+        result = self.make()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("lacks this computer's commit", result["problem"])
+        self.commit = subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"], capture_output=True,
+                                     text=True).stdout.strip()
+        (self.image / "system.img.sha256").write_text(f"{'0' * 64}  system.img\n")
+        result = self.make()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("no folder in", result["problem"])
+        (self.image / "system.img.sha256").write_text(f"{hashlib.sha256(SYSTEM).hexdigest()}  system.img\n")
+        with unittest.mock.patch.dict(os.environ, {"FAIL": "1"}):
+            result = self.make()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("userdata.sh failed (exit 1)", result["problem"])
+        self.assertIn("e2fsck: bad", self.shown)
+        locker = subprocess.Popen(["flock", str(self.root / "build.lock"), "sleep", "30"])
+        self.addCleanup(locker.wait)
+        self.addCleanup(locker.kill)
+        time.sleep(0.5)
+        result = self.make()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertIn("a build is running", result["problem"])
+        self.assertEqual(list((self.root / "userdata").iterdir()), [])
+        self.assertEqual(sorted(entry.name for entry in self.images.iterdir()), ["system.img", "system.img.sha256"])
 
 
 if __name__ == "__main__":

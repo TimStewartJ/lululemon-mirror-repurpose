@@ -187,9 +187,8 @@ cd silvering
 ```
 
 `git rev-parse HEAD` must print `COMMIT` again, and `git status` nothing:
-`sync.sh` takes the manifest from this checkout as it is, and stage 9 runs
-`userdata.sh` from it. (Other folders: give
-`build` `--checkout` and `--root`.) The build stage checks the commit, and
+`sync.sh` takes the manifest from this checkout as it is. (Other folders: give
+`build` and `userdata` `--checkout` and `--root`.) The build stage checks the commit, and
 that `~/silvering/src` holds sources, not which revisions: run `sync.sh`
 again whenever you check out another commit.
 
@@ -371,34 +370,38 @@ python tools\install.py plan --images $images --serial $serial
 
 It asks the bootloader only the two partitions' sizes. **Stop** on any
 `Stop` line (a `system.img` larger than its partition, say). **Expected:**
-exit 4 and a `userdata.sh` command with the userdata size in hex.
+exit 4 and an `install.py userdata` command with this folder and the
+userdata size in hex.
 
-Build `userdata.img` on the build host with the public half of this
-computer's ADB key, so that the new system trusts this computer from its
-first boot:
-
-```powershell
-scp "$env:USERPROFILE\.android\adbkey.pub" BUILD_HOST:silvering/units/PROFILE/
-```
-
-```sh
-git -C ~/mirror-repurpose rev-parse HEAD
-git -C ~/mirror-repurpose status --porcelain --ignored
-mkdir -p ~/silvering/units/PROFILE/userdata && cd ~/silvering/units/PROFILE/userdata
-FILE_CONTEXTS=IMAGE/file_contexts \
-    ~/mirror-repurpose/silvering/userdata.sh 0xSIZE ../adbkey.pub userdata.img
-```
-
-The checkout must still be at `COMMIT`, the commit `system.img` was built
-from (stage 5), and `git status` must print nothing: `userdata.sh` runs from
-it. With `build --root` or `--checkout`, use those folders here and set
-`SILVERING_ROOT` to the root. Use the size exactly as the plan printed it,
-with `0x`. The script checks
-the new file system and writes `userdata.img.sha256` beside it. Copy both
-into the images folder and plan again:
+Run that command with your build host in place of `BUILD_HOST` (and the
+same `--root` and `--checkout` as for `build`, if you gave them). It builds
+`userdata.img` on the build host with the public half of this computer's ADB
+key (`~\.android\adbkey.pub`; `--key` names another), so that the new
+system trusts this computer from its first boot:
 
 ```powershell
-scp BUILD_HOST:silvering/units/PROFILE/userdata/userdata.img BUILD_HOST:silvering/units/PROFILE/userdata/userdata.img.sha256 $images
+python tools\install.py userdata --host BUILD_HOST --images $images --size 0xSIZE
+```
+
+Use the size exactly as the plan printed it, with `0x`. On the build host
+it finds the image folder holding this `system.img` (by its sha256, hashed
+again) and labels the new file system with the `file_contexts` that `build`
+left beside it. Holding the build's lock, it runs `silvering/userdata.sh`
+from a new work tree of this computer's commit (the build host's checkout
+must hold that commit), which checks the new file system before hashing
+it. It fetches `userdata.img` and its sha256 into `$images` only after
+checking them here: the sha256 the build host printed, a whole ext4 file
+system exactly the size the partition takes less its 16 KiB encryption
+footer, and inside it this computer's key and the USB setting, owned and
+labelled as the board's `init.rc` makes them. The build host's copy is
+removed. **Expected:** exit 0 and `Made userdata.img`. Exit 1: run it
+again. Exit 3: **Stop** and read why; an image folder without
+`file_contexts` (built before the installer's `build` stage) needs
+`build --approved` again (stage 6).
+
+Then plan again:
+
+```powershell
 python tools\install.py plan --images $images --serial $serial
 ```
 
@@ -557,6 +560,6 @@ hand, and the installer will take them over:
 - `plan` and `flash` check the image's profile and that the unit was seen
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
-- Preparing the build host (stage 5), copying the image back (stage 7)
-  and building `userdata.img` (stage 9) are commands you run yourself.
+- Preparing the build host (stage 5) and copying the image back (stage 7)
+  are commands you run yourself.
 - Stage 8's storage check, stage 12 and stage 13.
