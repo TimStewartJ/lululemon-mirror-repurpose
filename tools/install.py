@@ -1904,9 +1904,14 @@ def userdata_tree(image: pathlib.Path) -> dict[str, tuple[int, int, int, str | N
             path, inode = pending.pop()
             if len(found) >= 4 * len(USERDATA_TREE):
                 raise ValueError("it holds more than userdata.sh puts in it")
+            if path in found:
+                raise ValueError(f"it holds /data/{path} twice")
             label = file_system.attributes(inode).get((ext4image.SELINUX_INDEX, ext4image.SELINUX_NAME))
             data = None
             if stat.S_ISDIR(inode["mode"]):
+                names = [name for name, _ in file_system.directory(inode)]
+                if len(names) != len(set(names)):
+                    raise ValueError(f"{('/data/' + path).rstrip('/')} names an entry twice")
                 pending += [(f"{path}/{name.decode('utf-8', 'replace')}".lstrip("/"), file_system.inode(number))
                             for name, number in file_system.directory(inode)]
             elif stat.S_ISREG(inode["mode"]):
@@ -1960,12 +1965,13 @@ def check_userdata(image: pathlib.Path, hash_file: pathlib.Path, sha256: str, si
 
 
 def place_new(source: pathlib.Path, target: pathlib.Path) -> None:
-    """Moves SOURCE to TARGET only if nothing is there yet (FileExistsError otherwise): never replaces a file."""
+    """Puts SOURCE at TARGET only if nothing is there yet (FileExistsError otherwise): never replaces a file.
+    Once it returns, or raises after TARGET exists, TARGET is this file; on POSIX SOURCE stays as a second name,
+    for its temporary folder to remove."""
     if os.name == "nt":
         os.rename(source, target)  # Windows' rename never replaces an existing file
     else:
         os.link(source, target)
-        os.unlink(source)
 
 
 def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, checkout: str, size_text: str,
