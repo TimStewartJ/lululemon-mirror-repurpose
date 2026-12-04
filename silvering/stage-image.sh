@@ -75,7 +75,13 @@ debugfs -f "$stage/meta.cmds" "$raw" 2>/dev/null | python "$here/stage.py" check
 rm -f "$raw"
 
 unlock "$stage/check"
-mkdir -p "$dest"
+# A new folder of its own: never one that is already there, nor a link to elsewhere.
+mkdir -p "$(dirname "$dest")"
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "$dest already exists: an image folder is never reused" >&2
+    exit 1
+fi
+mkdir "$dest"
 chmod 600 "$stage/image/system.img"
 mv "$stage/image/system.img" "$dest/system.img"
 cp "$unit/unit.json" "$dest/unit.json"
