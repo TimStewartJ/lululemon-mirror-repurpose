@@ -1141,8 +1141,8 @@ private_folders() {
     outside_work_trees "$unit"
     keys=${SILVERING_KEYS:-$root/keys}
     case $keys in /*) ;; *) stop "SILVERING_KEYS=$keys: name the keys' folder by its full path" ;; esac
-    [ ! -L "$root/images" ] || stop "$root/images must not be a link"
     outside_work_trees "$root/images"
+    [ ! -L "$root/images" ] || stop "$root/images must not be a link"
     outside_work_trees "$keys"
     mkdir -p "$root/images" "$keys" || again "cannot make $root/images or $keys"
     keys=$(cd "$keys" && pwd -P) || again "cannot enter $keys"
