@@ -3046,6 +3046,7 @@ class Build(unittest.TestCase):
             self.assertEqual(record, {"schema": install.IMAGE_RECORD_SCHEMA, "profile": "msm8916-gtest",
                                       "image": BUILT_RESULT["image"], "folder": BUILT_RESULT["folder"],
                                       "sha256": "ab" * 32, "approvedSha256": hashlib.sha256(approved.read_bytes()).hexdigest(),
+                                      "copiesSha256": hashlib.sha256((self.folder / "SHA256SUMS").read_bytes()).hexdigest(),
                                       "unread": ["/system/bin/qseecomd", "/system/etc/wifi/macaddr.conf"]})
             self.assertEqual(install.main(arguments), 0)
             self.assertEqual(install.read_image_record(self.folder), record)
@@ -3588,9 +3589,14 @@ FETCH_UNREAD = ["/system/bin/qseecomd", "/system/etc/x"]
 
 def image_record(unit: pathlib.Path, folder=FETCH_FOLDER, sha256=None, profile="msm8916-gtest",
                  approved=b"/system/bin/qseecomd\n/system/etc/x\n") -> None:
+    sums = unit / install.COPY_SUMS
+    if not sums.exists():
+        sums.write_text(f"{'1' * 64}  ramdisk.tar\n{'2' * 64}  system.tar\n")
     install.save_image_record(unit, {"profile": profile, "image": folder.rsplit("/", 1)[1], "folder": folder,
                                      "sha256": sha256 or hashlib.sha256(SYSTEM).hexdigest(),
-                                     "approvedSha256": hashlib.sha256(approved).hexdigest(), "unread": FETCH_UNREAD})
+                                     "approvedSha256": hashlib.sha256(approved).hexdigest(),
+                                     "copiesSha256": hashlib.sha256(sums.read_bytes()).hexdigest(),
+                                     "unread": FETCH_UNREAD})
 
 
 class Fetch(unittest.TestCase):
@@ -3645,6 +3651,11 @@ class Fetch(unittest.TestCase):
         image_record(self.unit, folder="/home/owner/silvering/images/../keys")
         self.assertIn("is not one build wrote", self.get()["problem"])
         image_record(self.unit)
+        (self.unit / install.COPY_SUMS).write_text(f"{'3' * 64}  ramdisk.tar\n{'2' * 64}  system.tar\n")
+        self.assertIn("no longer holds the copies the image was built from", self.get()["problem"])
+        (self.unit / install.COPY_SUMS).unlink()
+        self.assertIn("no longer holds the copies", self.get()["problem"])
+        image_record(self.unit)
         self.images.mkdir()
         (self.images / "userdata.img").write_bytes(b"old")
         self.assertIn("is not empty", self.get()["problem"])
@@ -3691,6 +3702,19 @@ class Fetch(unittest.TestCase):
         self.assertEqual(result["verdict"], install.AGAIN, result)
         self.assertIn("test its memory", result["problem"])
         self.assertEqual(len(reads), 2)
+        self.assert_nothing_kept()
+        shutil.rmtree(self.images)
+        reads.clear()
+
+        def interrupted(image, hash_file, kernel=False):
+            reads.append(image)
+            if len(reads) == 2:
+                raise KeyboardInterrupt
+            return real_check(image, hash_file, kernel)
+
+        with unittest.mock.patch.object(install, "check_image", side_effect=interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            self.get()
         self.assert_nothing_kept()
 
     def test_the_stage_answers_with_its_exit_codes(self):

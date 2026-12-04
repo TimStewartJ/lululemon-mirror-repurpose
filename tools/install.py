@@ -1497,7 +1497,7 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
     mode = "approved" if approved is not None else "test"
     result = {"verdict": BUILT, "mode": mode, "problem": None, "profile": None, "kernelRelease": None,
               "sent": [], "image": None, "folder": None, "sha256": None, "unread": None, "log": None,
-              "keys": None, "approvedSha256": None}
+              "keys": None, "approvedSha256": None, "copiesSha256": None}
     holder = None
     try:
         checkout_found = inside_checkout(folder)
@@ -1546,6 +1546,7 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
                 files[name] = pathlib.Path(staging) / name
                 sums[name] = hashlib.sha256(data).hexdigest()
             result["approvedSha256"] = sums.get(APPROVED)
+            result["copiesSha256"] = hashlib.sha256(sums_bytes).hexdigest()
             signers = {name: checked_app(name, files[name], path) for name, path in apps.items()}
             if len(set(signers.values())) != 1:
                 raise BuildStop("Mirror Home and the OTA supervisor are signed with different keys, and the "
@@ -2145,7 +2146,7 @@ def save_image_record(folder: pathlib.Path, result: dict) -> None:
     Replaced whole, so that it never names half of one image and half of another."""
     record = {"schema": IMAGE_RECORD_SCHEMA, "profile": result["profile"], "image": result["image"],
               "folder": result["folder"], "sha256": result["sha256"], "approvedSha256": result["approvedSha256"],
-              "unread": result["unread"]}
+              "copiesSha256": result["copiesSha256"], "unread": result["unread"]}
     part = folder / (IMAGE_RECORD + ".part")
     with create_private(part) as stream:
         stream.write(json.dumps(record, indent=1).encode("utf-8"))
@@ -2173,7 +2174,7 @@ def read_image_record(folder: pathlib.Path) -> dict:
                 and unit_path(folder_name) and folder_name.endswith(f"/images/{image}")
                 and REMOTE_FOLDER.fullmatch(folder_name) and ".." not in folder_name.split("/")
                 and all(isinstance(record[key], str) and SHA256.fullmatch(record[key])
-                        for key in ("sha256", "approvedSha256"))
+                        for key in ("sha256", "approvedSha256", "copiesSha256"))
                 and isinstance(record["profile"], str) and isinstance(record["unread"], list)
                 and all(unit_path(path) for path in record["unread"])):
             raise ValueError
@@ -2262,10 +2263,19 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
     as plan does, then a second time once in place."""
     result = {"verdict": FETCHED, "problem": None, "image": None, "folder": None, "sha256": None,
               "profile": None, "kernelRelease": None, "unread": None}
-    placed = []
+    placed, kept = [], False
     try:
         record = read_image_record(unit)
         result.update(image=record["image"], folder=record["folder"], profile=record["profile"])
+        # The record holds for the copies it was built from: a folder copied again (another unit, or this one
+        # anew) needs its own approved build.
+        try:
+            copies = hashlib.sha256((unit / COPY_SUMS).read_bytes()).hexdigest()
+        except OSError:
+            copies = None
+        if copies != record["copiesSha256"]:
+            raise BuildStop(f"{unit} no longer holds the copies the image was built from ({COPY_SUMS} differs): "
+                            "build it again with build --approved (stage 6)")
         prepare_images_folder(folder)
         try:
             profiles = board_profiles()
@@ -2320,13 +2330,16 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
         if second["sha256"] != record["sha256"] or sorted(entry.name for entry in folder.iterdir()) != sorted(SYSTEM_PARTS):
             raise RuntimeError(f"{folder} changed while system.img was fetched into it: run again")
         result["sha256"] = record["sha256"]
+        kept = True
     except BuildStop as error:
         result.update(verdict=STOP, problem=str(error))
     except (RuntimeError, OSError) as error:
         result.update(verdict=AGAIN, problem=str(error))
-    if result["verdict"] != FETCHED:
-        for name in placed:
-            (folder / name).unlink(missing_ok=True)
+    finally:
+        # Also when interrupted: nothing stays that was not read twice.
+        if not kept:
+            for name in placed:
+                (folder / name).unlink(missing_ok=True)
     return result
 
 

@@ -287,7 +287,9 @@ python tools\install.py fetch --host BUILD_HOST --unit $unit --images $images
 On the build host it checks that folder first: in `~/silvering/images`,
 reached through no link, holding the approved list `build` sent (a test
 image has none, so it is never fetched), and a `system.img` whose sha256,
-hashed again, is the one `build` named. The files the image's `unit.json`
+hashed again, is the one `build` named. `$unit` must still hold the copies
+that image was built from (a folder copied again needs its own approved
+build). The files the image's `unit.json`
 says it lacks must be the approved ones. Then it copies `system.img` and
 `system.img.sha256` by `scp` into a private folder of its own in
 `$images`, which must be new or empty and in no git checkout. Before it
