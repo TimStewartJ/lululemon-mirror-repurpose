@@ -3195,6 +3195,15 @@ class BuildHost(unittest.TestCase):
         self.assertIn("an image folder is never reused", result["problem"])
         self.assertEqual(elsewhere.read_text(), "keep")
         self.assertFalse((image / "file_contexts").exists())
+        shutil.rmtree(self.root / "images")
+        (self.base / "other-images").mkdir()
+        (self.root / "images").symlink_to(self.base / "other-images")
+        (self.root / "seen").unlink(missing_ok=True)
+        result = self.build(approved)
+        self.assertEqual(result["verdict"], install.STOP, (result, self.shown))
+        self.assertIn("images must not be a link", result["problem"])
+        self.assertFalse((self.root / "seen").exists())
+        self.assertEqual(list((self.base / "other-images").iterdir()), [])
 
     def test_a_file_changed_on_the_way_is_sent_again(self):
         send = install.scp_sender("scp", "host")
@@ -3723,6 +3732,13 @@ class Fetch(unittest.TestCase):
         self.assertIn("test its memory", result["problem"])
         self.assertEqual(len(reads), 2)
         self.assert_nothing_kept()
+        shutil.rmtree(self.images)
+        reads.clear()
+        with unittest.mock.patch.object(install, "check_image", side_effect=flipping), \
+                unittest.mock.patch.object(pathlib.Path, "unlink", side_effect=PermissionError("in use")):
+            result = self.get()
+        self.assertEqual(result["verdict"], install.STOP, result)
+        self.assertIn("system.img, system.img.sha256 could not be removed", result["problem"])
         shutil.rmtree(self.images)
         reads.clear()
 

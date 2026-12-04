@@ -1141,6 +1141,7 @@ private_folders() {
     outside_work_trees "$unit"
     keys=${SILVERING_KEYS:-$root/keys}
     case $keys in /*) ;; *) stop "SILVERING_KEYS=$keys: name the keys' folder by its full path" ;; esac
+    [ ! -L "$root/images" ] || stop "$root/images must not be a link"
     outside_work_trees "$root/images"
     outside_work_trees "$keys"
     mkdir -p "$root/images" "$keys" || again "cannot make $root/images or $keys"
@@ -2349,13 +2350,21 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
     finally:
         # Also when interrupted: nothing stays that was not read twice, and nothing else is removed.
         if not kept:
+            left = []
             for name, placed_identity in placed.items():
                 try:
                     status = (folder / name).stat()
+                except OSError:
+                    continue
+                try:
                     if (status.st_dev, status.st_ino) == placed_identity:
                         (folder / name).unlink()
                 except OSError:
-                    pass
+                    left.append(name)
+            if left:
+                result.update(verdict=STOP, problem=f"{result['problem']}; {', '.join(left)} could not be removed "
+                                                    f"from {folder}: remove {'them' if len(left) > 1 else 'it'} "
+                                                    "by hand, then fetch into a new folder")
         if holder is not None:
             holder.close()
     return result
