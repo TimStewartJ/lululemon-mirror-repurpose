@@ -2354,7 +2354,10 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
             for name, placed_identity in placed.items():
                 try:
                     status = (folder / name).stat()
+                except FileNotFoundError:
+                    continue
                 except OSError:
+                    left.append(name)
                     continue
                 try:
                     if (status.st_dev, status.st_ino) == placed_identity:
