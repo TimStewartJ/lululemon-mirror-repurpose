@@ -121,9 +121,12 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
        ./userdata.sh <partition-size:userdata, 0x...> adbkey.pub userdata.img
    ```
 
-4. Copy `system.img` and, in the session, the new `userdata.img` to the
-   flashing computer, each with its sha256 file, into an empty folder, and
-   check **both** hashes there before the first write:
+4. Fetch `system.img` with `python tools\install.py fetch --host lazrik
+   --unit <unit folder> --images <folder>` (the getting-started guide's
+   stage 7; it takes only an image `build --approved` made, and reads it
+   twice) and, in the session, make the new `userdata.img` with
+   `install.py userdata` (stage 9), each with its sha256 file in that one
+   folder, and check **both** hashes there before the first write:
    `python tools\install.py plan --images <folder> --first-flash
    msm8916-g52cbf28` hashes each image and
    reads it through the same open file, walks every chunk of the sparse file

@@ -1268,6 +1268,11 @@ if [ "$code" -ne 0 ]; then
 fi
 [ -n "$image" ] || stop "the build ended without naming its image; read its log: ${log:-none}"
 cp "$unit/ramdisk/file_contexts" "$root/images/$image/file_contexts" || again "cannot put file_contexts beside the image"
+# The list beside the image marks it as built to be written; `fetch` copies no image without it.
+if [ "$mode" = approved ]; then
+    cp "$unit/unread-approved.txt" "$root/images/$image/unread-approved.txt" \
+        || again "cannot put unread-approved.txt beside the image"
+fi
 python3 - "$root/images/$image" <<'EOF' || stop "cannot read unit.json or system.img.sha256 in $root/images/$image"
 import json, os, sys
 folder = sys.argv[1]
@@ -1492,7 +1497,7 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
     mode = "approved" if approved is not None else "test"
     result = {"verdict": BUILT, "mode": mode, "problem": None, "profile": None, "kernelRelease": None,
               "sent": [], "image": None, "folder": None, "sha256": None, "unread": None, "log": None,
-              "keys": None}
+              "keys": None, "approvedSha256": None}
     holder = None
     try:
         checkout_found = inside_checkout(folder)
@@ -1540,6 +1545,7 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
                     stream.write(data)
                 files[name] = pathlib.Path(staging) / name
                 sums[name] = hashlib.sha256(data).hexdigest()
+            result["approvedSha256"] = sums.get(APPROVED)
             signers = {name: checked_app(name, files[name], path) for name, path in apps.items()}
             if len(set(signers.values())) != 1:
                 raise BuildStop("Mirror Home and the OTA supervisor are signed with different keys, and the "
@@ -1676,8 +1682,8 @@ def print_build(result: dict, host: str, folder: pathlib.Path) -> None:
     else:
         print(f"Built the image to write on {host} for profile {result['profile']}: {result['folder']}")
         print(f"  system.img sha256 {result['sha256']}")
-        print(f"  It lacks the {count} files {APPROVED} lists. Next: stage 7 copies system.img and "
-              "system.img.sha256 from that folder; stage 9 uses its file_contexts.")
+        print(f"  It lacks the {count} files {APPROVED} lists; {folder / IMAGE_RECORD} names it. Next: fetch "
+              "copies it to this computer (stage 7); stage 9 uses its file_contexts.")
     if result["log"]:
         print(f"  The build's log on {host}: {result['log']}")
 
@@ -1703,6 +1709,11 @@ def command_build(arguments: argparse.Namespace) -> int:
                 stream.write("".join(f"{path}\n" for path in result["unread"]).encode("utf-8"))
         except OSError as error:
             result.update(verdict=AGAIN, problem=f"the list of unread files could not be saved ({error}): run again")
+    elif result["verdict"] == BUILT:
+        try:
+            save_image_record(folder, result)
+        except OSError as error:
+            result.update(verdict=AGAIN, problem=f"{IMAGE_RECORD} could not be saved ({error}): run again")
     if arguments.json:
         print(json.dumps({"schema": "mirror-install-build/1", **result}, indent=1))
     else:
@@ -1773,7 +1784,7 @@ for sums in "$root"/images/*/system.img.sha256; do
     [ -z "$found" ] || stop "two image folders hold this system.img ($found, ${sums%/*}): remove the one you will not write"
     found=${sums%/*}
 done
-[ -n "$found" ] || stop "no folder in $root/images holds this system.img (sha256 $want): copy it from the folder build --approved named (stage 7)"
+[ -n "$found" ] || stop "no folder in $root/images holds this system.img (sha256 $want): fetch it with install.py fetch (stage 7)"
 [ -f "$found/system.img" ] && [ ! -L "$found/system.img" ] || stop "$found holds no system.img"
 got=$(sha256sum < "$found/system.img" | cut -d' ' -f1) || again "cannot read $found/system.img"
 [ "$got" = "$want" ] || stop "$found/system.img is not what its system.img.sha256 records: build the image again (stage 6)"
@@ -1984,7 +1995,7 @@ def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, 
     remote = None
     try:
         if not folder.is_dir():
-            raise BuildStop(f"{folder} is not a folder: copy system.img into it first (stage 7)")
+            raise BuildStop(f"{folder} is not a folder: fetch system.img into it first (stage 7)")
         present = [name for name in USERDATA_PARTS if (folder / name).exists()]
         if present:
             raise BuildStop(f"{folder} already holds {', '.join(present)}: remove {'them' if len(present) > 1 else 'it'} "
@@ -1994,8 +2005,8 @@ def make_userdata(folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str, 
         try:
             system = check_image(folder / "system.img", folder / "system.img.sha256")
         except (OSError, ValueError) as error:
-            raise BuildStop(f"{folder} holds no checked system.img ({error}): copy it and its .sha256 from the "
-                            "image folder build --approved named (stage 7)") from None
+            raise BuildStop(f"{folder} holds no checked system.img ({error}): fetch it with install.py fetch "
+                            "(stage 7)") from None
         raw, key_line = adb_key_line(key)
         commit = local_commit()
         progress(f"Building userdata.img on the build host for a {size}-byte partition (system.img sha256 "
@@ -2115,6 +2126,235 @@ def command_userdata(arguments: argparse.Namespace) -> int:
     else:
         print_userdata(result, folder)
     return USERDATA_EXIT[result["verdict"]]
+
+
+# ---------------------------------------------------------------------------
+# The fetch: the image `build --approved` made, copied from the build host into a new images folder.
+# ---------------------------------------------------------------------------
+
+FETCHED = "fetched"
+FETCH_EXIT = {FETCHED: 0, AGAIN: 1, STOP: 3}
+IMAGE_RECORD = "image-to-write.json"
+IMAGE_RECORD_SCHEMA = "mirror-install-image/1"
+SYSTEM_PARTS = ("system.img", "system.img.sha256")
+MAX_RECORD = 1 << 20
+
+
+def save_image_record(folder: pathlib.Path, result: dict) -> None:
+    """Names, in the unit's folder, the image an approved build made: `fetch` copies that one and no other.
+    Replaced whole, so that it never names half of one image and half of another."""
+    record = {"schema": IMAGE_RECORD_SCHEMA, "profile": result["profile"], "image": result["image"],
+              "folder": result["folder"], "sha256": result["sha256"], "approvedSha256": result["approvedSha256"],
+              "unread": result["unread"]}
+    part = folder / (IMAGE_RECORD + ".part")
+    with create_private(part) as stream:
+        stream.write(json.dumps(record, indent=1).encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(part, folder / IMAGE_RECORD)
+
+
+def read_image_record(folder: pathlib.Path) -> dict:
+    """The image `build --approved` last made for the unit in FOLDER, as it named it; BuildStop if none."""
+    path = folder / IMAGE_RECORD
+    try:
+        if path.stat().st_size > MAX_RECORD:
+            raise BuildStop(f"{path} is not one build wrote: too large")
+        record = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        raise BuildStop(f"{folder} names no image to write ({IMAGE_RECORD}): build it with build --approved "
+                        "(stage 6); a test image is never fetched") from None
+    except (OSError, ValueError) as error:
+        raise BuildStop(f"{path} cannot be read ({error}): build the image again with build --approved") from None
+    image, folder_name = record.get("image") if isinstance(record, dict) else None, None
+    try:
+        folder_name = record["folder"]
+        if not (record["schema"] == IMAGE_RECORD_SCHEMA and isinstance(image, str) and IMAGE_NAME.fullmatch(image)
+                and unit_path(folder_name) and folder_name.endswith(f"/images/{image}")
+                and REMOTE_FOLDER.fullmatch(folder_name) and ".." not in folder_name.split("/")
+                and all(isinstance(record[key], str) and SHA256.fullmatch(record[key])
+                        for key in ("sha256", "approvedSha256"))
+                and isinstance(record["profile"], str) and isinstance(record["unread"], list)
+                and all(unit_path(path) for path in record["unread"])):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise BuildStop(f"{path} is not one build wrote: build the image again with build --approved") from None
+    return record
+
+
+# Checks, on the build host, that the image folder the unit's record names is one an approved build made with
+# the list sent then, under ROOT/images, holding the system.img its .sha256 and the record name (hashed
+# again); prints the files its unit.json says the image lacks.
+FETCH_CHECK = "main() {\n" + BUILD_HOST_COMMON + r"""
+set -u
+root=$(home "$1"); folder=$2; want=$3; listed=$4
+for tool in sha256sum python3 head; do
+    command -v "$tool" >/dev/null 2>&1 || stop "the build host has no $tool"
+done
+case $root in /*) ;; *) stop "$root is not a full path" ;; esac
+case $folder in *[!A-Za-z0-9._/-]*) stop "$folder is not an image folder" ;; esac
+[ "${folder%/*}" = "$root/images" ] || stop "$folder is not in $root/images: fetch takes only an image build made there (use --root)"
+for path in "$root/images" "$folder" "$folder/system.img" "$folder/system.img.sha256" \
+        "$folder/unread-approved.txt" "$folder/unit.json"; do
+    [ ! -L "$path" ] || stop "$path must not be a link"
+done
+[ -d "$folder" ] || stop "$folder is gone: build the image again with build --approved (stage 6)"
+[ -f "$folder/unread-approved.txt" ] \
+    || stop "$folder holds no unread-approved.txt, so no approved build made it (a test image, or one built before the installer kept the list): never write it; build it with build --approved (stage 6)"
+got=$(sha256sum < "$folder/unread-approved.txt" | cut -d' ' -f1) || again "cannot read $folder/unread-approved.txt"
+[ "$got" = "$listed" ] || stop "$folder was built with another list of unread files than the one build --approved sent: build it again (stage 6)"
+set -f
+set -- $(head -c 1024 "$folder/system.img.sha256")
+set +f
+[ "${1:-}" = "$want" ] && [ "${2:-}" = system.img ] && [ $# -eq 2 ] \
+    || stop "$folder/system.img.sha256 does not record the sha256 build named ($want): build the image again (stage 6)"
+[ -f "$folder/system.img" ] || stop "$folder holds no system.img"
+got=$(sha256sum < "$folder/system.img" | cut -d' ' -f1) || again "cannot read $folder/system.img"
+[ "$got" = "$want" ] || stop "$folder/system.img is not what its system.img.sha256 records: build the image again (stage 6)"
+python3 - "$folder" <<'EOF' || stop "cannot read unit.json in $folder"
+import json, os, sys
+with open(os.path.join(sys.argv[1], "unit.json")) as f:
+    unit = json.load(f)
+print("MIRROR-BUILD result " + json.dumps(sorted(path for path, _ in unit["unread"] + unit["unreadBuildCopy"])))
+EOF
+}
+main "$@" </dev/null
+"""
+
+
+def image_profile(checked: dict, profiles: list[dict]) -> str:
+    """The id of the one board profile whose kernel and module machine system.img was made for."""
+    found = [profile for profile in profiles if profile["match"]["kernelRelease"] == checked["kernelRelease"]]
+    if len(found) != 1:
+        raise BuildStop(f"system.img was made for kernel {checked['kernelRelease']}, which "
+                        + ("no board profile names" if not found else "more than one board profile names"))
+    if found[0]["match"].get("moduleMachine") != checked["moduleMachine"]:
+        raise BuildStop(f"system.img's Wi-Fi module is built for {checked['moduleMachine']}, not the modules "
+                        f"profile {found[0]['id']} loads")
+    return found[0]["id"]
+
+
+def prepare_images_folder(folder: pathlib.Path) -> None:
+    """A new, private images folder, outside any git checkout; an empty one is taken as it is."""
+    checkout = inside_checkout(folder)
+    if checkout is not None:
+        raise BuildStop(f"{folder} is inside a git checkout ({checkout}); the image holds the board's files and "
+                        "must stay private")
+    if folder.exists():
+        if not folder.is_dir() or folder.is_symlink():
+            raise BuildStop(f"{folder} is not a folder")
+        if any(folder.iterdir()):
+            raise BuildStop(f"{folder} is not empty: fetch into a new folder, so that no other image can be "
+                            "written by mistake")
+    else:
+        try:
+            folder.mkdir(mode=0o700)
+        except FileNotFoundError:
+            raise BuildStop(f"{folder.parent} does not exist") from None
+    if os.name != "nt":
+        folder.chmod(0o700)
+
+
+def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fetcher, root: str,
+                progress: Callable[[str], None]) -> dict:
+    """Copies the system.img that `build --approved` last made for the unit, and its sha256, from the build host
+    into FOLDER, new and empty: only after the build host has checked that folder, and this computer the copy,
+    as plan does, then a second time once in place."""
+    result = {"verdict": FETCHED, "problem": None, "image": None, "folder": None, "sha256": None,
+              "profile": None, "kernelRelease": None, "unread": None}
+    placed = []
+    try:
+        record = read_image_record(unit)
+        result.update(image=record["image"], folder=record["folder"], profile=record["profile"])
+        prepare_images_folder(folder)
+        try:
+            profiles = board_profiles()
+        except (ValueError, OSError) as error:
+            raise BuildStop(f"the board profiles cannot be read: {error}") from None
+        progress(f"Checking {record['folder']} on the build host (system.img sha256 {record['sha256'][:12]}...)")
+        code, marks = run(FETCH_CHECK, [root, record["folder"], record["sha256"], record["approvedSha256"]])
+        host_answer(code, marks, "show the image")
+        try:
+            unread = json.loads([text for kind, text in marks if kind == "result"][-1])
+            if not (isinstance(unread, list) and all(unit_path(path) for path in unread)):
+                raise ValueError
+        except (IndexError, ValueError):
+            raise RuntimeError("the build host did not say which files the image lacks: run again") from None
+        if sorted(set(unread)) != sorted(set(record["unread"])):
+            raise BuildStop(f"{record['folder']} lacks other files than the approved build named: build the "
+                            "image again with build --approved (stage 6)")
+        result["unread"] = sorted(set(unread))
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".fetch-") as staging:
+            arrived = pathlib.Path(staging)
+            progress(f"Fetching system.img ({record['image']})")
+            code = fetch([f"{record['folder']}/{name}" for name in SYSTEM_PARTS], arrived)
+            if code != 0:
+                raise RuntimeError(f"system.img could not be fetched (scp exit {code}): run again")
+            if sorted(entry.name for entry in arrived.iterdir()) != sorted(SYSTEM_PARTS):
+                raise RuntimeError("the fetch did not bring system.img and its .sha256 alone: run again")
+            progress("Checking the copy: its sha256, every chunk, its file system and its kernel")
+            try:
+                checked = check_image(arrived / SYSTEM_PARTS[0], arrived / SYSTEM_PARTS[1], kernel=True)
+            except ValueError as error:
+                raise RuntimeError(f"the copy of system.img cannot be used: {error}: run again") from None
+            if checked["sha256"] != record["sha256"]:
+                raise RuntimeError(f"the fetched system.img.sha256 records {checked['sha256']}, the build "
+                                   f"{record['sha256']}: run again")
+            if checked["afterFileSystem"] == "unknown":
+                raise BuildStop("system.img holds bytes after its file system that do not begin with dm-verity's "
+                                "metadata")
+            profile = image_profile(checked, profiles)
+            if profile != record["profile"]:
+                raise BuildStop(f"system.img was made for profile {profile}, but the build named {record['profile']}")
+            result.update(kernelRelease=checked["kernelRelease"])
+            for name in SYSTEM_PARTS:
+                place_new(arrived / name, folder / name)
+                placed.append(name)
+        # Read again where it stays: this computer may change bytes it reads (a flipped bit in memory).
+        progress("Reading system.img a second time, in place")
+        try:
+            second = check_image(folder / SYSTEM_PARTS[0], folder / SYSTEM_PARTS[1])
+        except ValueError as error:
+            raise RuntimeError(f"system.img read differently the second time ({error}): this computer may "
+                               "change what it reads; test its memory, then run again") from None
+        if second["sha256"] != record["sha256"] or sorted(entry.name for entry in folder.iterdir()) != sorted(SYSTEM_PARTS):
+            raise RuntimeError(f"{folder} changed while system.img was fetched into it: run again")
+        result["sha256"] = record["sha256"]
+    except BuildStop as error:
+        result.update(verdict=STOP, problem=str(error))
+    except (RuntimeError, OSError) as error:
+        result.update(verdict=AGAIN, problem=str(error))
+    if result["verdict"] != FETCHED:
+        for name in placed:
+            (folder / name).unlink(missing_ok=True)
+    return result
+
+
+def print_fetch(result: dict, folder: pathlib.Path) -> None:
+    if result["verdict"] != FETCHED:
+        print(f"Fetch: {'STOP' if result['verdict'] == STOP else 'RUN AGAIN'}: {result['problem']}")
+        return
+    print(f"Fetched the image to write ({result['image']}) into {folder}")
+    print(f"  system.img sha256 {result['sha256']}: made for kernel {result['kernelRelease']}, profile "
+          f"{result['profile']}; it lacks the {len(result['unread'])} files the approved list names.")
+    print(f"  Next: python tools\\install.py plan --images {folder} (stage 7).")
+
+
+def command_fetch(arguments: argparse.Namespace) -> int:
+    problems = remote_problems(arguments.host, arguments.root, "~")
+    if problems:
+        print("Could not fetch: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    ssh, scp = shutil.which("ssh"), shutil.which("scp")
+    unit = pathlib.Path(arguments.unit).expanduser().resolve()
+    folder = pathlib.Path(arguments.images).expanduser().resolve()
+    result = fetch_image(unit, folder, ssh_runner(ssh, arguments.host, lambda line: say(line, error=True)),
+                         scp_fetcher(scp, arguments.host), arguments.root, lambda line: say(line, error=True))
+    if arguments.json:
+        print(json.dumps({"schema": "mirror-install-fetch/1", **result}, indent=1))
+    else:
+        print_fetch(result, folder)
+    return FETCH_EXIT[result["verdict"]]
 
 
 # ---------------------------------------------------------------------------
@@ -4417,6 +4657,17 @@ def main(argv: list[str] | None = None) -> int:
                                      "(default ~/mirror-repurpose)")
     userdata_stage.add_argument("--json", action="store_true", help="print the result as JSON")
     userdata_stage.set_defaults(run=command_userdata)
+    fetch_stage = stages.add_parser("fetch", help="changes no unit: copies the image build --approved made from "
+                                                  "the build host into a new images folder, and checks it")
+    fetch_stage.add_argument("--host", required=True, help="the build host, as `ssh HOST` reaches it")
+    fetch_stage.add_argument("--unit", required=True, metavar="FOLDER",
+                             help=f"the unit's folder, where build --approved wrote {IMAGE_RECORD}")
+    fetch_stage.add_argument("--images", required=True, metavar="FOLDER",
+                             help="a new or empty folder outside any git checkout, for system.img and its .sha256")
+    fetch_stage.add_argument("--root", default="~/silvering",
+                             help="the build host's Silvering folder, as for build (default ~/silvering)")
+    fetch_stage.add_argument("--json", action="store_true", help="print the result as JSON")
+    fetch_stage.set_defaults(run=command_fetch)
     plan = stages.add_parser("plan", help="reads only: checks the images and the unit in fastboot, and prints "
                                           "the only writes allowed")
     plan.add_argument("--images", required=True, metavar="FOLDER",

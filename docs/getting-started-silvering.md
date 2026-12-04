@@ -268,30 +268,50 @@ listed, and the installer checks the image's own list again.
 **Expected:** exit 0, `Built the image to write`, its folder on the build
 host (`IMAGE`, a full path such as
 `/home/you/silvering/images/silvering-userdebug-20261201-094808`) and its
-`system.img` sha256. Note both: that folder, and only that one, holds
-the image you will write, and beside it the `file_contexts` of the ramdisk
-it was built with, which stage 9 uses.
+`system.img` sha256. On the build host it leaves beside the image the
+approved list and the `file_contexts` of the ramdisk it was built with,
+which stage 9 uses; on this computer it writes `image-to-write.json` in
+`$unit`, naming that folder and that sha256. That folder, and only that
+one, holds the image you will write.
 
 ## 7. Check the image on the flashing computer
 
-Copy `system.img` and `system.img.sha256` from `IMAGE` (never from
-`TEST_IMAGE`, and not `unit.json`) into a new, empty folder:
+Fetch the image that `$unit\image-to-write.json` names into a new folder
+(the same `--root` as for `build`, if you gave one):
 
 ```powershell
 $images = "$env:USERPROFILE\mirror-images"
-New-Item -ItemType Directory $images | Out-Null
-scp BUILD_HOST:IMAGE/system.img BUILD_HOST:IMAGE/system.img.sha256 $images
+python tools\install.py fetch --host BUILD_HOST --unit $unit --images $images
+```
+
+On the build host it checks that folder first: in `~/silvering/images`,
+reached through no link, holding the approved list `build` sent (a test
+image has none, so it is never fetched), and a `system.img` whose sha256,
+hashed again, is the one `build` named. The files the image's `unit.json`
+says it lacks must be the approved ones. Then it copies `system.img` and
+`system.img.sha256` by `scp` into a private folder of its own in
+`$images`, which must be new or empty and in no git checkout. Before it
+keeps them, it does what `plan` does with them: it hashes the image, walks
+every chunk and checks that it is a whole ext4 file system, and reads which
+kernel it was made for from its Wi-Fi module
+(`/system/lib/modules/wlan.ko`); that kernel's board profile must be
+`PROFILE`. Once in place, it reads the image a second time: a computer
+whose memory changes bits gives two different answers. **Expected:** exit 0
+and `Fetched the image to write`. Exit 1: run it again (a copy that does
+not match, or the build host could not be reached); if the second reading
+differed, test this computer's memory first. Exit 3: **Stop** and read why.
+
+Then:
+
+```powershell
 python tools\install.py plan --images $images
 ```
 
-It hashes the image, walks every chunk of it and checks that it is a whole
-ext4 file system. It reads which kernel the image was made for from its
-Wi-Fi module (`/system/lib/modules/wlan.ko`) and names the board profile
-that vouches for it. **Expected:** exit 4, `incomplete`, with no `Stop`
-line: the unit is not in fastboot yet and `userdata.img` is not built. The
-`system.img` sha256 it prints must be the one noted at the end of stage 6,
-and the profile it names must be `PROFILE`; if not, or there is any `Stop`
-line: **Stop**. A profile whose `install` is still `null` is a Stop here:
+**Expected:** exit 4, `incomplete`, with no `Stop` line: the unit is not in
+fastboot yet and `userdata.img` is not built. The `system.img` sha256 it
+prints must be the one `build` printed at the end of stage 6, and the
+profile it names must be `PROFILE`; if not, or there is any `Stop` line:
+**Stop**. A profile whose `install` is still `null` is a Stop here:
 the installer writes only images for a profile this project has seen and
 accepted an image for.
 
@@ -561,6 +581,5 @@ hand, and the installer will take them over:
 - `plan` and `flash` check the image's profile and that the unit was seen
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
-- Preparing the build host (stage 5) and copying the image back (stage 7)
-  are commands you run yourself.
+- Preparing the build host (stage 5) is commands you run yourself.
 - Stage 8's storage check, stage 12 and stage 13.
