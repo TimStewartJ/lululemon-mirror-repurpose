@@ -3074,6 +3074,7 @@ class BuildHost(unittest.TestCase):
             echo "keys=$SILVERING_KEYS"
         } > "$SILVERING_ROOT/seen"
         image=$SILVERING_ROOT/images/silvering-userdebug-20261201-100000
+        [ -n "${KEEP_IMAGE:-}" ] || rm -rf "$image"
         mkdir -p "$image"
         echo '{"unread": [["/system/bin/qseecomd", "denied"]], "unreadBuildCopy": [["/system/etc/x", "denied"]]}' > "$image/unit.json"
         echo "$(printf 'ab%.0s' $(seq 32))  system.img" > "$image/system.img.sha256"
@@ -3179,6 +3180,21 @@ class BuildHost(unittest.TestCase):
         image = self.root / "images" / "silvering-userdebug-20261201-100000"
         self.assertEqual((image / install.APPROVED).read_bytes(), approved.read_bytes())
         self.assertEqual(result["approvedSha256"], hashlib.sha256(approved.read_bytes()).hexdigest())
+
+    def test_an_image_folder_holding_the_marker_already_or_a_link_to_elsewhere_is_a_stop(self):
+        approved = self.base / "approved.txt"
+        approved.write_text("/system/bin/qseecomd\n/system/etc/x\n")
+        image = self.root / "images" / "silvering-userdebug-20261201-100000"
+        image.mkdir(parents=True)
+        elsewhere = self.base / "elsewhere"
+        elsewhere.write_text("keep")
+        (image / install.APPROVED).symlink_to(elsewhere)
+        with unittest.mock.patch.dict(os.environ, {"KEEP_IMAGE": "1"}):
+            result = self.build(approved)
+        self.assertEqual(result["verdict"], install.STOP, (result, self.shown))
+        self.assertIn("an image folder is never reused", result["problem"])
+        self.assertEqual(elsewhere.read_text(), "keep")
+        self.assertFalse((image / "file_contexts").exists())
 
     def test_a_file_changed_on_the_way_is_sent_again(self):
         send = install.scp_sender("scp", "host")
@@ -3591,7 +3607,7 @@ def image_record(unit: pathlib.Path, folder=FETCH_FOLDER, sha256=None, profile="
                  approved=b"/system/bin/qseecomd\n/system/etc/x\n") -> None:
     sums = unit / install.COPY_SUMS
     if not sums.exists():
-        sums.write_text(f"{'1' * 64}  ramdisk.tar\n{'2' * 64}  system.tar\n")
+        unit_copies(unit)
     install.save_image_record(unit, {"profile": profile, "image": folder.rsplit("/", 1)[1], "folder": folder,
                                      "sha256": sha256 or hashlib.sha256(SYSTEM).hexdigest(),
                                      "approvedSha256": hashlib.sha256(approved).hexdigest(),
@@ -3651,10 +3667,14 @@ class Fetch(unittest.TestCase):
         image_record(self.unit, folder="/home/owner/silvering/images/../keys")
         self.assertIn("is not one build wrote", self.get()["problem"])
         image_record(self.unit)
-        (self.unit / install.COPY_SUMS).write_text(f"{'3' * 64}  ramdisk.tar\n{'2' * 64}  system.tar\n")
+        (self.unit / "system.tar").write_bytes(b"replaced")
+        self.assertIn("differs from SHA256SUMS", self.get()["problem"])
+        unit_copies(self.unit, system_files={"lib/modules/pronto/pronto_wlan.ko": module(),
+                                             "build.prop": b"ro.build.id=ANOTHER\n"})
         self.assertIn("no longer holds the copies the image was built from", self.get()["problem"])
         (self.unit / install.COPY_SUMS).unlink()
-        self.assertIn("no longer holds the copies", self.get()["problem"])
+        self.assertIn("holds no SHA256SUMS", self.get()["problem"])
+        unit_copies(self.unit)
         image_record(self.unit)
         self.images.mkdir()
         (self.images / "userdata.img").write_bytes(b"old")
@@ -3716,6 +3736,39 @@ class Fetch(unittest.TestCase):
                 self.assertRaises(KeyboardInterrupt):
             self.get()
         self.assert_nothing_kept()
+
+    def test_an_interrupted_placement_keeps_nothing_it_placed_and_removes_nothing_else(self):
+        real_place = install.place_new
+
+        def interrupted_after(source, target):
+            real_place(source, target)
+            raise KeyboardInterrupt
+
+        with unittest.mock.patch.object(install, "place_new", side_effect=interrupted_after), \
+                self.assertRaises(KeyboardInterrupt):
+            self.get()
+        self.assert_nothing_kept()
+
+        def another_first(source, target):
+            if target.name.endswith(".sha256"):
+                target.write_text("another run's")
+            real_place(source, target)
+
+        shutil.rmtree(self.images)
+        with unittest.mock.patch.object(install, "place_new", side_effect=another_first):
+            result = self.get()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertEqual([entry.name for entry in self.images.iterdir()], ["system.img.sha256"])
+        self.assertEqual((self.images / "system.img.sha256").read_text(), "another run's")
+
+    def test_a_copy_running_into_the_unit_folder_holds_the_fetch_back(self):
+        holder = (self.unit / install.COPY_LOCK).open("a+b")
+        self.addCleanup(holder.close)
+        install.lock(holder)  # another open file: flock and msvcrt refuse a second lock even in this process
+        result = self.get()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertIn("a copy into", result["problem"])
+        self.assertEqual(self.calls, [])
 
     def test_the_stage_answers_with_its_exit_codes(self):
         arguments = ["fetch", "--host", "builder", "--unit", str(self.unit), "--images", str(self.images)]
