@@ -90,9 +90,14 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 
 ## Before the cable
 
-1. On lazrik, the image: `SYSTEM_TAR=... ALLOW_UNREAD=<approved list>
-   ./build.sh` (one path per line; the build refuses if the unread files
-   the image needs are not exactly those), with
+1. The image, built by `python tools\install.py build --host lazrik --unit
+   <unit folder> --approved <approved list>` (the getting-started guide's
+   stages 4 to 6; it runs `build.sh` on lazrik with `ALLOW_UNREAD=<approved
+   list>`, one path per line, and the build refuses if the unread files
+   the image needs are not exactly those). Only such a build leaves the
+   approved list beside the image and names it in the unit folder's
+   `image-to-write.json`, which `fetch` (step 4) requires; an image built by
+   hand with `build.sh` is never fetched. The image carries
    `~/silvering/apps/MirrorUpdater.apk` at OTA
    supervisor **1.4.1** or later, built with the bootstrap secret this
    computer keeps (`otactl.py build-supervisor`). Older supervisors do not

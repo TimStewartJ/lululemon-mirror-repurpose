@@ -1267,6 +1267,10 @@ if [ "$code" -ne 0 ]; then
     stop "the build failed (exit $code); read its log: ${log:-none}"
 fi
 [ -n "$image" ] || stop "the build ended without naming its image; read its log: ${log:-none}"
+for name in file_contexts unread-approved.txt; do
+    [ ! -L "$root/images" ] && [ ! -L "$root/images/$image" ] && [ ! -e "$root/images/$image/$name" ] \
+        && [ ! -L "$root/images/$image/$name" ] || stop "$root/images/$image already holds $name, or is reached through a link: an image folder is never reused"
+done
 cp "$unit/ramdisk/file_contexts" "$root/images/$image/file_contexts" || again "cannot put file_contexts beside the image"
 # The list beside the image marks it as built to be written; `fetch` copies no image without it.
 if [ "$mode" = approved ]; then
@@ -2263,17 +2267,22 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
     as plan does, then a second time once in place."""
     result = {"verdict": FETCHED, "problem": None, "image": None, "folder": None, "sha256": None,
               "profile": None, "kernelRelease": None, "unread": None}
-    placed, kept = [], False
+    placed, kept, holder = {}, False, None
     try:
         record = read_image_record(unit)
         result.update(image=record["image"], folder=record["folder"], profile=record["profile"])
-        # The record holds for the copies it was built from: a folder copied again (another unit, or this one
-        # anew) needs its own approved build.
+        # The record holds for the copies it was built from, as they are on disk now and while this runs: a
+        # folder copied again (another unit, or this one anew) needs its own approved build.
         try:
-            copies = hashlib.sha256((unit / COPY_SUMS).read_bytes()).hexdigest()
+            holder = (unit / COPY_LOCK).open("a+b")
+            lock(holder)
         except OSError:
-            copies = None
-        if copies != record["copiesSha256"]:
+            raise RuntimeError(f"a copy into {unit} is running: run again once it ends") from None
+        try:
+            _, sums_bytes = checked_copies(unit)
+        except RuntimeError as error:
+            raise BuildStop(str(error)) from None
+        if hashlib.sha256(sums_bytes).hexdigest() != record["copiesSha256"]:
             raise BuildStop(f"{unit} no longer holds the copies the image was built from ({COPY_SUMS} differs): "
                             "build it again with build --approved (stage 6)")
         prepare_images_folder(folder)
@@ -2318,8 +2327,10 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
                 raise BuildStop(f"system.img was made for profile {profile}, but the build named {record['profile']}")
             result.update(kernelRelease=checked["kernelRelease"])
             for name in SYSTEM_PARTS:
+                # Known before it is placed, so that an interruption at any point removes it, and only it.
+                status = (arrived / name).stat()
+                placed[name] = (status.st_dev, status.st_ino)
                 place_new(arrived / name, folder / name)
-                placed.append(name)
         # Read again where it stays: this computer may change bytes it reads (a flipped bit in memory).
         progress("Reading system.img a second time, in place")
         try:
@@ -2336,10 +2347,17 @@ def fetch_image(unit: pathlib.Path, folder: pathlib.Path, run: Runner, fetch: Fe
     except (RuntimeError, OSError) as error:
         result.update(verdict=AGAIN, problem=str(error))
     finally:
-        # Also when interrupted: nothing stays that was not read twice.
+        # Also when interrupted: nothing stays that was not read twice, and nothing else is removed.
         if not kept:
-            for name in placed:
-                (folder / name).unlink(missing_ok=True)
+            for name, placed_identity in placed.items():
+                try:
+                    status = (folder / name).stat()
+                    if (status.st_dev, status.st_ino) == placed_identity:
+                        (folder / name).unlink()
+                except OSError:
+                    pass
+        if holder is not None:
+            holder.close()
     return result
 
 
