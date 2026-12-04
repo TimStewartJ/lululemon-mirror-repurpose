@@ -3031,6 +3031,26 @@ class Build(unittest.TestCase):
                     self.assertEqual(install.main(["build", "--unit", str(self.folder), *refused]), 1)
             self.assertEqual(len(self.runs), runs)
 
+    def test_an_approved_build_names_its_image_for_fetch_and_a_test_build_keeps_that_name(self):
+        approved = self.folder / install.APPROVED
+        approved.write_text("/system/bin/qseecomd\n/system/etc/wifi/macaddr.conf\n")
+        arguments = ["build", "--host", "builder", "--unit", str(self.folder),
+                     "--mirror-home", str(self.apps["MirrorHome.apk"]), "--updater", str(self.apps["MirrorUpdater.apk"])]
+        with unittest.mock.patch.object(install, "ssh_runner", return_value=self.run_script), \
+                unittest.mock.patch.object(install, "scp_sender", return_value=self.send), \
+                unittest.mock.patch.object(install.shutil, "which", return_value="/usr/bin/ssh"), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(install.main(arguments + ["--approved", str(approved)]), 0)
+            self.assertIn("Next: fetch", out.getvalue())
+            record = install.read_image_record(self.folder)
+            self.assertEqual(record, {"schema": install.IMAGE_RECORD_SCHEMA, "profile": "msm8916-gtest",
+                                      "image": BUILT_RESULT["image"], "folder": BUILT_RESULT["folder"],
+                                      "sha256": "ab" * 32, "approvedSha256": hashlib.sha256(approved.read_bytes()).hexdigest(),
+                                      "unread": ["/system/bin/qseecomd", "/system/etc/wifi/macaddr.conf"]})
+            self.assertEqual(install.main(arguments), 0)
+            self.assertEqual(install.read_image_record(self.folder), record)
+        self.assertFalse((self.folder / (install.IMAGE_RECORD + ".part")).exists())
+
 
 @unittest.skipUnless(os.name != "nt" and all(map(shutil.which, ("bash", "git", "flock", "sha256sum", "tar", "python3"))),
                      "the build host's scripts run with bash")
@@ -3122,6 +3142,7 @@ class BuildHost(unittest.TestCase):
         self.assertEqual((unit / "ramdisk" / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])
         image = self.root / "images" / "silvering-userdebug-20261201-100000"
         self.assertEqual((image / "file_contexts").read_bytes(), UNIT_RAMDISK["file_contexts"])
+        self.assertFalse((image / install.APPROVED).exists())  # a test image is never fetched
         self.assertEqual(list((unit / ".incoming").iterdir()), [])
         for folder in (self.root, self.root / "units", unit):
             self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
@@ -3154,6 +3175,9 @@ class BuildHost(unittest.TestCase):
         seen = self.seen()
         self.assertEqual((seen["allow"], seen["list"]), (f"{unit}/unread-approved.txt", "/system/bin/qseecomd,/system/etc/x,"))
         self.assertEqual((unit / "unread-approved.txt").read_bytes(), approved.read_bytes())
+        image = self.root / "images" / "silvering-userdebug-20261201-100000"
+        self.assertEqual((image / install.APPROVED).read_bytes(), approved.read_bytes())
+        self.assertEqual(result["approvedSha256"], hashlib.sha256(approved.read_bytes()).hexdigest())
 
     def test_a_file_changed_on_the_way_is_sent_again(self):
         send = install.scp_sender("scp", "host")
@@ -3556,6 +3580,210 @@ class UserdataHost(unittest.TestCase):
         self.assertEqual(result["verdict"], install.STOP, result)
         self.assertIn("build.lock must not be a link", result["problem"])
         self.assertFalse((self.base / "elsewhere.lock").exists())
+
+
+FETCH_FOLDER = "/home/owner/silvering/images/silvering-userdebug-20261204-090000"
+FETCH_UNREAD = ["/system/bin/qseecomd", "/system/etc/x"]
+
+
+def image_record(unit: pathlib.Path, folder=FETCH_FOLDER, sha256=None, profile="msm8916-gtest",
+                 approved=b"/system/bin/qseecomd\n/system/etc/x\n") -> None:
+    install.save_image_record(unit, {"profile": profile, "image": folder.rsplit("/", 1)[1], "folder": folder,
+                                     "sha256": sha256 or hashlib.sha256(SYSTEM).hexdigest(),
+                                     "approvedSha256": hashlib.sha256(approved).hexdigest(), "unread": FETCH_UNREAD})
+
+
+class Fetch(unittest.TestCase):
+    def setUp(self):
+        self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.unit = self.base / "unit"
+        self.unit.mkdir()
+        image_record(self.unit)
+        self.images = self.base / "images"
+        use_profiles(self, PROFILE)
+        self.calls = []
+        self.unread = FETCH_UNREAD
+        self.system = self.hashed = SYSTEM
+
+    def run_script(self, script, arguments):
+        self.calls.append((script, arguments))
+        return 0, [("result", json.dumps(self.unread))]
+
+    def fetch(self, paths, target):
+        self.calls.append(("scp", paths))
+        (target / "system.img").write_bytes(self.system)
+        (target / "system.img.sha256").write_text(f"{hashlib.sha256(self.hashed).hexdigest()}  system.img\n")
+        return 0
+
+    def get(self):
+        return install.fetch_image(self.unit, self.images, self.run_script, self.fetch, "~/silvering", lambda line: None)
+
+    def assert_nothing_kept(self):
+        self.assertEqual(list(self.images.iterdir()) if self.images.exists() else [], [])
+
+    def test_the_approved_image_arrives_checked_into_a_new_folder(self):
+        result = self.get()
+        self.assertEqual(result["verdict"], install.FETCHED, result)
+        self.assertEqual((result["sha256"], result["profile"], result["kernelRelease"], result["unread"]),
+                         (hashlib.sha256(SYSTEM).hexdigest(), "msm8916-gtest", KERNEL, FETCH_UNREAD))
+        self.assertEqual(sorted(entry.name for entry in self.images.iterdir()), ["system.img", "system.img.sha256"])
+        self.assertEqual((self.images / "system.img").read_bytes(), SYSTEM)
+        (check, arguments), (scp, paths) = self.calls
+        self.assertIs(check, install.FETCH_CHECK)
+        self.assertEqual(arguments, ["~/silvering", FETCH_FOLDER, hashlib.sha256(SYSTEM).hexdigest(),
+                                     hashlib.sha256(b"/system/bin/qseecomd\n/system/etc/x\n").hexdigest()])
+        self.assertEqual(paths, [f"{FETCH_FOLDER}/system.img", f"{FETCH_FOLDER}/system.img.sha256"])
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(self.images.stat().st_mode), 0o700)
+        stops = []
+        images, _ = install.check_images(self.images, stops, [])
+        self.assertEqual((list(images), stops), (["system"], []))
+
+    def test_only_an_image_an_approved_build_named_is_fetched_into_an_empty_folder_outside_a_checkout(self):
+        (self.unit / install.IMAGE_RECORD).unlink()
+        self.assertIn("a test image is never fetched", self.get()["problem"])
+        image_record(self.unit, folder="/home/owner/silvering/images/../keys")
+        self.assertIn("is not one build wrote", self.get()["problem"])
+        image_record(self.unit)
+        self.images.mkdir()
+        (self.images / "userdata.img").write_bytes(b"old")
+        self.assertIn("is not empty", self.get()["problem"])
+        checkout = self.base / "checkout"
+        (checkout / ".git").mkdir(parents=True)
+        self.images = checkout / "images"
+        self.assertIn("inside a git checkout", self.get()["problem"])
+        self.assertEqual(self.calls, [])
+
+    def test_an_image_that_is_not_the_one_build_named_is_not_kept(self):
+        cases = (
+            ("other unread files", lambda: setattr(self, "unread", ["/system/bin/qseecomd"]), install.STOP,
+             "lacks other files than the approved build named"),
+            ("changed on the way", lambda: setattr(self, "system", SYSTEM[:-1] + b"x"), install.AGAIN, "sha256 is"),
+            ("another image", lambda: setattr(self, "system", system_image(blocks=33)), install.AGAIN, "sha256 is"),
+            ("another profile", lambda: image_record(self.unit, profile="msm8916-other"), install.STOP,
+             "made for profile msm8916-gtest, but the build named msm8916-other"),
+            ("another kernel", lambda: (image_record(self.unit, sha256=hashlib.sha256(OTHER_KERNEL).hexdigest()),
+                                        setattr(self, "system", OTHER_KERNEL), setattr(self, "hashed", OTHER_KERNEL)),
+             install.STOP, "which no board profile names"),
+        )
+        for name, change, verdict, problem in cases:
+            with self.subTest(name):
+                self.calls, self.unread, self.system, self.hashed = [], FETCH_UNREAD, SYSTEM, SYSTEM
+                image_record(self.unit)
+                shutil.rmtree(self.images, ignore_errors=True)
+                change()
+                result = self.get()
+                self.assertEqual(result["verdict"], verdict, result)
+                self.assertIn(problem, result["problem"])
+                self.assert_nothing_kept()
+
+    def test_an_image_that_reads_differently_the_second_time_is_not_kept(self):
+        real_check, reads = install.check_image, []
+
+        def flipping(image, hash_file, kernel=False):
+            reads.append(image)
+            if len(reads) == 2:
+                raise ValueError("system.img's sha256 is 00, but system.img.sha256 records ab")
+            return real_check(image, hash_file, kernel)
+
+        with unittest.mock.patch.object(install, "check_image", side_effect=flipping):
+            result = self.get()
+        self.assertEqual(result["verdict"], install.AGAIN, result)
+        self.assertIn("test its memory", result["problem"])
+        self.assertEqual(len(reads), 2)
+        self.assert_nothing_kept()
+
+    def test_the_stage_answers_with_its_exit_codes(self):
+        arguments = ["fetch", "--host", "builder", "--unit", str(self.unit), "--images", str(self.images)]
+        with unittest.mock.patch.object(install, "ssh_runner", return_value=self.run_script), \
+                unittest.mock.patch.object(install, "scp_fetcher", return_value=self.fetch), \
+                unittest.mock.patch.object(install.shutil, "which", return_value="/usr/bin/ssh"), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(install.main(arguments), 0)
+            self.assertIn("plan --images", out.getvalue())
+            self.assertEqual(install.main(arguments), 3)  # no longer empty
+            self.assertEqual(install.main(["fetch", "--host", "b", "--unit", "u", "--images", "i"]), 1)
+
+
+OTHER_KERNEL = system_image(content=module(vermagic="3.10.49-perf-gother SMP preempt mod_unload modversions aarch64"))
+
+
+@unittest.skipUnless(os.name != "nt" and all(map(shutil.which, ("bash", "sha256sum", "python3"))),
+                     "the build host's scripts need bash, sha256sum and python3")
+class FetchHost(unittest.TestCase):
+    """FETCH_CHECK run by bash through stand-ins for ssh and scp."""
+
+    def setUp(self):
+        self.base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.base / "silvering"
+        self.image = self.root / "images" / "silvering-userdebug-20261204-090000"
+        self.image.mkdir(parents=True)
+        (self.image / "system.img").write_bytes(SYSTEM)
+        (self.image / "system.img.sha256").write_text(f"{hashlib.sha256(SYSTEM).hexdigest()}  system.img\n")
+        (self.image / "unit.json").write_text(json.dumps({"unread": [["/system/bin/qseecomd", "denied"]],
+                                                          "unreadBuildCopy": [["/system/etc/x", "denied"]]}))
+        self.approved = b"/system/bin/qseecomd\n/system/etc/x\n"
+        (self.image / install.APPROVED).write_bytes(self.approved)
+        bin_folder = self.base / "bin"
+        bin_folder.mkdir()
+        tools = {
+            "ssh": 'while [ "$1" != "--" ]; do shift; done; shift 2; exec sh -c "$1"',
+            "scp": 'while [ "$1" != "--" ]; do shift; done; shift\n'
+                   'for last; do :; done\n'
+                   'while [ "$#" -gt 1 ]; do cp "${1#*:}" "$last"; shift; done',
+        }
+        for name, body in tools.items():
+            (bin_folder / name).write_text("#!/bin/sh\n" + body + "\n")
+            (bin_folder / name).chmod(0o755)
+        environment = unittest.mock.patch.dict(os.environ, {"PATH": f"{bin_folder}:{os.environ['PATH']}"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.unit = self.base / "unit"
+        self.unit.mkdir()
+        image_record(self.unit, folder=str(self.image))
+        self.images = self.base / "images"
+        use_profiles(self, PROFILE)
+        self.shown = []
+
+    def get(self):
+        shutil.rmtree(self.images, ignore_errors=True)
+        return install.fetch_image(self.unit, self.images, install.ssh_runner("ssh", "host", self.shown.append),
+                                   install.scp_fetcher("scp", "host"), str(self.root), lambda line: None)
+
+    def test_the_build_host_shows_only_the_approved_image_it_still_holds_as_built(self):
+        result = self.get()
+        self.assertEqual(result["verdict"], install.FETCHED, (result, self.shown))
+        self.assertEqual((self.images / "system.img").read_bytes(), SYSTEM)
+        cases = (
+            ("a test image", lambda: (self.image / install.APPROVED).unlink(), "no approved build made it"),
+            ("another list", lambda: (self.image / install.APPROVED).write_bytes(b"/system/bin/qseecomd\n"),
+             "another list of unread files"),
+            ("a changed image", lambda: (self.image / "system.img").write_bytes(SYSTEM[:-1] + b"x"),
+             "is not what its system.img.sha256 records"),
+            ("another image", lambda: (self.image / "system.img.sha256").write_text(f"{'0' * 64}  system.img\n"),
+             "does not record the sha256 build named"),
+            ("a linked list", lambda: ((self.image / install.APPROVED).unlink(),
+                                       (self.base / "list").write_bytes(self.approved),
+                                       (self.image / install.APPROVED).symlink_to(self.base / "list")),
+             "must not be a link"),
+            ("elsewhere", lambda: image_record(self.unit, folder=str(self.base / "other" / "images" / "x")),
+             "is not in"),
+        )
+        for name, change, problem in cases:
+            with self.subTest(name):
+                change()
+                result = self.get()
+                self.assertEqual(result["verdict"], install.STOP, result)
+                self.assertIn(problem, result["problem"])
+                self.assertEqual(list(self.images.iterdir()), [])
+                self.setUp_image()
+
+    def setUp_image(self):
+        (self.image / install.APPROVED).unlink(missing_ok=True)
+        (self.image / install.APPROVED).write_bytes(self.approved)
+        (self.image / "system.img").write_bytes(SYSTEM)
+        (self.image / "system.img.sha256").write_text(f"{hashlib.sha256(SYSTEM).hexdigest()}  system.img\n")
+        image_record(self.unit, folder=str(self.image))
 
 
 if __name__ == "__main__":
