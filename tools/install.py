@@ -4666,6 +4666,7 @@ SUPERVISOR_ADMIN_CLASS = f"{SUPERVISOR_PACKAGE}.OtaDeviceAdminReceiver"
 # The one permission Mirror Home's Wi-Fi setup needs that an app built into /system is not given.
 LOCATION = "android.permission.ACCESS_FINE_LOCATION"
 DONE, TO_DO = "done", "to do"
+ENABLED_ADMINS = "Enabled Device Admins (User 0):"
 OWNER_TIMEOUT = 120
 
 
@@ -4691,10 +4692,13 @@ def unit_text(tools: identify.Tools, serial: str, command: str) -> str:
 
 def device_owner(dump: str) -> tuple[str | None, str | None]:
     """(package, admin component) of the device owner `dumpsys device_policy` names, or (None, None) when
-    it names none. Raises when the dump is not Android 6's device policy state at all."""
-    if "Device Policy Manager state" not in dump:
-        raise ValueError("`dumpsys device_policy` did not print the device policy state")
+    it names none. Raises unless the dump is Android 6's device policy state in full: its heading, then
+    user 0's enabled admins ending with mPasswordOwner, so that a dump cut short never reads as no owner."""
     lines = dump.splitlines()
+    heading = next((index for index, line in enumerate(lines) if line.strip() == ENABLED_ADMINS), None)
+    if "Current Device Policy Manager state:" not in lines[:1] or heading is None \
+            or not any(line.strip().startswith("mPasswordOwner=") for line in lines[heading + 1:]):
+        raise ValueError("`dumpsys device_policy` did not print the device policy state in full")
     for index, line in enumerate(lines):
         if line.strip() == "Device Owner:":
             indent = len(line) - len(line.lstrip())
@@ -4719,6 +4723,26 @@ def device_owner(dump: str) -> tuple[str | None, str | None]:
                 admin = f"{match.group(1)}/{admin_class}"
             return package, admin
     return None, None
+
+
+def admin_enabled(dump: str, admin: str) -> bool:
+    """Whether user 0's enabled admins in `dumpsys device_policy` (as device_owner checked it) list ADMIN,
+    printed as `PACKAGE/.Class:`."""
+    lines = dump.splitlines()
+    heading = next(index for index, line in enumerate(lines) if line.strip() == ENABLED_ADMINS)
+    for line in lines[heading + 1:]:
+        if line.strip().startswith("mPasswordOwner="):
+            break
+        if line.strip() == f"{admin}:":
+            return True
+    return False
+
+
+def supervisor_owns(state: dict) -> bool:
+    """The supervisor's package is the device owner, through its own receiver (where Android names one)
+    and with that receiver an enabled admin."""
+    return state["owner"] == SUPERVISOR_PACKAGE and state["adminEnabled"] \
+        and state["ownerAdmin"] in (None, f"{SUPERVISOR_PACKAGE}/{SUPERVISOR_ADMIN_CLASS}")
 
 
 def permission_granted(dump: str, package: str, permission: str) -> bool | None:
@@ -4754,11 +4778,17 @@ def owner_state(tools: identify.Tools, serial: str) -> dict:
     for package in (SUPERVISOR_PACKAGE, HOME_PACKAGE):
         answer = unit_text(tools, serial, f"pm path {package}")
         installed[package] = any(line.startswith("package:/") for line in answer.splitlines())
-    owner, admin = device_owner(unit_text(tools, serial, "dumpsys device_policy"))
-    granted = permission_granted(unit_text(tools, serial, f"dumpsys package {HOME_PACKAGE}"), HOME_PACKAGE,
-                                 LOCATION) if installed[HOME_PACKAGE] else None
+    policy = unit_text(tools, serial, "dumpsys device_policy")
+    owner, admin = device_owner(policy)
+    granted = None
+    if installed[HOME_PACKAGE]:
+        granted = permission_granted(unit_text(tools, serial, f"dumpsys package {HOME_PACKAGE}"), HOME_PACKAGE,
+                                     LOCATION)
+        if granted is None:
+            raise ValueError("`dumpsys package` did not print Mirror Home's package state")
     fingerprint = unit_text(tools, serial, "getprop ro.build.fingerprint").strip() or None
-    return {"installed": installed, "owner": owner, "ownerAdmin": admin, "locationGranted": granted,
+    return {"installed": installed, "owner": owner, "ownerAdmin": admin,
+            "adminEnabled": admin_enabled(policy, SUPERVISOR_ADMIN), "locationGranted": granted,
             "fingerprint": shown_text(fingerprint)}
 
 
@@ -4787,13 +4817,20 @@ def owner_stage(tools: identify.Tools, serial: str | None, check: bool) -> tuple
         result["before"] = before
         missing = [package for package, present in before["installed"].items() if not present]
         if missing:
-            result["advice"].append(f"Stop: {', '.join(missing)} is not installed on the unit. The image must carry "
+            result["advice"].append(f"Stop: {', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not "
+                                    f"installed on the unit. The image must carry "
                                     f"Mirror Home and the supervisor; check that stage 11's verify passed for the "
                                     f"images that were written. This stage changed nothing.")
             return {**result, "verdict": STOP, "after": before}, EXIT_CODES[STOP]
         if before["owner"] not in (None, SUPERVISOR_PACKAGE):
             result["advice"].append(f"Stop: Android names another device owner ({shown_text(before['owner'])}). This "
                                     f"stage changed nothing; do not reset the unit or remove that app to force it.")
+            return {**result, "verdict": STOP, "after": before}, EXIT_CODES[STOP]
+        if before["owner"] == SUPERVISOR_PACKAGE and not supervisor_owns(before):
+            result["advice"].append(f"Stop: Android names the supervisor's package as device owner, but not through "
+                                    f"{SUPERVISOR_ADMIN} as an enabled admin (it names "
+                                    f"{shown_text(before['ownerAdmin']) or 'no receiver'}). This stage changed "
+                                    f"nothing; keep this output and ask before going on.")
             return {**result, "verdict": STOP, "after": before}, EXIT_CODES[STOP]
         steps = {"owner": DONE if before["owner"] == SUPERVISOR_PACKAGE else TO_DO,
                  "location": DONE if before["locationGranted"] else TO_DO}
@@ -4810,9 +4847,9 @@ def owner_stage(tools: identify.Tools, serial: str | None, check: bool) -> tuple
             command = f"dpm set-device-owner {SUPERVISOR_ADMIN}"
             result["changes"].append(command)
             result["answers"]["owner"] = answer_lines(unit_text(tools, found, command))
-            owner, _ = device_owner(unit_text(tools, found, "dumpsys device_policy"))
-            if owner != SUPERVISOR_PACKAGE:
-                result["after"] = owner_state(tools, found)
+            owned = owner_state(tools, found)
+            if not supervisor_owns(owned):
+                result["after"] = owned
                 result["advice"].append(
                     "Stop: Android did not make the supervisor the device owner (its answer is listed). On Android "
                     "6 that needs a sole user with no accounts. Do not reset the unit, clear its setup or remove "
@@ -4828,13 +4865,10 @@ def owner_stage(tools: identify.Tools, serial: str | None, check: bool) -> tuple
     except (RuntimeError, ValueError) as error:
         return {**result, "verdict": "unverified",
                 "error": shown_text(str(error).replace(found, "<unit>"), 400)}, 1
-    if after["owner"] != SUPERVISOR_PACKAGE:
+    if not supervisor_owns(after):
         result["advice"].append("Stop: the supervisor was the device owner, then was not when read again. Keep the "
                                 "cable in and this output, and change nothing more.")
         return {**result, "verdict": STOP}, EXIT_CODES[STOP]
-    if after["ownerAdmin"] not in (None, f"{SUPERVISOR_PACKAGE}/{SUPERVISOR_ADMIN_CLASS}"):
-        result["advice"].append(f"Note: Android names the owner's admin as {shown_text(after['ownerAdmin'])}, not "
-                                f"{SUPERVISOR_ADMIN}.")
     if not after["locationGranted"]:
         result["advice"].append(f"Stop: Mirror Home still lacks {LOCATION} (Android's answer is listed); its Wi-Fi "
                                 f"setup cannot list networks without it. Check that the image's Mirror Home is the "
