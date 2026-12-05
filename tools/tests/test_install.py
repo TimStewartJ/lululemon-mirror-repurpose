@@ -3908,7 +3908,7 @@ class Owner(unittest.TestCase):
         self.owner, self.granted, self.state = None, False, "device"
         self.installed = {install.SUPERVISOR_PACKAGE: True, install.HOME_PACKAGE: True}
         self.refuse_owner = self.refuse_grant = False
-        self.policy_dump = None
+        self.policy_dump = self.package_dump = None
         self.sent: list[str] = []
 
     def run_tool(self, arguments):
@@ -3926,6 +3926,8 @@ class Owner(unittest.TestCase):
                 return 0, self.policy_dump, ""
             return 0, WITH_OWNER.format(self.owner) if self.owner else NO_OWNER, ""
         if command == f"dumpsys package {install.HOME_PACKAGE}":
+            if self.package_dump is not None:
+                return 0, self.package_dump, ""
             return 0, home_dump(GRANTED if self.granted else "", user10=GRANTED), ""
         if command == "getprop ro.build.fingerprint":
             return 0, "mirror/silvering/msm8916_64:6.0.1/MMB29M/0123456789ab:userdebug/dev-keys\n", ""
@@ -4008,6 +4010,36 @@ class Owner(unittest.TestCase):
         result, code = self.stage()
         self.assertEqual(1, code)
         self.assertEqual([], self.sent)
+
+    def test_a_dump_cut_short_concludes_nothing_and_sends_nothing(self):
+        for policy, package in ((NO_OWNER.split("  Enabled")[0], None), (NO_OWNER.split("  mPassword")[0], None),
+                                (None, "Packages:\n")):
+            self.policy_dump, self.package_dump = policy, package
+            self.assertEqual(1, self.stage()[1])
+        self.assertEqual([], self.sent)
+
+    def test_the_supervisors_package_through_another_receiver_is_a_stop(self):
+        self.owner = install.SUPERVISOR_PACKAGE
+        self.policy_dump = WITH_OWNER.format(self.owner).replace("ComponentInfo{dev.mirror.repurpose.updater/}",
+                                                                 "ComponentInfo{dev.mirror.repurpose.updater/.Other}")
+        self.assertEqual(3, self.stage()[1])
+        self.policy_dump = WITH_OWNER.format(self.owner).replace("/.OtaDeviceAdminReceiver:", "/.Other:")
+        self.assertEqual(3, self.stage()[1])
+        self.assertEqual([], self.sent)
+
+    def test_an_owner_without_its_receiver_enabled_after_dpm_is_a_stop_before_the_grant(self):
+        self.refuse_owner = False
+        original = self.run_tool
+
+        def receiver_dropped(arguments):
+            answer = original(arguments)
+            if arguments[-1] == "dumpsys device_policy" and self.owner:
+                return 0, answer[1].replace("/.OtaDeviceAdminReceiver:", "/.Other:"), ""
+            return answer
+        self.run_tool = receiver_dropped
+        result, code = self.stage()
+        self.assertEqual(3, code)
+        self.assertEqual([f"dpm set-device-owner {install.SUPERVISOR_ADMIN}"], self.sent)
 
     def test_no_authorized_unit_is_incomplete(self):
         self.state = "unauthorized"
