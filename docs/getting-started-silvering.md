@@ -513,12 +513,21 @@ permission its Wi-Fi setup needs (an app built into `/system` gets no
 permission at install):
 
 ```powershell
-adb -s $serial shell dpm set-device-owner dev.mirror.repurpose.updater/.OtaDeviceAdminReceiver
-adb -s $serial shell pm grant dev.mirror.repurpose android.permission.ACCESS_FINE_LOCATION
+python tools\install.py owner --serial $serial
 ```
 
-**Stop** if Android refuses the device owner; do not reset anything to force
-it.
+It reads the unit first and sends only what is still to do:
+`dpm set-device-owner dev.mirror.repurpose.updater/.OtaDeviceAdminReceiver`,
+then `pm grant dev.mirror.repurpose android.permission.ACCESS_FINE_LOCATION`.
+Each counts only once `dumpsys` on the unit shows it done. `--check` only
+reads and says what is left.
+
+| Exit | What it means | What to do |
+|---|---|---|
+| 0 | Both are in place, read back from the unit. | Go on. |
+| 3 | Android refused the device owner, names another owner, lacks one of the apps, or kept the permission back. | **Stop**, and keep the output. Do not reset anything, clear setup or remove accounts to force it. |
+| 4 | No unit runs Android with ADB authorized (or, with `--check`, something is still to do). | Check the cable; without `--check`, run it again. |
+| 1 | An answer could not be read. | Run it again: it sends nothing already done. |
 
 Pair a browser through USB. `tools\mirror.ps1` checks for the factory
 firmware and refuses Silvering, so forward the port with `adb` itself:
@@ -584,4 +593,5 @@ hand, and the installer will take them over:
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
 - Preparing the build host (stage 5) is commands you run yourself.
-- Stage 8's storage check, stage 12 and stage 13.
+- Stage 8's storage check, the pairing, Wi-Fi and OTA part of stage 12, and
+  stage 13.

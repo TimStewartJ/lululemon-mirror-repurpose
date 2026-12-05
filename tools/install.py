@@ -106,6 +106,12 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               difference, one that fails for another reason concludes nothing,
               and a difference counts only if a second reading of both sides
               rests on the same evidence.
+    owner     CHANGES THE UNIT: over USB ADB (guide stage 12), makes the OTA
+              supervisor the device owner (`dpm set-device-owner`), then gives
+              Mirror Home ACCESS_FINE_LOCATION (`pm grant`), sending each only
+              when the unit's own state shows it still to do. Android 6's
+              adbd gives no exit status, so each counts only once a new
+              `dumpsys` reading shows it done. ``--check`` only reads.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
 that the limits were registered is not known for this board, so its best
@@ -132,6 +138,13 @@ in full (listed); 3 Stop: /system differs from system.img in two readings
 (restart into fastboot and run flash again); 4 incomplete: no unit runs
 Android with ADB authorized; 1 nothing concluded: system.img could not be
 used, the unit's answers could not be read, or two readings disagreed.
+
+For owner: 0 the supervisor is the device owner and Mirror Home holds the
+permission, read back from the unit; 3 Stop: Android refused the device owner
+or the permission, names another device owner, or lacks one of the apps (do not
+reset the unit to force it); 4 incomplete: no unit runs Android with ADB
+authorized, or with ``--check`` something is still to do; 1 an answer could not
+be read (run it again: it sends nothing already done).
 
 For copy: 0 both copies whole and listed in SHA256SUMS; 1 run again: Mirror
 Home could not be reached or refused, a copy was cut off or is not as Mirror
@@ -4642,6 +4655,232 @@ def command_verify(arguments: argparse.Namespace) -> int:
     return code
 
 
+# ---------------------------------------------------------------------------
+# Guide stage 12 over USB: the supervisor as device owner, and Mirror Home's location permission.
+# ---------------------------------------------------------------------------
+
+HOME_PACKAGE = "dev.mirror.repurpose"
+SUPERVISOR_PACKAGE = "dev.mirror.repurpose.updater"
+SUPERVISOR_ADMIN = f"{SUPERVISOR_PACKAGE}/.OtaDeviceAdminReceiver"
+SUPERVISOR_ADMIN_CLASS = f"{SUPERVISOR_PACKAGE}.OtaDeviceAdminReceiver"
+# The one permission Mirror Home's Wi-Fi setup needs that an app built into /system is not given.
+LOCATION = "android.permission.ACCESS_FINE_LOCATION"
+DONE, TO_DO = "done", "to do"
+OWNER_TIMEOUT = 120
+
+
+def owner_runner(arguments: list[str]) -> identify.Result:
+    """identify.run_tool with the unit's bytes kept as they are, and time for a busy unit to answer."""
+    try:
+        completed = subprocess.run(arguments, capture_output=True, timeout=OWNER_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", str(error)
+    return (completed.returncode, completed.stdout.decode("utf-8", "replace"),
+            completed.stderr.decode("utf-8", "replace"))
+
+
+def unit_text(tools: identify.Tools, serial: str, command: str) -> str:
+    """What a command prints on the unit, through `adb exec-out` (no terminal, so no CR LF); raises
+    when adb itself fails. Android 6's adbd gives no exit status, so the answer is judged by its text."""
+    code, out, err = tools.adb("-s", serial, "exec-out", command)
+    if code != 0:
+        raise RuntimeError(f"adb could not run `{command.split()[0]}` on the unit: "
+                           f"{shown_text((err or out).strip().replace(serial, '<unit>')) or 'no answer'}")
+    return out + err
+
+
+def device_owner(dump: str) -> tuple[str | None, str | None]:
+    """(package, admin component) of the device owner `dumpsys device_policy` names, or (None, None) when
+    it names none. Raises when the dump is not Android 6's device policy state at all."""
+    if "Device Policy Manager state" not in dump:
+        raise ValueError("`dumpsys device_policy` did not print the device policy state")
+    lines = dump.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == "Device Owner:":
+            indent = len(line) - len(line.lstrip())
+            fields = {}
+            for following in lines[index + 1:]:
+                if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                    break
+                name, separator, value = following.strip().partition("=")
+                if separator:
+                    fields[name] = value
+            # Android 6 prints the owner as `admin=ComponentInfo{PACKAGE/}`: a package with no class, and no
+            # package= line.
+            match = re.fullmatch(r"ComponentInfo\{([^/}]+)/([^}]*)\}", fields.get("admin", ""))
+            package = fields.get("package") or (match.group(1) if match else None)
+            if not package:
+                raise ValueError("`dumpsys device_policy` names a device owner without its package")
+            admin = None
+            if match and match.group(2):
+                admin_class = match.group(2)
+                if admin_class.startswith("."):
+                    admin_class = match.group(1) + admin_class
+                admin = f"{match.group(1)}/{admin_class}"
+            return package, admin
+    return None, None
+
+
+def permission_granted(dump: str, package: str, permission: str) -> bool | None:
+    """Whether `dumpsys package PACKAGE` shows the permission granted to the package for user 0 (or as an
+    install-time permission); None when the dump holds no such package. Only the package's own block is
+    read: the dump's other sections name permissions too."""
+    lines = dump.splitlines()
+    start = next((index for index, line in enumerate(lines)
+                  if line.strip().startswith(f"Package [{package}] (")), None)
+    if start is None:
+        return None
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    user = None
+    granted = False
+    for line in lines[start + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        heading = re.match(r"\s*User (\d+):", line)
+        if heading:
+            user = int(heading.group(1))
+            continue
+        state = re.fullmatch(rf"\s*{re.escape(permission)}: granted=(true|false)(?:, flags=.*)?", line)
+        if state and user in (None, 0):
+            if state.group(1) == "false":
+                return False
+            granted = True
+    return granted
+
+
+def owner_state(tools: identify.Tools, serial: str) -> dict:
+    """What stage 12 rests on, read from the unit: both apps installed, the device owner, the permission."""
+    installed = {}
+    for package in (SUPERVISOR_PACKAGE, HOME_PACKAGE):
+        answer = unit_text(tools, serial, f"pm path {package}")
+        installed[package] = any(line.startswith("package:/") for line in answer.splitlines())
+    owner, admin = device_owner(unit_text(tools, serial, "dumpsys device_policy"))
+    granted = permission_granted(unit_text(tools, serial, f"dumpsys package {HOME_PACKAGE}"), HOME_PACKAGE,
+                                 LOCATION) if installed[HOME_PACKAGE] else None
+    fingerprint = unit_text(tools, serial, "getprop ro.build.fingerprint").strip() or None
+    return {"installed": installed, "owner": owner, "ownerAdmin": admin, "locationGranted": granted,
+            "fingerprint": shown_text(fingerprint)}
+
+
+def answer_lines(text: str) -> list[str]:
+    return [shown_text(line.strip()) for line in text.splitlines() if line.strip()][:6]
+
+
+def owner_stage(tools: identify.Tools, serial: str | None, check: bool) -> tuple[dict, int]:
+    """The whole stage; the result and the exit code. Each change is sent only when the unit's own state
+    shows it is still to do, and counts only once a new reading of that state shows it done."""
+    try:
+        state, found = find_one_unit(tools, serial)
+    except RuntimeError as error:
+        return {"verdict": "unverified", "error": str(error)}, 1
+    if state != "android" or not found:
+        advice = {
+            "fastboot": "Nothing was read: the unit is in fastboot. Run this stage once Android has started and "
+                        "stage 11's verify has answered.",
+            "android-unauthorized": "Nothing was read: the unit does not accept this computer's ADB key. Wait until "
+                                    "it has finished starting and run this stage again.",
+        }.get(state, "Nothing was read: no unit runs Android with ADB. Connect the cable and wait for it to start.")
+        return {"verdict": INCOMPLETE, "advice": [advice]}, EXIT_CODES[INCOMPLETE]
+    result: dict = {"changes": [], "answers": {}, "advice": []}
+    try:
+        before = owner_state(tools, found)
+        result["before"] = before
+        missing = [package for package, present in before["installed"].items() if not present]
+        if missing:
+            result["advice"].append(f"Stop: {', '.join(missing)} is not installed on the unit. The image must carry "
+                                    f"Mirror Home and the supervisor; check that stage 11's verify passed for the "
+                                    f"images that were written. This stage changed nothing.")
+            return {**result, "verdict": STOP, "after": before}, EXIT_CODES[STOP]
+        if before["owner"] not in (None, SUPERVISOR_PACKAGE):
+            result["advice"].append(f"Stop: Android names another device owner ({shown_text(before['owner'])}). This "
+                                    f"stage changed nothing; do not reset the unit or remove that app to force it.")
+            return {**result, "verdict": STOP, "after": before}, EXIT_CODES[STOP]
+        steps = {"owner": DONE if before["owner"] == SUPERVISOR_PACKAGE else TO_DO,
+                 "location": DONE if before["locationGranted"] else TO_DO}
+        result["steps"] = dict(steps)
+        if check:
+            result["after"] = before
+            if TO_DO in steps.values():
+                result["advice"].append("Read only (--check): run this stage without --check to make what is "
+                                        "listed as to do.")
+                return {**result, "verdict": INCOMPLETE}, EXIT_CODES[INCOMPLETE]
+            result["advice"].append("Both are in place. Go on with pairing and Wi-Fi.")
+            return {**result, "verdict": VERIFIED}, EXIT_CODES[VERIFIED]
+        if steps["owner"] == TO_DO:
+            command = f"dpm set-device-owner {SUPERVISOR_ADMIN}"
+            result["changes"].append(command)
+            result["answers"]["owner"] = answer_lines(unit_text(tools, found, command))
+            owner, _ = device_owner(unit_text(tools, found, "dumpsys device_policy"))
+            if owner != SUPERVISOR_PACKAGE:
+                result["after"] = owner_state(tools, found)
+                result["advice"].append(
+                    "Stop: Android did not make the supervisor the device owner (its answer is listed). On Android "
+                    "6 that needs a sole user with no accounts. Do not reset the unit, clear its setup or remove "
+                    "accounts to force it; keep the cable in and the answer, and ask before going on. Mirror Home "
+                    "works without OTA updates, which then go over USB.")
+                return {**result, "verdict": STOP}, EXIT_CODES[STOP]
+        if steps["location"] == TO_DO:
+            command = f"pm grant {HOME_PACKAGE} {LOCATION}"
+            result["changes"].append(command)
+            result["answers"]["location"] = answer_lines(unit_text(tools, found, command))
+        after = owner_state(tools, found)
+        result["after"] = after
+    except (RuntimeError, ValueError) as error:
+        return {**result, "verdict": "unverified",
+                "error": shown_text(str(error).replace(found, "<unit>"), 400)}, 1
+    if after["owner"] != SUPERVISOR_PACKAGE:
+        result["advice"].append("Stop: the supervisor was the device owner, then was not when read again. Keep the "
+                                "cable in and this output, and change nothing more.")
+        return {**result, "verdict": STOP}, EXIT_CODES[STOP]
+    if after["ownerAdmin"] not in (None, f"{SUPERVISOR_PACKAGE}/{SUPERVISOR_ADMIN_CLASS}"):
+        result["advice"].append(f"Note: Android names the owner's admin as {shown_text(after['ownerAdmin'])}, not "
+                                f"{SUPERVISOR_ADMIN}.")
+    if not after["locationGranted"]:
+        result["advice"].append(f"Stop: Mirror Home still lacks {LOCATION} (Android's answer is listed); its Wi-Fi "
+                                f"setup cannot list networks without it. Check that the image's Mirror Home is the "
+                                f"project's build.")
+        return {**result, "verdict": STOP}, EXIT_CODES[STOP]
+    result["advice"].append("The supervisor is the device owner and Mirror Home has its location permission, each "
+                            "read back from the unit. Go on with pairing and Wi-Fi.")
+    return {**result, "verdict": VERIFIED}, EXIT_CODES[VERIFIED]
+
+
+def print_owner(result: dict) -> None:
+    print(f"Device owner and permission: {result['verdict'].upper()}")
+    before, after = result.get("before"), result.get("after")
+    if before:
+        print(f"  The unit reports {before.get('fingerprint') or 'no fingerprint'}")
+        print(f"  Before: device owner {before['owner'] or 'none'}; Mirror Home's {LOCATION} "
+              f"{'granted' if before['locationGranted'] else 'not granted'}")
+    for command in result.get("changes", []):
+        print(f"  Sent: adb shell {command}")
+    if not result.get("changes") and result.get("steps"):
+        for name, step in result["steps"].items():
+            print(f"  {'Device owner' if name == 'owner' else 'Location permission'}: {step}")
+    for name, lines in result.get("answers", {}).items():
+        for line in lines:
+            print(f"  Android answered ({name}): {line}")
+    if after and after is not before:
+        print(f"  After: device owner {after['owner'] or 'none'}; Mirror Home's {LOCATION} "
+              f"{'granted' if after['locationGranted'] else 'not granted'}")
+    for line in result.get("advice", []):
+        print(f"  {line}")
+
+
+def command_owner(arguments: argparse.Namespace) -> int:
+    tools = identify.Tools(identify.find_tool("adb"), identify.find_tool("fastboot"), runner=owner_runner)
+    result, code = owner_stage(tools, arguments.serial, arguments.check)
+    if arguments.json:
+        print(json.dumps({"schema": "mirror-install-owner/1", **result}, indent=1))
+    elif code == 1:
+        print(f"Could not finish: {result['error']}", file=sys.stderr)
+        for command in result.get("changes", []):
+            print(f"  Sent before that: adb shell {command}", file=sys.stderr)
+    else:
+        print_owner(result)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     stages = parser.add_subparsers(dest="stage", required=True)
@@ -4737,6 +4976,14 @@ def main(argv: list[str] | None = None) -> int:
     verify_stage.add_argument("--serial", help="the unit, when more than one is connected")
     verify_stage.add_argument("--json", action="store_true", help="print the result as JSON")
     verify_stage.set_defaults(run=command_verify)
+    owner_stage_parser = stages.add_parser("owner", help="CHANGES THE UNIT: over USB, makes the OTA supervisor the "
+                                                         "device owner and gives Mirror Home its location "
+                                                         "permission, each read back with dumpsys")
+    owner_stage_parser.add_argument("--serial", help="the unit, when more than one is connected")
+    owner_stage_parser.add_argument("--check", action="store_true",
+                                    help="reads only: says what is in place and what is still to do")
+    owner_stage_parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    owner_stage_parser.set_defaults(run=command_owner)
     arguments = parser.parse_args(argv)
     return arguments.run(arguments)
 

@@ -379,13 +379,15 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    reason unrelated to the partition, or two readings disagreed): run it
    again. `userdata` is not checked this way: Android writes to it from the
    first boot.
-7. **Device owner:** `adb -s <serial> shell dpm set-device-owner
+7. **Device owner and location permission:** `python tools\install.py owner
+   --serial <serial>` runs `dpm set-device-owner
    dev.mirror.repurpose.updater/.OtaDeviceAdminReceiver` (as in
-   [OTA updates](../docs/ota-updates.md) step 4).
-8. **Pair and Wi-Fi.** Mirror Home in `/system` was not installed with
-   `adb install -g`, so give it the one permission its Wi-Fi setup needs:
-   `adb -s <serial> shell pm grant dev.mirror.repurpose
-   android.permission.ACCESS_FINE_LOCATION`. Pair a client through
+   [OTA updates](../docs/ota-updates.md) step 4) and, since Mirror Home in
+   `/system` was not installed with `adb install -g`, `pm grant
+   dev.mirror.repurpose android.permission.ACCESS_FINE_LOCATION`, each only if
+   still to do and each read back with `dumpsys`. Exit 0 means both are in
+   place; 3 is a Stop (do not reset the unit to force it).
+8. **Pair and Wi-Fi.** Pair a client through
    `adb -s <serial> forward` to Mirror Home, give it the Wi-Fi network through
    its setup, and confirm the unit's LAN address. Only then `ota.ps1
    provision` (OTA updates step 5) and `ota.ps1 status` over the LAN.
