@@ -4747,8 +4747,9 @@ def supervisor_owns(state: dict) -> bool:
 
 def permission_granted(dump: str, package: str, permission: str) -> bool | None:
     """Whether `dumpsys package PACKAGE` shows the permission granted to the package for user 0 (or as an
-    install-time permission); None when the dump holds no such package, or its block lacks user 0's state
-    (a dump cut short). Only the package's own block is read: the dump's other sections name permissions
+    install-time permission); None when the dump holds no such package, or its block lacks user 0's runtime
+    permissions heading (a dump cut short; one cut inside that list cannot be told, but then a grant sent
+    again is harmless and the reading after it decides). Only the package's own block is read: the dump's other sections name permissions
     too."""
     lines = dump.splitlines()
     start = next((index for index, line in enumerate(lines)
@@ -4764,7 +4765,10 @@ def permission_granted(dump: str, package: str, permission: str) -> bool | None:
         heading = re.match(r"\s*User (\d+):", line)
         if heading:
             user = int(heading.group(1))
-            user_0 = user_0 or user == 0
+            continue
+        # Android 6 prints this heading for each user even when the list under it is empty.
+        if user == 0 and line.strip() == "runtime permissions:":
+            user_0 = True
             continue
         state = re.fullmatch(rf"\s*{re.escape(permission)}: granted=(true|false)(?:, flags=.*)?", line)
         if state and user in (None, 0):

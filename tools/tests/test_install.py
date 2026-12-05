@@ -4013,8 +4013,9 @@ class Owner(unittest.TestCase):
 
     def test_a_dump_cut_short_concludes_nothing_and_sends_nothing(self):
         cut_package = home_dump(GRANTED).split("    User 0:")[0]
+        cut_user = home_dump(GRANTED).split("      runtime permissions:")[0]
         for policy, package in ((NO_OWNER.split("  Enabled")[0], None), (NO_OWNER.split("  mPassword")[0], None),
-                                (None, "Packages:\n"), (None, cut_package)):
+                                (None, "Packages:\n"), (None, cut_package), (None, cut_user)):
             self.policy_dump, self.package_dump = policy, package
             self.assertEqual(1, self.stage()[1])
         self.assertEqual([], self.sent)
