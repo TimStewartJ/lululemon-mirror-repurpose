@@ -3879,5 +3879,141 @@ class FetchHost(unittest.TestCase):
         image_record(self.unit, folder=str(self.image))
 
 
+# As the API 23 emulator prints them (2026-12-05).
+NO_OWNER = "Current Device Policy Manager state:\n  Enabled Device Admins (User 0):\n \n  mPasswordOwner=-1\n"
+WITH_OWNER = ("Current Device Policy Manager state:\n  Device Owner: \n    admin=ComponentInfo{{{0}/}}\n    name=null\n\n"
+              "  Enabled Device Admins (User 0):\n  {0}/.OtaDeviceAdminReceiver:\n    uid=10055\n\n"
+              "  mPasswordOwner=-1\n")
+
+
+def home_dump(user0: str = "", user10: str = "") -> str:
+    return ("Activity Resolver Table:\n  Non-Data Actions:\n\nPermissions:\n"
+            "  Permission [android.permission.ACCESS_FINE_LOCATION: granted=true] (1):\n\nPackages:\n"
+            "  Package [dev.mirror.repurpose] (33fc2cd):\n    installPermissionsFixed=true installStatus=1\n"
+            "    requested permissions:\n      android.permission.ACCESS_FINE_LOCATION\n"
+            "    install permissions:\n      android.permission.INTERNET: granted=true\n"
+            "    User 0:  installed=true hidden=false stopped=true notLaunched=true enabled=0\n"
+            f"      runtime permissions:\n{user0}"
+            + (f"    User 10:  installed=true\n      runtime permissions:\n{user10}" if user10 else "")
+            + "\nDexopt state:\n  android.permission.ACCESS_FINE_LOCATION: granted=true\n")
+
+
+GRANTED = "        android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ ]\n"
+
+
+class Owner(unittest.TestCase):
+    """Guide stage 12 against a stand-in unit that answers as the API 23 emulator does."""
+
+    def setUp(self):
+        self.owner, self.granted, self.state = None, False, "device"
+        self.installed = {install.SUPERVISOR_PACKAGE: True, install.HOME_PACKAGE: True}
+        self.refuse_owner = self.refuse_grant = False
+        self.policy_dump = None
+        self.sent: list[str] = []
+
+    def run_tool(self, arguments):
+        if arguments == ["adb", "devices"]:
+            return 0, f"List of devices attached\n{SERIAL}\t{self.state}\n", ""
+        if arguments == ["fastboot", "devices"]:
+            return 0, "", ""
+        self.assertEqual(["-s", SERIAL, "exec-out"], arguments[1:4])
+        command = arguments[4]
+        if command.startswith("pm path "):
+            package = command.split()[-1]
+            return 0, f"package:/system/priv-app/{package}/{package}.apk\n" if self.installed[package] else "", ""
+        if command == "dumpsys device_policy":
+            if self.policy_dump is not None:
+                return 0, self.policy_dump, ""
+            return 0, WITH_OWNER.format(self.owner) if self.owner else NO_OWNER, ""
+        if command == f"dumpsys package {install.HOME_PACKAGE}":
+            return 0, home_dump(GRANTED if self.granted else "", user10=GRANTED), ""
+        if command == "getprop ro.build.fingerprint":
+            return 0, "mirror/silvering/msm8916_64:6.0.1/MMB29M/0123456789ab:userdebug/dev-keys\n", ""
+        self.sent.append(command)
+        if command == f"dpm set-device-owner {install.SUPERVISOR_ADMIN}":
+            if self.refuse_owner:
+                return 0, "", ("java.lang.IllegalStateException: Trying to set device owner but device is "
+                               "already provisioned.\n")
+            self.owner = install.SUPERVISOR_PACKAGE
+            return 0, ("Success: Device owner set to package dev.mirror.repurpose.updater\nActive admin set to "
+                       "component {dev.mirror.repurpose.updater/dev.mirror.repurpose.updater."
+                       "OtaDeviceAdminReceiver}\n"), ""
+        if command == f"pm grant {install.HOME_PACKAGE} {install.LOCATION}":
+            if self.refuse_grant:
+                return 0, "", "Operation not allowed: java.lang.SecurityException: not a changeable permission\n"
+            self.granted = True
+            return 0, "", ""
+        raise AssertionError(f"unexpected command {command!r}")
+
+    def stage(self, check=False):
+        tools = identify.Tools("adb", "fastboot", runner=self.run_tool)
+        return install.owner_stage(tools, None, check)
+
+    def test_a_fresh_unit_gets_both_in_order_and_each_is_read_back(self):
+        result, code = self.stage()
+        self.assertEqual(0, code)
+        self.assertEqual([f"dpm set-device-owner {install.SUPERVISOR_ADMIN}",
+                          f"pm grant {install.HOME_PACKAGE} {install.LOCATION}"], self.sent)
+        self.assertEqual(install.SUPERVISOR_PACKAGE, result["after"]["owner"])
+        self.assertTrue(result["after"]["locationGranted"])
+
+    def test_check_reads_only_and_names_what_is_left(self):
+        self.owner = install.SUPERVISOR_PACKAGE
+        result, code = self.stage(check=True)
+        self.assertEqual(4, code)
+        self.assertEqual({"owner": install.DONE, "location": install.TO_DO}, result["steps"])
+        self.assertEqual([], self.sent)
+
+    def test_what_is_in_place_is_not_sent_again(self):
+        self.owner, self.granted = install.SUPERVISOR_PACKAGE, True
+        self.assertEqual(0, self.stage()[1])
+        self.assertEqual(0, self.stage(check=True)[1])
+        self.assertEqual([], self.sent)
+
+    def test_a_refused_owner_is_a_stop_and_the_permission_is_not_sent(self):
+        self.refuse_owner = True
+        result, code = self.stage()
+        self.assertEqual(3, code)
+        self.assertEqual([f"dpm set-device-owner {install.SUPERVISOR_ADMIN}"], self.sent)
+        self.assertIn("already provisioned", " ".join(result["answers"]["owner"]))
+        self.assertIsNone(result["after"]["owner"])
+
+    def test_a_refused_permission_is_a_stop(self):
+        self.refuse_grant = True
+        result, code = self.stage()
+        self.assertEqual(3, code)
+        self.assertFalse(result["after"]["locationGranted"])
+
+    def test_another_owner_or_a_missing_app_changes_nothing(self):
+        self.owner = "com.example.other"
+        self.assertEqual(3, self.stage()[1])
+        self.owner = None
+        self.installed[install.SUPERVISOR_PACKAGE] = False
+        self.assertEqual(3, self.stage()[1])
+        self.assertEqual([], self.sent)
+
+    def test_only_user_0_in_the_package_block_counts(self):
+        self.assertFalse(install.permission_granted(home_dump(user10=GRANTED), install.HOME_PACKAGE,
+                                                    install.LOCATION))
+        self.assertTrue(install.permission_granted(home_dump(GRANTED), install.HOME_PACKAGE, install.LOCATION))
+        self.assertIsNone(install.permission_granted("Packages:\n", install.HOME_PACKAGE, install.LOCATION))
+
+    def test_an_owner_dump_with_a_class_names_the_admin(self):
+        dump = NO_OWNER.replace("  Enabled", "  Device Owner:\n    admin=ComponentInfo{p.q/.R}\n    package=p.q\n"
+                                             "  Enabled")
+        self.assertEqual(("p.q", "p.q/p.q.R"), install.device_owner(dump))
+
+    def test_an_unreadable_policy_dump_concludes_nothing(self):
+        self.policy_dump = "Can't find service: device_policy\n"
+        result, code = self.stage()
+        self.assertEqual(1, code)
+        self.assertEqual([], self.sent)
+
+    def test_no_authorized_unit_is_incomplete(self):
+        self.state = "unauthorized"
+        self.assertEqual(4, self.stage()[1])
+        self.assertEqual([], self.sent)
+
+
 if __name__ == "__main__":
     unittest.main()
