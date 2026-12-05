@@ -4012,8 +4012,9 @@ class Owner(unittest.TestCase):
         self.assertEqual([], self.sent)
 
     def test_a_dump_cut_short_concludes_nothing_and_sends_nothing(self):
+        cut_package = home_dump(GRANTED).split("    User 0:")[0]
         for policy, package in ((NO_OWNER.split("  Enabled")[0], None), (NO_OWNER.split("  mPassword")[0], None),
-                                (None, "Packages:\n")):
+                                (None, "Packages:\n"), (None, cut_package)):
             self.policy_dump, self.package_dump = policy, package
             self.assertEqual(1, self.stage()[1])
         self.assertEqual([], self.sent)
@@ -4039,6 +4040,29 @@ class Owner(unittest.TestCase):
         self.run_tool = receiver_dropped
         result, code = self.stage()
         self.assertEqual(3, code)
+        self.assertEqual([f"dpm set-device-owner {install.SUPERVISOR_ADMIN}"], self.sent)
+
+    def test_a_pm_error_is_not_a_missing_app(self):
+        original = self.run_tool
+
+        def failing(arguments):
+            if arguments[-1].startswith("pm path "):
+                return 0, "", "Error: Could not access the Package Manager.  Is the system running?\n"
+            return original(arguments)
+        self.run_tool = failing
+        self.assertEqual(1, self.stage()[1])
+        self.assertEqual([], self.sent)
+
+    def test_a_permission_granted_by_the_time_the_owner_is_read_back_is_not_sent(self):
+        original = self.run_tool
+
+        def granting(arguments):
+            answer = original(arguments)
+            if arguments[-1].startswith("dpm set-device-owner"):
+                self.granted = True
+            return answer
+        self.run_tool = granting
+        self.assertEqual(0, self.stage()[1])
         self.assertEqual([f"dpm set-device-owner {install.SUPERVISOR_ADMIN}"], self.sent)
 
     def test_no_authorized_unit_is_incomplete(self):

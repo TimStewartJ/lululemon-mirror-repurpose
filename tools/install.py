@@ -4747,8 +4747,9 @@ def supervisor_owns(state: dict) -> bool:
 
 def permission_granted(dump: str, package: str, permission: str) -> bool | None:
     """Whether `dumpsys package PACKAGE` shows the permission granted to the package for user 0 (or as an
-    install-time permission); None when the dump holds no such package. Only the package's own block is
-    read: the dump's other sections name permissions too."""
+    install-time permission); None when the dump holds no such package, or its block lacks user 0's state
+    (a dump cut short). Only the package's own block is read: the dump's other sections name permissions
+    too."""
     lines = dump.splitlines()
     start = next((index for index, line in enumerate(lines)
                   if line.strip().startswith(f"Package [{package}] (")), None)
@@ -4756,28 +4757,32 @@ def permission_granted(dump: str, package: str, permission: str) -> bool | None:
         return None
     indent = len(lines[start]) - len(lines[start].lstrip())
     user = None
-    granted = False
+    granted, user_0 = False, False
     for line in lines[start + 1:]:
         if line.strip() and len(line) - len(line.lstrip()) <= indent:
             break
         heading = re.match(r"\s*User (\d+):", line)
         if heading:
             user = int(heading.group(1))
+            user_0 = user_0 or user == 0
             continue
         state = re.fullmatch(rf"\s*{re.escape(permission)}: granted=(true|false)(?:, flags=.*)?", line)
         if state and user in (None, 0):
             if state.group(1) == "false":
                 return False
             granted = True
-    return granted
+    return granted if user_0 else None
 
 
 def owner_state(tools: identify.Tools, serial: str) -> dict:
     """What stage 12 rests on, read from the unit: both apps installed, the device owner, the permission."""
     installed = {}
     for package in (SUPERVISOR_PACKAGE, HOME_PACKAGE):
-        answer = unit_text(tools, serial, f"pm path {package}")
-        installed[package] = any(line.startswith("package:/") for line in answer.splitlines())
+        # Android 6's pm prints nothing for a package it does not know; anything else is an error.
+        answer = [line for line in unit_text(tools, serial, f"pm path {package}").splitlines() if line.strip()]
+        if any(not line.startswith("package:/") for line in answer):
+            raise ValueError(f"`pm path {package}` answered {shown_text(answer[0], 120)!r}")
+        installed[package] = bool(answer)
     policy = unit_text(tools, serial, "dumpsys device_policy")
     owner, admin = device_owner(policy)
     granted = None
@@ -4856,6 +4861,7 @@ def owner_stage(tools: identify.Tools, serial: str | None, check: bool) -> tuple
                     "accounts to force it; keep the cable in and the answer, and ask before going on. Mirror Home "
                     "works without OTA updates, which then go over USB.")
                 return {**result, "verdict": STOP}, EXIT_CODES[STOP]
+            steps["location"] = DONE if owned["locationGranted"] else TO_DO
         if steps["location"] == TO_DO:
             command = f"pm grant {HOME_PACKAGE} {LOCATION}"
             result["changes"].append(command)
