@@ -5077,6 +5077,9 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
                 stops.append(f"the fstab names the device {shown_text(device)}, whose path this stage cannot judge")
             if mount_point(point) in STORAGE_PARTITIONS:
                 continue
+            named = BY_NAME.fullmatch(device)
+            if named and named.group(1) not in STORAGE_PARTITIONS.values():
+                continue
             for flag in entry["fsMgrFlags"]:
                 if fs_mgr_flag(flag) in NEVER_FLAGS:
                     stops.append(f"the fstab's {shown_text(point)} line has the flag {shown_text(flag)!r}: it "
@@ -5144,8 +5147,10 @@ RC_KEYWORDS = ("import", "mount_all", "mount")  # as init's lookup_keyword match
 # Set before init reads its rc files (ro.hardware from the kernel, ro.zygote from the ramdisk's default.prop) and
 # never changed after: an import naming any other property may have read another file at boot.
 IMPORT_PROPERTIES = {"ro.hardware", "ro.zygote"}
-# Flags no line of the fstab may carry, whatever partition it names.
+# Flags no other line of the fstab may carry unless it names another partition by name (AOSP formats /cache with
+# `formattable`): a device such as /dev/block/mmcblk0p25 may be system or userdata.
 NEVER_FLAGS = ("verify", "forceencrypt=", "fileencryption", "length=", "formattable")
+BY_NAME = re.compile(r"/dev/block/(?:bootdevice|platform/[A-Za-z0-9._-]+)/by-name/([A-Za-z0-9_]+)")
 
 
 class StorageStop(Exception):
@@ -5282,17 +5287,17 @@ def init_lines(text: str) -> list[list[str]]:
 def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[tuple[str, str]], list[dict], int]:
     """(each `mount_all`: the fstab it names and the section it is in, the `mount` commands, the number of rc
     files read), following `import` from /init.rc as Android 6's init does (relative paths from /,
-    ${property} expanded); an import that does not exist is skipped, as init skips it. A service's
-    `onrestart` command counts as a command."""
-    pending, done, fstabs, mounts, values = ["/init.rc"], set(), [], [], {}
+    ${property} expanded); an import that does not exist is skipped, as init skips it, and a file imported
+    twice is read twice, as init reads it. A service's `onrestart` command counts as a command."""
+    pending, bodies, parsed, fstabs, mounts, values = ["/init.rc"], {}, 0, [], [], {}
     while pending:
         path = pending.pop(0)
-        if path in done:
-            continue
-        if len(done) >= MAX_RC_FILES:
-            raise StorageStop(f"init imports more than {MAX_RC_FILES} rc files")
-        done.add(path)
-        body = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
+        if parsed >= MAX_RC_FILES:
+            raise StorageStop(f"init reads rc files more than {MAX_RC_FILES} times (an import loop?)")
+        parsed += 1
+        if path not in bodies:
+            bodies[path] = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
+        body = bodies[path]
         if body is None:
             continue
         section = ""
@@ -5324,7 +5329,7 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[tuple[str, str
             if "$" in expanded:
                 raise StorageStop(f"{path} imports {shown_text(argument)!r}, which this stage cannot expand")
             pending.append(root_path(expanded, "import"))
-    return fstabs, mounts, len(done)
+    return fstabs, mounts, len(bodies)
 
 
 def check_init_mounts(tools: identify.Tools, serial: str, mounts: list[dict]) -> None:

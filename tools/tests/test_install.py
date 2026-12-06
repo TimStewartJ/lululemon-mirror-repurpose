@@ -4267,6 +4267,7 @@ class Storage(unittest.TestCase):
                                (target + "on charger\n    mount tmpfs /dev/block/bootdevice/by-name/system /system "
                                          "ro\n", "at /system itself"),
                                (target + "on post-fs-data\n    mount_all fstab.qcom\n", "2 times"),
+                               (target + "import init.target.rc\n", "an import loop"),
                                (target.replace("on fs\n", "on early-fs\n"), "(on early-fs), not once on fs"),
                                (target.replace("mount_all fstab.qcom", "mount_all /alias/../fstab.qcom"),
                                 "plain name"),
@@ -4287,6 +4288,9 @@ class Storage(unittest.TestCase):
             self.files["/init.target.rc"] = changed
             self.assertEqual(0, self.stage()[1], changed)
         self.files["/init.target.rc"] = target
+        self.files["/init.qcom.rc"] += "import init.target.rc\n"
+        self.assert_stop("2 times")
+        self.files["/init.qcom.rc"] = self.files["/init.qcom.rc"].replace("import init.target.rc\n", "", 1)
         self.links = {"/init.qcom.rc"}
         self.assert_stop("/init.qcom.rc is a link")
         self.links = {"/fstab.qcom"}
@@ -4308,6 +4312,8 @@ class Storage(unittest.TestCase):
         self.assertIn("/init.carrier.rc", self.read)
 
     def test_no_fstab_line_may_verify_or_encrypt_whatever_it_names(self):
+        self.fstab = CAF_FSTAB + "/dev/block/bootdevice/by-name/cache /cache ext4 nosuid wait,check,formattable\n"
+        self.assertEqual(0, self.stage()[1])
         for extra, words in (("cache data ext4 nosuid wait,forceencrypt=footer\n", "2 lines for /data"),
                              ("/dev/block/mmcblk0p25 /extra ext4 nosuid wait,forceencrypt=footer\n", "encrypts"),
                              ("/dev/block/mmcblk0p24 /extra ext4 ro wait,verify\n", "dm-verity"),
