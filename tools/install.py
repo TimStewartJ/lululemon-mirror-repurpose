@@ -5029,11 +5029,11 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
     what Android reports now (`getprop`, /proc/mounts)."""
     stops, unresolved, seen = [], [], {}
     forced = properties.get("ro.vold.forceencryption")
-    seen["ro.vold.forceencryption"] = forced or "(empty)"
+    seen["ro.vold.forceencryption"] = shown_text(forced) or "(empty)"
     if forced not in (None, "", "0"):
         stops.append(f"ro.vold.forceencryption is {shown_text(forced)!r}: Android would encrypt /data")
     state = properties.get("ro.crypto.state")
-    seen["ro.crypto.state"] = state or "(empty)"
+    seen["ro.crypto.state"] = shown_text(state) or "(empty)"
     if state != "unencrypted":
         stops.append(f"ro.crypto.state is {shown_text(state) or 'empty'!r}, not 'unencrypted': /data is "
                      f"encrypted or Android has not said")
@@ -5091,8 +5091,14 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
                                       f"{shown_text(entry['type'])} {shown_text(','.join(entry['mountFlags']))} "
                                       f"{shown_text(','.join(flags))}")
             for mount in init_mounts:
-                if mount_point(mount["target"]) == point and not mount["remount"] \
-                        and mount["type"] != "tmpfs" and mount["device"] != entry["device"]:
+                if mount_point(mount["target"]) != point:
+                    continue
+                if point == "/system" and "ro" not in mount["flags"]:
+                    stops.append(f"{mount['file']} mounts /system writable: `{mount['line']}`")
+                if "bind" in mount["flags"]:
+                    stops.append(f"{mount['file']} binds another folder at {point}: `{mount['line']}`")
+                elif not mount["remount"] and mount["device"] != entry["device"] and not (
+                        mount["type"] == "tmpfs" and not mount["device"].startswith("/")):
                     stops.append(f"{mount['file']} mounts {shown_text(mount['device'])} at {point} itself, not "
                                  f"the device the fstab names: `{mount['line']}`")
             if entry["mountPoint"] != point:
@@ -5195,11 +5201,13 @@ def read_ramdisk_file(tools: identify.Tools, serial: str, path: str, optional: b
 
 
 def init_lines(text: str) -> list[list[str]]:
-    """An rc file's lines as Android 6's init splits them (init/parser.cpp, next_token): tokens end at a space,
-    tab or CR; `#` at a token's start comments out the rest of the line; quotes group and are dropped;
-    backslash escapes n, r, t and backslash, and a backslash before a line end (spaces and tabs after it
-    dropped) continues the token on the next line; any other escaped character is copied. Init runs a line
-    only once its line end is read: a last line without one, or a quote left open, ends the file unread."""
+    """An rc file's lines as Android 6's init splits them (init/parser.cpp, next_token), given the file with
+    the line end init_parse_config_file adds: tokens end at a space, tab or CR; `#` at a token's start comments
+    out the rest of the line; quotes group and are dropped; a backslash before a line end (spaces and tabs
+    after it dropped) continues the token on the next line; `\\n`, `\\r`, `\\t` and `\\\\` give a line end,
+    CR, tab or backslash and then, as init does, read the escaped character again (so `\\n` is a line end and
+    an n, and `\\\\` before a line end continues the token); any other escaped character is copied. A NUL
+    ends the file, and a line is run only once its line end is read."""
     text = text.split("\0", 1)[0]
     lines, args, index, size = [], [], 0, len(text)
     while index < size:
@@ -5244,8 +5252,8 @@ def init_lines(text: str) -> list[list[str]]:
                     break
                 escaped = text[index]
                 if escaped in "nrt\\":
+                    # init does not step past the escaped character: it is read again.
                     token.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}[escaped])
-                    index += 1
                 elif escaped in "\r\n":
                     if escaped == "\r" and text[index + 1:index + 2] != "\n":
                         index += 1
@@ -5281,7 +5289,7 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], list[dic
         body = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
         if body is None:
             continue
-        for args in init_lines(body):
+        for args in init_lines(body + "\n"):
             if args[0] == "onrestart":
                 args = args[1:]
             if not args or args[0] not in RC_KEYWORDS:
@@ -5291,7 +5299,7 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], list[dic
                 raise StorageStop(f"{path} has the line {shown!r}, which this stage cannot judge")
             if args[0] == "mount":
                 mounts.append({"file": path, "type": args[1], "device": args[2], "target": args[3],
-                               "remount": "remount" in args[4:], "line": shown})
+                               "flags": args[4:], "remount": "remount" in args[4:], "line": shown})
                 continue
             argument = args[1]
             if args[0] == "mount_all":
