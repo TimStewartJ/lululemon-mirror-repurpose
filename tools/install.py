@@ -115,19 +115,24 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
     storage   reads only: how the board's boot image mounts system and
               userdata (guide stages 3 and 8). Over USB (``--serial``) the
               fstab init's ``mount_all`` names, found by following
-              ``import`` from /init.rc as init does (keywords found through
-              quotes and line continuations, as init's tokenizer finds them;
-              only ${ro.hardware} and ${ro.zygote} expanded, being set before
-              init reads its rc files; plain names of ramdisk files only, none
-              a link; every answer must end with its exit status), which must
-              also be the one vold reads, /fstab.<ro.hardware> (/fstab.qcom).
-              An rc file that mounts /system or /data itself (other than a
-              remount) is a Stop. The fstab is split and its flags matched by
-              prefix as Android 6's fs_mgr does: /system ext4, ``ro`` and
-              ``wait``; /data ext4 with ``encryptable=footer``; on both no flag
-              but wait, check, notrim and defaults; on no line verify,
-              forceencrypt, fileencryption, length or formattable; one line
-              for each mount point (as the kernel resolves it from /) or
+              ``import`` from /init.rc as init does (each rc file split by a
+              port of Android 6 init's tokenizer, so quotes, escapes and line
+              continuations read as init reads them; a service's
+              ``onrestart`` command counts; only ${ro.hardware} and
+              ${ro.zygote} expanded, being set before init reads its rc
+              files; plain names of ramdisk files only, none a link; every
+              answer must end with its exit status), which must also be the
+              one vold reads, /fstab.<ro.hardware> (/fstab.qcom). An rc
+              ``mount`` (other than a remount) must name a plain absolute
+              target, no link for a block device, and a device path without
+              `.`, `..` or `//`; at /system or /data it may mount only the
+              device the fstab names there, or a tmpfs (CAF's charger and
+              factory test modes do both). The fstab is split and its flags
+              matched by prefix as Android 6's fs_mgr does: /system ext4,
+              ``ro`` and ``wait``; /data ext4 with ``encryptable=footer``; on
+              both no flag but wait, check, notrim and defaults; on no line
+              verify, forceencrypt, fileencryption, length or formattable; one
+              line for each mount point (as the kernel resolves it from /) or
               partition, naming the system or userdata partition; no relative
               mount point, no device path with `.`, `..` or `//`, no control
               characters.
@@ -5018,7 +5023,7 @@ def partition_device(device: str, partition: str) -> bool:
 
 
 def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | None,
-                     fstab_problem: str | None = None) -> dict:
+                     fstab_problem: str | None = None, init_mounts: list[dict] = ()) -> dict:
     """The verdict on how the boot image mounts system and userdata. FSTAB is the text of the fstab the board's
     init mounts from (None when it was not read, with FSTAB_PROBLEM saying why); PROPERTIES and MOUNTS are
     what Android reports now (`getprop`, /proc/mounts)."""
@@ -5085,6 +5090,11 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
             seen[f"fstab {point}"] = (f"{shown_text(entry['device'])} {shown_text(entry['mountPoint'])} "
                                       f"{shown_text(entry['type'])} {shown_text(','.join(entry['mountFlags']))} "
                                       f"{shown_text(','.join(flags))}")
+            for mount in init_mounts:
+                if mount_point(mount["target"]) == point and not mount["remount"] \
+                        and mount["type"] != "tmpfs" and mount["device"] != entry["device"]:
+                    stops.append(f"{mount['file']} mounts {shown_text(mount['device'])} at {point} itself, not "
+                                 f"the device the fstab names: `{mount['line']}`")
             if entry["mountPoint"] != point:
                 stops.append(f"the fstab mounts the {partition} partition at {shown_text(entry['mountPoint'])}, "
                              f"not {point}")
@@ -5119,7 +5129,7 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
 MAX_RC_FILES = 64
 RC_PROPERTY = re.compile(r"\$\{([A-Za-z0-9._-]{1,64})\}")
 ROOT_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
-RC_KEYWORDS = ("import", "mount_all", "mount")
+RC_KEYWORDS = ("import", "mount_all", "mount")  # as init's lookup_keyword matches them: whole tokens
 # Set before init reads its rc files (ro.hardware from the kernel, ro.zygote from the ramdisk's default.prop) and
 # never changed after: an import naming any other property may have read another file at boot.
 IMPORT_PROPERTIES = {"ro.hardware", "ro.zygote"}
@@ -5184,13 +5194,83 @@ def read_ramdisk_file(tools: identify.Tools, serial: str, path: str, optional: b
     return body
 
 
-def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], int]:
-    """(the fstabs `mount_all` names, the number of rc files read), following `import` from /init.rc as
-    Android 6's init does (relative paths from /, ${property} expanded); an import that does not exist is
-    skipped, as init skips it. Init's tokenizer drops quotes and joins a line ending in a backslash with the
-    next, so a keyword is found as it would find it, and its line must hold neither. A `mount` of /system or
-    /data other than a remount is a Stop: this stage checks only what fs_mgr mounts."""
-    pending, done, fstabs, values = ["/init.rc"], set(), [], {}
+def init_lines(text: str) -> list[list[str]]:
+    """An rc file's lines as Android 6's init splits them (init/parser.cpp, next_token): tokens end at a space,
+    tab or CR; `#` at a token's start comments out the rest of the line; quotes group and are dropped;
+    backslash escapes n, r, t and backslash, and a backslash before a line end (spaces and tabs after it
+    dropped) continues the token on the next line; any other escaped character is copied. Init runs a line
+    only once its line end is read: a last line without one, or a quote left open, ends the file unread."""
+    text = text.split("\0", 1)[0]
+    lines, args, index, size = [], [], 0, len(text)
+    while index < size:
+        char = text[index]
+        if char == "\n":
+            index += 1
+            if args:
+                lines.append(args)
+            args = []
+            continue
+        if char in " \t\r":
+            index += 1
+            continue
+        if char == "#":
+            end = text.find("\n", index)
+            if end < 0:
+                break
+            index = end
+            continue
+        token, line_end = [], False
+        while True:
+            if index >= size:
+                break
+            char = text[index]
+            if char in " \t\r":
+                index += 1
+                break
+            if char == "\n":
+                index += 1
+                line_end = True
+                break
+            if char == '"':
+                close = text.find('"', index + 1)
+                if close < 0:
+                    return lines
+                token.append(text[index + 1:close])
+                index = close + 1
+                continue
+            if char == "\\":
+                index += 1
+                if index >= size:
+                    break
+                escaped = text[index]
+                if escaped in "nrt\\":
+                    token.append({"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}[escaped])
+                    index += 1
+                elif escaped in "\r\n":
+                    if escaped == "\r" and text[index + 1:index + 2] != "\n":
+                        index += 1
+                        continue
+                    index += 1
+                    while index < size and text[index] in " \t":
+                        index += 1
+                else:
+                    token.append(escaped)
+                    index += 1
+                continue
+            token.append(char)
+            index += 1
+        args.append("".join(token))
+        if line_end:
+            lines.append(args)
+            args = []
+    return lines
+
+
+def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], list[dict], int]:
+    """(the fstabs `mount_all` names, the `mount` commands, the number of rc files read), following `import`
+    from /init.rc as Android 6's init does (relative paths from /, ${property} expanded); an import that does
+    not exist is skipped, as init skips it. A service's `onrestart` command counts as a command."""
+    pending, done, fstabs, mounts, values = ["/init.rc"], set(), [], [], {}
     while pending:
         path = pending.pop(0)
         if path in done:
@@ -5201,25 +5281,20 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], int]:
         body = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
         if body is None:
             continue
-        for line in body.replace("\\\n", "").split("\n"):
-            loose = re.sub(r"[\"\\]", "", line).split()
-            if not loose or loose[0] not in RC_KEYWORDS:
+        for args in init_lines(body):
+            if args[0] == "onrestart":
+                args = args[1:]
+            if not args or args[0] not in RC_KEYWORDS:
                 continue
-            tokens = line.split()
-            if CONTROL.search(line) or any(char in line for char in "\"'\\#") or tokens[0] != loose[0] \
-                    or (len(tokens) != 2 if tokens[0] != "mount" else len(tokens) < 4):
-                raise StorageStop(f"{path} has the line {shown_text(line.strip(), 120)!r}, which this stage cannot "
-                                  f"split as init would")
-            if tokens[0] == "mount":
-                device, target = tokens[2], tokens[3]
-                if (mount_point(target) in STORAGE_PARTITIONS or any(
-                        device.endswith(f"/by-name/{partition}") for partition in STORAGE_PARTITIONS.values())) \
-                        and "remount" not in tokens[4:]:
-                    raise StorageStop(f"{path} mounts {shown_text(target)} itself: "
-                                      f"{shown_text(line.strip(), 120)!r}")
+            shown = shown_text(" ".join(args), 120)
+            if (len(args) != 2 if args[0] != "mount" else len(args) < 4) or any(CONTROL.search(arg) for arg in args):
+                raise StorageStop(f"{path} has the line {shown!r}, which this stage cannot judge")
+            if args[0] == "mount":
+                mounts.append({"file": path, "type": args[1], "device": args[2], "target": args[3],
+                               "remount": "remount" in args[4:], "line": shown})
                 continue
-            argument = tokens[1]
-            if tokens[0] == "mount_all":
+            argument = args[1]
+            if args[0] == "mount_all":
                 fstabs.append(root_path(argument, "mount_all"))
                 continue
             for name in RC_PROPERTY.findall(argument):
@@ -5232,35 +5307,53 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], int]:
             if "$" in expanded:
                 raise StorageStop(f"{path} imports {shown_text(argument)!r}, which this stage cannot expand")
             pending.append(root_path(expanded, "import"))
-    return fstabs, len(done)
+    return fstabs, mounts, len(done)
 
 
-def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | None, str | None, dict, list[dict]]:
-    """(fstab text, why it was not read, properties, mounts) over USB. The fstab must be the one init's
-    `mount_all` names and the one vold reads, /fstab.<ro.hardware> (/fstab.qcom on this board)."""
+def check_init_mounts(tools: identify.Tools, serial: str, mounts: list[dict]) -> None:
+    """Every `mount` other than a remount names its target as a plain absolute path, which for a block device
+    is no link, and its device with no `.`, `..` or `//`; raises StorageStop otherwise. Which device may be
+    mounted at /system or /data is judged against the fstab (evaluate_storage)."""
+    for mount in mounts:
+        if mount["remount"]:
+            continue
+        target, device = mount["target"], mount["device"]
+        if "$" in target + device or target != mount_point(target) or re.search(r"//|(^|/)\.\.?(/|$)", device):
+            raise StorageStop(f"{mount['file']} has `{mount['line']}`, whose paths this stage cannot judge")
+        if device.startswith("/dev/"):
+            status, body = marked_read(tools, serial, f"[ -L {shlex.quote(target)} ]")
+            if status == "0":
+                raise StorageStop(f"{mount['file']} mounts {shown_text(device)} at {shown_text(target)}, a link")
+            if status != "1":
+                raise RuntimeError(f"`[ -L {target} ]` answered {shown_text(body.strip(), 120) or 'nothing'}")
+
+
+def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | None, str | None, dict, list[dict],
+                                                                        list[dict]]:
+    """(fstab text, why it was not read, properties, mounts, init's own mounts) over USB. The fstab must be the
+    one init's `mount_all` names and the one vold reads, /fstab.<ro.hardware> (/fstab.qcom on this board)."""
     properties = {}
     for name in ("ro.hardware", "ro.vold.forceencryption", "ro.crypto.state"):
         properties[name] = checked_read(tools, serial, f"getprop {name}").rstrip("\n")
     mounts = proc_mounts(checked_read(tools, serial, "cat /proc/mounts"))
     hardware = properties["ro.hardware"]
     if not HARDWARE.fullmatch(hardware):
-        return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts
+        return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, []
     path = f"/fstab.{hardware}"
     try:
-        fstabs, files = init_fstabs(tools, serial)
-    except StorageStop as stop:
-        return None, str(stop), properties, mounts
-    properties["init"] = f"{files} rc files read; mount_all {', '.join(sorted(set(fstabs))) or 'nowhere'}"
-    if set(fstabs) != {path}:
-        return None, (f"init's mount_all names {', '.join(sorted(set(fstabs))) or 'no fstab'}, not only {path}, "
-                      f"the one vold reads"), properties, mounts
-    try:
+        fstabs, init_mounts, files = init_fstabs(tools, serial)
+        properties["init"] = (f"{files} rc files read; mount_all {', '.join(sorted(set(fstabs))) or 'nowhere'}; "
+                              f"{len(init_mounts)} mount commands")
+        if set(fstabs) != {path}:
+            raise StorageStop(f"init's mount_all names {', '.join(sorted(set(fstabs))) or 'no fstab'}, not only "
+                              f"{path}, the one vold reads")
+        check_init_mounts(tools, serial, init_mounts)
         body = read_ramdisk_file(tools, serial, path, optional=False)
     except StorageStop as stop:
-        return None, str(stop), properties, mounts
+        return None, str(stop), properties, mounts, []
     if len(body.encode("utf-8", "surrogateescape")) > MAX_FSTAB:
-        return None, f"{path} is larger than an fstab", properties, mounts
-    return body, None, properties, mounts
+        return None, f"{path} is larger than an fstab", properties, mounts, []
+    return body, None, properties, mounts, init_mounts
 
 
 def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) -> tuple[dict, int]:
@@ -5291,10 +5384,10 @@ def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) 
                 "nothing was read: no unit runs Android with ADB authorized (this stage reads the factory "
                 "Android, before fastboot)"], "values": {}}, EXIT_CODES[INCOMPLETE]
         try:
-            fstab, problem, properties, mounts = read_storage_over_adb(tools, found)
+            fstab, problem, properties, mounts, init_mounts = read_storage_over_adb(tools, found)
         except (RuntimeError, ValueError) as error:
             return {"verdict": "unverified", "error": shown_text(str(error).replace(found, "<unit>"), 400)}, 1
-        result = evaluate_storage(fstab, properties, mounts, problem)
+        result = evaluate_storage(fstab, properties, mounts, problem, init_mounts)
         if "init" in properties:
             result["values"]["init"] = shown_text(properties["init"], 300)
         if fstab is None:
