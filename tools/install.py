@@ -122,7 +122,9 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               ${ro.zygote} expanded, being set before init reads its rc
               files; plain names of ramdisk files only, none a link; every
               answer must end with its exit status), which must also be the
-              one vold reads, /fstab.<ro.hardware> (/fstab.qcom). An rc
+              one vold reads, /fstab.<ro.hardware> (/fstab.qcom), named by a
+              single ``mount_all`` run ``on fs`` (before init loads /system's
+              build.prop, which could set ro.vold.forceencryption). An rc
               ``mount`` (other than a remount) must name a plain absolute
               target, no link for a block device, and a device path without
               `.`, `..` or `//`; at /system or /data it may mount only the
@@ -5099,7 +5101,8 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
                     stops.append(f"{mount['file']} mounts /system writable: `{mount['line']}`")
                 if "bind" in mount["flags"]:
                     stops.append(f"{mount['file']} binds another folder at {point}: `{mount['line']}`")
-                elif not mount["remount"] and mount["device"] != entry["device"] and not (
+                elif not mount["remount"] and not (mount["device"] == entry["device"]
+                                                   and mount["type"] == entry["type"]) and not (
                         point == "/data" and mount["type"] == "tmpfs" and not mount["device"].startswith("/")):
                     stops.append(f"{mount['file']} mounts {shown_text(mount['device'])} at {point} itself, not "
                                  f"the device the fstab names: `{mount['line']}`")
@@ -5276,10 +5279,11 @@ def init_lines(text: str) -> list[list[str]]:
     return lines
 
 
-def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], list[dict], int]:
-    """(the fstabs `mount_all` names, the `mount` commands, the number of rc files read), following `import`
-    from /init.rc as Android 6's init does (relative paths from /, ${property} expanded); an import that does
-    not exist is skipped, as init skips it. A service's `onrestart` command counts as a command."""
+def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[tuple[str, str]], list[dict], int]:
+    """(each `mount_all`: the fstab it names and the section it is in, the `mount` commands, the number of rc
+    files read), following `import` from /init.rc as Android 6's init does (relative paths from /,
+    ${property} expanded); an import that does not exist is skipped, as init skips it. A service's
+    `onrestart` command counts as a command."""
     pending, done, fstabs, mounts, values = ["/init.rc"], set(), [], [], {}
     while pending:
         path = pending.pop(0)
@@ -5291,7 +5295,10 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], list[dic
         body = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
         if body is None:
             continue
+        section = ""
         for args in init_lines(body + "\n"):
+            if args[0] in ("on", "service", "import"):
+                section = " ".join(args[:2] if args[0] != "on" else args)
             if args[0] == "onrestart":
                 args = args[1:]
             if not args or args[0] not in RC_KEYWORDS:
@@ -5305,7 +5312,7 @@ def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], list[dic
                 continue
             argument = args[1]
             if args[0] == "mount_all":
-                fstabs.append(root_path(argument, "mount_all"))
+                fstabs.append((root_path(argument, "mount_all"), section))
                 continue
             for name in RC_PROPERTY.findall(argument):
                 if name not in IMPORT_PROPERTIES:
@@ -5351,12 +5358,20 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
         return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, []
     path = f"/fstab.{hardware}"
     try:
-        fstabs, init_mounts, files = init_fstabs(tools, serial)
-        properties["init"] = (f"{files} rc files read; mount_all {', '.join(sorted(set(fstabs))) or 'nowhere'}; "
+        found, init_mounts, files = init_fstabs(tools, serial)
+        fstabs = sorted({fstab for fstab, _ in found})
+        properties["init"] = (f"{files} rc files read; mount_all {', '.join(fstabs) or 'nowhere'}; "
                               f"{len(init_mounts)} mount commands")
-        if set(fstabs) != {path}:
-            raise StorageStop(f"init's mount_all names {', '.join(sorted(set(fstabs))) or 'no fstab'}, not only "
-                              f"{path}, the one vold reads")
+        if fstabs != [path]:
+            raise StorageStop(f"init's mount_all names {', '.join(fstabs) or 'no fstab'}, not only {path}, the one "
+                              f"vold reads")
+        # fs_mgr forces encryption when ro.vold.forceencryption is 1, which /system's build.prop could set for a
+        # later mount_all: `on fs` runs before init loads it (late-init triggers fs, post-fs, then
+        # load_system_props_action).
+        if [section for _, section in found] != ["on fs"]:
+            sections = ", ".join(section or "outside a section" for _, section in found)
+            raise StorageStop(f"init runs mount_all {len(found)} times ({sections}), not once on fs, before "
+                              f"/system's properties are loaded")
         check_init_mounts(tools, serial, init_mounts)
         body = read_ramdisk_file(tools, serial, path, optional=False)
     except StorageStop as stop:
