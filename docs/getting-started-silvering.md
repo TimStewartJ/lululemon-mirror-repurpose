@@ -134,11 +134,12 @@ python tools\install.py storage --mirror .secrets\mirror-background-video.json
 ```
 
 **Expected:** exit 4, `incomplete`: `ro.vold.forceencryption` is empty or
-`0`, `ro.crypto.state` is `unencrypted`, and `/system` and `/data` are
-mounted straight from the `system` and `userdata` partitions as ext4 (no
-dm-verity or encryption device). Whether the boot image would verify or
-encrypt them is in its fstab, which an app may not read; stage 8 reads it
-over USB. Exit 3: **Stop**.
+`0`, `ro.crypto.state` is `unencrypted`, and the block-device mounts Mirror
+Home lists put `/system` and `/data` straight on the `system` and
+`userdata` partitions as ext4 (no dm-verity or encryption device). Whether
+the boot image would verify or encrypt them is in its fstab and init's rc
+files, which an app may not read; stage 8 reads them over USB. Exit 3:
+**Stop**.
 
 ## 4. Copy the board's files
 
@@ -351,8 +352,9 @@ with the fstab, which adb's shell may read:
 python tools\install.py storage --serial $serial
 ```
 
-It follows `/init.rc`'s imports as init does to find the fstab its
-`mount_all` names, which must be `/fstab.qcom` (the one vold reads, named by
+It follows `/init.rc`'s imports as init does to find the fstab its one
+`mount_all` names (run `on fs`, before `/system`'s properties are loaded),
+which must be `/fstab.qcom` (the one vold reads, named by
 `ro.hardware`), and reads it as Android 6's `fs_mgr` does, with
 `ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`.
 **Expected:** exit 0, `verified`: the `/system` line is

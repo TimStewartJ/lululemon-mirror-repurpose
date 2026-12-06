@@ -4264,6 +4264,10 @@ class Storage(unittest.TestCase):
                                (target + "    mount tmpfs /cache /data bind\n", "binds another folder"),
                                (target + "    mount tmpfs /cache /data\n", "at /data itself"),
                                (target + "on charger\n    mount tmpfs tmpfs /system ro\n", "at /system itself"),
+                               (target + "on charger\n    mount tmpfs /dev/block/bootdevice/by-name/system /system "
+                                         "ro\n", "at /system itself"),
+                               (target + "on post-fs-data\n    mount_all fstab.qcom\n", "2 times"),
+                               (target.replace("on fs\n", "on early-fs\n"), "(on early-fs), not once on fs"),
                                (target.replace("mount_all fstab.qcom", "mount_all /alias/../fstab.qcom"),
                                 "plain name"),
                                (target.replace("mount_all fstab.qcom", "mount_all ./fstab.qcom"), "plain name")):
