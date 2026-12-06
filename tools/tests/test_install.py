@@ -4256,6 +4256,13 @@ class Storage(unittest.TestCase):
                                 "/datalink, a link"),
                                (target + "    mount ext4 ${ro.x} /data nosuid\n", "cannot judge"),
                                (target + "import /init.${sys.variant}.rc\n", "another value"),
+                               (target + "on property:sys.x=1\n    mount_all /fstab.other", "names /fstab.other"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n",
+                                "/system writable"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/system /system rw remount\n",
+                                "/system writable"),
+                               (target + "    mount tmpfs /cache /data bind\n", "binds another folder"),
+                               (target + "    mount tmpfs /cache /data\n", "at /data itself"),
                                (target.replace("mount_all fstab.qcom", "mount_all /alias/../fstab.qcom"),
                                 "plain name"),
                                (target.replace("mount_all fstab.qcom", "mount_all ./fstab.qcom"), "plain name")):
@@ -4264,14 +4271,14 @@ class Storage(unittest.TestCase):
             self.assert_stop(words)
         self.links = set()
         # CAF's own: charger mode mounts the system partition, factory test mode a tmpfs at /data; init reads a
-        # quoted argument without its quotes, and an escaped backslash before a line end continues nothing.
+        # quoted argument without its quotes, and an escaped backslash before a line end joins the next line.
         for changed in (target + "\non charger\n    mount ext4 /dev/block/bootdevice/by-name/system /system ro "
                                  "barrier=1\n",
                         target + "\non factory-fs\n    mount tmpfs tmpfs /data\n",
                         target + "    mount ext4 /dev/block/bootdevice/by-name/system /system ro remount\n",
+                        target + "    mount ext4 ext4 /system ro remount\n",
                         target.replace("mount_all fstab.qcom", 'mount_all "fstab.qcom"'),
-                        target + "    write /x y\\\\\n    mount_all fstab.qcom\n",
-                        target + "    mount_all /fstab.other"):
+                        target + "    write /x y\\\\\n    mount_all /fstab.other\n"):
             self.files["/init.target.rc"] = changed
             self.assertEqual(0, self.stage()[1], changed)
         self.files["/init.target.rc"] = target
@@ -4281,9 +4288,10 @@ class Storage(unittest.TestCase):
         self.assert_stop("/fstab.qcom is a link")
 
     def test_init_lines_follow_inits_tokenizer(self):
-        self.assertEqual([["a", "b c", "d"], ["e\tf", "g"]], install.init_lines('a "b c" d # x\n e\\tf g\n'))
+        # As init does, an escape writes its character and then reads the escaped letter again.
+        self.assertEqual([["a", "b c", "d"], ["e\ttf", "g"]], install.init_lines('a "b c" d # x\n e\\tf g\n'))
         self.assertEqual([["mount_all", "x"]], install.init_lines("mount_\\\n   all x\n#y\nlast"))
-        self.assertEqual([["w", "x\\"], ["mount_all", "y"]], install.init_lines("w x\\\\\nmount_all y\n"))
+        self.assertEqual([["w", "x\\mount_all", "y"]], install.init_lines("w x\\\\\nmount_all y\n"))
         self.assertEqual([["a"]], install.init_lines('a\nb "open\n'))
         self.assertEqual([["a"], ["b"]], install.init_lines("a\\\r\nb\n"))
         self.assertEqual([["a", "b"]], install.init_lines("a\\\r b\n"))
@@ -4336,6 +4344,12 @@ class Storage(unittest.TestCase):
         mounts[1]["device"] = "/dev/block/dm-1"
         result, code = install.storage_stage(None, None, lambda path: json.dumps(inventory))
         self.assertEqual(3, code, result)
+        inventory["properties"]["ro.vold.forceencryption"] = "\ud800"
+        result, code = install.storage_stage(None, None, lambda path: json.dumps(inventory))
+        output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with contextlib.redirect_stdout(output):
+            install.print_storage(result)
+            output.flush()
 
 
 if __name__ == "__main__":

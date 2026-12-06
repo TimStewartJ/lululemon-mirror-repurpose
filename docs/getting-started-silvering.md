@@ -357,8 +357,8 @@ It follows `/init.rc`'s imports as init does to find the fstab its
 `ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`.
 **Expected:** exit 0, `verified`: the `/system` line is
 ext4, `ro`, with the flag `wait` and no `verify`; the `/data` line is ext4
-with `encryptable=footer`; neither has any flag but `wait`, `check`,
-`notrim` or `defaults`, and no line of the fstab has `verify`,
+with `encryptable=footer`; besides that, neither has any flag but `wait`,
+`check`, `notrim` or `defaults`, and no line of the fstab has `verify`,
 `forceencrypt`, `fileencryption`, `length` or `formattable`; each is the
 only line for its mount point or partition, names the `system` or
 `userdata` partition, and is mounted from it now; no rc file mounts another
