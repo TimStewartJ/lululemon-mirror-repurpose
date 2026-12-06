@@ -360,8 +360,9 @@ which must be `/fstab.qcom` (the one vold reads, named by
 **Expected:** exit 0, `verified`: the `/system` line is
 ext4, `ro`, with the flag `wait` and no `verify`; the `/data` line is ext4
 with `encryptable=footer`; besides that, neither has any flag but `wait`,
-`check`, `notrim` or `defaults`, and no line of the fstab has `verify`,
-`forceencrypt`, `fileencryption`, `length` or `formattable`; each is the
+`notrim` or `defaults` (and `check` on `/data`), and no other line has
+`verify`, `forceencrypt`, `fileencryption`, `length` or `formattable`
+unless it names another partition by name (such as `by-name/cache`); each is the
 only line for its mount point or partition, names the `system` or
 `userdata` partition, and is mounted from it now; no rc file mounts another
 device there (a tmpfs at `/data`, as in factory test mode, is allowed); `ro.vold.forceencryption` is empty or `0`. Anything else, or an rc
