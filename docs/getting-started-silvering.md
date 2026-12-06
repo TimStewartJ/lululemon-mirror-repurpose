@@ -112,7 +112,7 @@ Today every unit stops here.
 Note the profile's name (such as `msm8916-g52cbf28`): the stages below call
 it `PROFILE`.
 
-## 3. Heat protection, over Wi-Fi
+## 3. Heat protection and storage, over Wi-Fi
 
 Silvering has no `thermal-engine`, the factory's heat daemon (which does not
 stay running on the factory Android either). The kernel must protect the
@@ -125,6 +125,19 @@ python tools\install.py thermal --mirror .secrets\mirror-background-video.json
 **Expected:** exit 4, `incomplete`: everything Mirror Home can read passes,
 and the rest (the kernel log and the device tree) is read over USB in
 stage 8. Exit 3: **Stop**.
+
+The board's boot image is kept, so it decides how the new `system` and
+`userdata` are mounted. Check early that it neither verifies `/system`
+(dm-verity) nor encrypts `/data`:
+
+```powershell
+python tools\install.py storage --mirror .secrets\mirror-background-video.json
+```
+
+**Expected:** exit 4, `incomplete`: `ro.vold.forceencryption` is empty or
+`0`, `ro.crypto.state` is `unencrypted`, and `/system` and `/data` are
+mounted straight from the `system` and `userdata` partitions as ext4. The
+fstab itself an app may not read; stage 8 reads it over USB. Exit 3: **Stop**.
 
 ## 4. Copy the board's files
 
@@ -330,17 +343,22 @@ $serial = 'SERIAL'
 `adb devices` must list exactly one unit as `device`. Put its serial in
 `$serial`; every command below names it.
 
-**Storage.** Read how the boot image mounts `system` and `userdata`:
+**Storage.** Read how the boot image mounts `system` and `userdata`, now
+with the fstab, which adb's shell may read:
 
 ```powershell
-adb -s $serial shell cat /fstab.qcom
-adb -s $serial shell getprop ro.vold.forceencryption
+python tools\install.py storage --serial $serial
 ```
 
-Go on only if the `/system` line is `ext4 ro,...` with the flag `wait` and
-no `verify`, the `/data` line has `encryptable=footer` (not
-`forceencrypt`), and `ro.vold.forceencryption` is empty or `0`. Anything
-else, or a file that cannot be read: **Stop**.
+It reads `/fstab.qcom` (the fstab `ro.hardware` names), as Android 6's
+`fs_mgr` reads it, with `ro.vold.forceencryption`, `ro.crypto.state` and
+`/proc/mounts`. **Expected:** exit 0, `verified`: the `/system` line is
+ext4, `ro`, with the flag `wait` and no `verify`; the `/data` line is ext4
+with `encryptable=footer` and no `forceencrypt`, `fileencryption` or
+`length`; both name the `system` and `userdata` partitions, from which they
+are mounted now; `ro.vold.forceencryption` is empty or `0`. Anything else,
+or an fstab that cannot be read: exit 3, **Stop**. Exit 4: no unit runs
+Android with ADB authorized. Exit 1: run it again.
 
 **Heat protection, over USB:**
 
@@ -593,5 +611,4 @@ hand, and the installer will take them over:
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
 - Preparing the build host (stage 5) is commands you run yourself.
-- Stage 8's storage check, the pairing, Wi-Fi and OTA part of stage 12, and
-  stage 13.
+- The pairing, Wi-Fi and OTA part of stage 12, and stage 13.

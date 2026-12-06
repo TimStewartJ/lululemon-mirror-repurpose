@@ -159,17 +159,14 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 
 1. **Cable in, factory Android running.** `adb devices` lists exactly one unit
    as `device`; note its serial and use `-s <serial>` for every command.
-2. **Last gate, over ADB:**
+2. **Last gate, over ADB:** `python tools\install.py storage --serial
+   <serial>` reads `/fstab.qcom` (adb's shell may read it; Mirror Home may
+   not), `ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`.
 
-   ```sh
-   adb -s <serial> shell cat /fstab.qcom
-   adb -s <serial> shell getprop ro.vold.forceencryption
-   ```
-
-   Go on only if the `/system` line is `ext4 ro,...` with flags `wait` and no
-   `verify`, the `/data` line has `encryptable=footer` (not `forceencrypt`),
-   and `ro.vold.forceencryption` is empty or `0`. Anything else, or a file
-   that cannot be read: **Stop**.
+   Go on only on exit 0: the `/system` line is `ext4 ro,...` with flags `wait`
+   and no `verify`, the `/data` line has `encryptable=footer` (not
+   `forceencrypt`), and `ro.vold.forceencryption` is empty or `0`. Anything
+   else, or a file that cannot be read (exit 3): **Stop**.
 
    **Image and unit.** `python tools\install.py plan --images <folder>
    --serial <serial> --first-flash msm8916-g52cbf28` with the unit still in
