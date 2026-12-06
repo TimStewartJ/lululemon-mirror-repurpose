@@ -4109,6 +4109,8 @@ class Storage(unittest.TestCase):
             "/fstab.qcom": CAF_FSTAB,
         }
         self.refused: set[str] = set()
+        self.links: set[str] = set()
+        self.read: list[str] = []
 
     @property
     def fstab(self):
@@ -4130,7 +4132,13 @@ class Storage(unittest.TestCase):
             return 0, f"{self.properties.get(command.split()[1], '')}\n{install.STATUS_MARKER}0\n", ""
         if command == "cat /proc/mounts":
             return 0, f"{self.mounts}{install.STATUS_MARKER}0\n", ""
+        if command.startswith("[ -L "):
+            path = shlex.split(command)[2]
+            self.assertEqual(f"[ -L {shlex.quote(path)} ]", command)
+            return 0, f"{install.STATUS_MARKER}{0 if path in self.links else 1}\n", ""
+        self.assertTrue(command.startswith("cat "), command)
         path = shlex.split(command)[1]
+        self.read.append(path)
         if path in self.refused:
             return 0, f"cat: {path}: Permission denied\n{install.STATUS_MARKER}1\n", ""
         if path not in self.files:
@@ -4231,6 +4239,41 @@ class Storage(unittest.TestCase):
         self.files["/init.target.rc"] = target
         self.properties["ro.hardware"] = "other"
         self.assert_stop("names no fstab")
+
+    def test_init_is_read_as_its_tokenizer_reads_it(self):
+        target = self.files["/init.target.rc"]
+        for changed, words in ((target + '    "mount_all" /fstab.other\n', "cannot split"),
+                               (target + "    mount_\\\nall /fstab.other\n", "names /fstab.other, /fstab.qcom"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/cache /data nosuid\n",
+                                "mounts /data itself"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/userdata data2 nosuid\n",
+                                "mounts data2 itself"),
+                               (target + "import /init.${sys.variant}.rc\n", "another value"),
+                               (target.replace("mount_all fstab.qcom", "mount_all /alias/../fstab.qcom"),
+                                "plain name"),
+                               (target.replace("mount_all fstab.qcom", "mount_all ./fstab.qcom"), "plain name")):
+            self.files["/init.target.rc"] = changed
+            self.assert_stop(words)
+        self.files["/init.target.rc"] = target + "    mount ext4 /dev/block/bootdevice/by-name/system /system ro remount\n"
+        self.assertEqual(0, self.stage()[1])
+        self.links = {"/init.qcom.rc"}
+        self.assert_stop("/init.qcom.rc is a link")
+        self.links = {"/fstab.qcom"}
+        self.assert_stop("/fstab.qcom is a link")
+
+    def test_only_imported_rc_files_are_read(self):
+        self.assertEqual(0, self.stage()[1])
+        self.assertNotIn("/init.qcom.factory.rc", self.read)
+        self.assertIn("/init.carrier.rc", self.read)
+
+    def test_no_fstab_line_may_verify_or_encrypt_whatever_it_names(self):
+        for extra, words in (("cache data ext4 nosuid wait,forceencrypt=footer\n", "2 lines for /data"),
+                             ("/dev/block/mmcblk0p25 /extra ext4 nosuid wait,forceencrypt=footer\n", "encrypts"),
+                             ("/dev/block/mmcblk0p24 /extra ext4 ro wait,verify\n", "dm-verity"),
+                             ("/dev/block/bootdevice/by-name/./userdata /extra ext4 nosuid wait\n", "cannot judge"),
+                             ("/dev/block/bootdevice/by-name/cache cache ext4 nosuid wait\n", "relative path")):
+            self.fstab = CAF_FSTAB + extra
+            self.assert_stop(words)
 
     def test_every_answer_must_end_with_its_exit_status(self):
         original = self.run_tool

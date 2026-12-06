@@ -358,12 +358,15 @@ It follows `/init.rc`'s imports as init does to find the fstab its
 **Expected:** exit 0, `verified`: the `/system` line is
 ext4, `ro`, with the flag `wait` and no `verify`; the `/data` line is ext4
 with `encryptable=footer`; neither has any flag but `wait`, `check`,
-`notrim` or `defaults` (so no `forceencrypt`, `fileencryption` or `length`);
-each is the only line for its mount point or partition, names the `system`
-or `userdata` partition, and is mounted from it now; `ro.vold.forceencryption`
-is empty or `0`. Anything else, or an rc file or fstab that cannot be read:
-exit 3, **Stop**. Exit 4: no unit runs Android with ADB authorized. Exit 1:
-run it again.
+`notrim` or `defaults`, and no line of the fstab has `verify`,
+`forceencrypt`, `fileencryption`, `length` or `formattable`; each is the
+only line for its mount point or partition, names the `system` or
+`userdata` partition, and is mounted from it now; no rc file mounts them
+itself; `ro.vold.forceencryption` is empty or `0`. Anything else, or an rc
+file or fstab that cannot be read or is a link: exit 3, **Stop**. A Stop
+over a line this stage cannot judge is still a Stop: keep the output and
+ask. Exit 4: no unit runs Android with ADB authorized. Exit 1: run it
+again.
 
 **Heat protection, over USB:**
 
