@@ -4174,8 +4174,10 @@ class Storage(unittest.TestCase):
     def test_system_must_be_read_only_and_waited_for(self):
         self.fstab = CAF_FSTAB.replace("ro,barrier=1", "barrier=1", 1)
         self.assert_stop("read-only")
-        self.fstab = CAF_FSTAB.replace(" wait\n", " check\n", 1)
+        self.fstab = CAF_FSTAB.replace(" wait\n", " notrim\n", 1)
         self.assert_stop("`wait`")
+        self.fstab = CAF_FSTAB.replace(" wait\n", " wait,check\n", 1)
+        self.assert_stop("accepts only")
 
     def test_an_unknown_flag_or_a_second_line_is_a_stop(self):
         self.fstab = CAF_FSTAB.replace(" wait\n", " wait,avb\n", 1)

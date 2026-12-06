@@ -132,9 +132,11 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               /data a tmpfs (CAF's charger and factory test modes do these),
               and never bind a folder there. The fstab is split and its flags
               matched by prefix as Android 6's fs_mgr does: /system ext4,
-              ``ro`` and ``wait``; /data ext4 with ``encryptable=footer``; on
-              both no other flag but wait, check, notrim and defaults; on no line
-              verify, forceencrypt, fileencryption, length or formattable; one
+              ``ro`` and ``wait``; /data ext4 with ``encryptable=footer``; no
+              other flag but wait, notrim and defaults (and check on /data);
+              on no other line verify, forceencrypt, fileencryption, length or
+              formattable unless it names another partition by its by-name
+              path (AOSP's /cache is formattable); one
               line for each mount point (as the kernel resolves it from /) or
               partition, naming the system or userdata partition; no relative
               mount point, no device path with `.`, `..` or `//`, no control
@@ -4982,7 +4984,9 @@ REFUSED_FLAGS = {"verify": "verifies /system with dm-verity",
                  "voldmanaged=": "is left to vold, not mounted at boot",
                  "formattable": "lets Android format the partition when it does not mount"}
 # The only fs_mgr flags this stage accepts on /system and /data: anything else fails closed.
-ALLOWED_FLAGS = {"/system": {"wait", "check", "notrim", "defaults"},
+# fs_mgr's `check` mounts the partition writable first to replay its journal; CAF's fstab notes that /system,
+# which holds the checker, cannot have it.
+ALLOWED_FLAGS = {"/system": {"wait", "notrim", "defaults"},
                  "/data": {"wait", "check", "notrim", "defaults", "encryptable="}}
 STORAGE_PARTITIONS = {"/system": "system", "/data": "userdata"}
 MAX_FSTAB = 64 << 10
