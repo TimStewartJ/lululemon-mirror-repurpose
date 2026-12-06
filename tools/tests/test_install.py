@@ -4072,5 +4072,132 @@ class Owner(unittest.TestCase):
         self.assertEqual([], self.sent)
 
 
+# CAF LA.BR.1.2.7-01010-8x16.0's device/qcom/msm8916_64/fstab.qcom, which the factory mounts match.
+CAF_FSTAB = """# Android fstab file.
+#<src>                                                <mnt_point>  <type>  <mnt_flags and options>  <fs_mgr_flags>
+/dev/block/bootdevice/by-name/system         /system      ext4    ro,barrier=1,discard                                wait
+/dev/block/bootdevice/by-name/userdata       /data        ext4    nosuid,nodev,barrier=1,noauto_da_alloc,discard      wait,check,encryptable=footer
+/devices/soc.0/7864900.sdhci/mmc_host*      /storage/sdcard1   vfat    nosuid,nodev         wait,voldmanaged=sdcard1:auto,noemulatedsd,encryptable=footer
+/dev/block/zram0             none         swap    defaults zramsize=536870912
+/dev/block/bootdevice/by-name/config         /frp         emmc    defaults                                            defaults
+"""
+# The owner's Mirror's /proc/mounts, as Mirror Home reported it on 2026-12-06.
+UNIT_MOUNTS = ("/dev/block/bootdevice/by-name/system /system ext4 ro,seclabel,relatime,discard,data=ordered 0 0\n"
+               "/dev/block/bootdevice/by-name/userdata /data ext4 rw,seclabel,nosuid,nodev,relatime,discard,"
+               "noauto_da_alloc,data=ordered 0 0\n"
+               "/dev/block/bootdevice/by-name/cache /cache ext4 rw,seclabel,nosuid,nodev,relatime,data=ordered 0 0\n")
+
+
+class Storage(unittest.TestCase):
+    """Guide stage 8's storage check against a stand-in unit."""
+
+    def setUp(self):
+        self.fstab, self.mounts, self.state = CAF_FSTAB, UNIT_MOUNTS, "device"
+        self.properties = {"ro.hardware": "qcom", "ro.vold.forceencryption": "", "ro.crypto.state": "unencrypted"}
+        self.refused = False
+
+    def run_tool(self, arguments):
+        if arguments == ["adb", "devices"]:
+            return 0, f"List of devices attached\n{SERIAL}\t{self.state}\n", ""
+        if arguments == ["fastboot", "devices"]:
+            return 0, "", ""
+        self.assertEqual(["-s", SERIAL, "exec-out"], arguments[1:4])
+        command = arguments[4]
+        if command.startswith("getprop "):
+            return 0, self.properties[command.split()[1]] + "\n", ""
+        if command == "cat /proc/mounts":
+            return 0, self.mounts, ""
+        if command == f"cat /fstab.qcom 2>&1; echo {install.STATUS_MARKER}$?":
+            if self.refused:
+                return 0, f"/fstab.qcom: Permission denied\n{install.STATUS_MARKER}1\n", ""
+            return 0, f"{self.fstab}{install.STATUS_MARKER}0\n", ""
+        raise AssertionError(f"unexpected command {command!r}")
+
+    def stage(self):
+        return install.storage_stage(identify.Tools("adb", "fastboot", runner=self.run_tool), None)
+
+    def assert_stop(self, words):
+        result, code = self.stage()
+        self.assertEqual(3, code, result)
+        self.assertTrue(any(words in stop for stop in result["stops"]), result["stops"])
+
+    def test_the_factory_layout_passes(self):
+        result, code = self.stage()
+        self.assertEqual(0, code, result)
+        self.assertEqual([], result["stops"])
+
+    def test_verify_in_any_form_is_a_stop(self):
+        for flag in ("verify", "verifyatboot", "verify=/dev/block/bootdevice/by-name/metadata"):
+            self.fstab = CAF_FSTAB.replace(" wait\n", f" wait,{flag}\n", 1)
+            self.assert_stop("dm-verity")
+
+    def test_data_must_keep_its_footer_and_stay_unencrypted(self):
+        for flags, words in (("wait,check,forceencrypt=footer", "encrypts /data"),
+                             ("wait,check,encryptable=/dev/block/bootdevice/by-name/metadata", "encryptable=footer"),
+                             ("wait,check,encryptable=footer,length=-16384", "length"),
+                             ("wait,check,encryptable=footer,fileencryption", "files")):
+            self.fstab = CAF_FSTAB.replace("wait,check,encryptable=footer\n", flags + "\n", 1)
+            self.assert_stop(words)
+
+    def test_system_must_be_read_only_and_waited_for(self):
+        self.fstab = CAF_FSTAB.replace("ro,barrier=1", "barrier=1", 1)
+        self.assert_stop("read-only")
+        self.fstab = CAF_FSTAB.replace(" wait\n", " check\n", 1)
+        self.assert_stop("`wait`")
+
+    def test_an_unknown_flag_or_a_second_line_is_a_stop(self):
+        self.fstab = CAF_FSTAB.replace(" wait\n", " wait,avb\n", 1)
+        self.assert_stop("does not know")
+        self.fstab = CAF_FSTAB + "/dev/block/bootdevice/by-name/userdata /data f2fs nosuid wait,encryptable=footer\n"
+        self.assert_stop("2 lines for /data")
+        self.fstab = CAF_FSTAB + "/dev/block/bootdevice/by-name/system /system\n"
+        self.assert_stop("fewer than five")
+
+    def test_another_partition_or_file_system_is_a_stop(self):
+        self.fstab = CAF_FSTAB.replace("by-name/system ", "by-name/system_b ", 1)
+        self.assert_stop("not the system partition")
+        self.fstab = CAF_FSTAB.replace("/data        ext4", "/data        f2fs", 1)
+        self.assert_stop("not ext4")
+
+    def test_what_android_reports_now_must_agree(self):
+        self.properties["ro.vold.forceencryption"] = "1"
+        self.assert_stop("ro.vold.forceencryption")
+        self.properties["ro.vold.forceencryption"] = "0"
+        self.assertEqual(0, self.stage()[1])
+        self.properties["ro.crypto.state"] = "encrypted"
+        self.assert_stop("ro.crypto.state")
+        self.properties["ro.crypto.state"] = "unencrypted"
+        self.mounts = UNIT_MOUNTS.replace("/dev/block/bootdevice/by-name/system /system", "/dev/block/dm-0 /system")
+        self.assert_stop("dm-")
+        self.mounts = UNIT_MOUNTS.replace("ro,seclabel", "rw,seclabel", 1)
+        self.assert_stop("writable")
+
+    def test_an_fstab_that_cannot_be_read_over_usb_is_a_stop(self):
+        self.refused = True
+        self.assert_stop("could not be read over USB: /fstab.qcom could not be read: /fstab.qcom: Permission denied")
+
+    def test_the_mounts_must_come_from_the_devices_the_fstab_names(self):
+        self.fstab = CAF_FSTAB.replace("/dev/block/bootdevice/by-name/system ",
+                                       "/dev/block/platform/7824900.sdhci/by-name/system ", 1)
+        self.assert_stop("another device than the fstab names")
+
+    def test_no_authorized_unit_is_incomplete_and_a_failed_adb_concludes_nothing(self):
+        self.state = "unauthorized"
+        self.assertEqual(4, self.stage()[1])
+        self.state = "device"
+        self.run_tool = lambda arguments: (1, "", "error: closed") if "exec-out" in arguments else \
+            Storage.run_tool(self, arguments)
+        self.assertEqual(1, self.stage()[1])
+
+    def test_over_wifi_everything_but_the_fstab_is_checked(self):
+        mounts = install.proc_mounts(UNIT_MOUNTS)
+        inventory = {"properties": {"ro.hardware": "qcom", "ro.crypto.state": "unencrypted"}, "mounts": mounts}
+        result, code = install.storage_stage(None, None, lambda path: json.dumps(inventory))
+        self.assertEqual(4, code, result)
+        mounts[1]["device"] = "/dev/block/dm-1"
+        result, code = install.storage_stage(None, None, lambda path: json.dumps(inventory))
+        self.assertEqual(3, code, result)
+
+
 if __name__ == "__main__":
     unittest.main()
