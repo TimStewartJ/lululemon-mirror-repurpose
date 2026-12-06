@@ -126,11 +126,12 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               ``mount`` (other than a remount) must name a plain absolute
               target, no link for a block device, and a device path without
               `.`, `..` or `//`; at /system or /data it may mount only the
-              device the fstab names there, or a tmpfs (CAF's charger and
-              factory test modes do both). The fstab is split and its flags
+              device the fstab names there (at /system read-only), or at
+              /data a tmpfs (CAF's charger and factory test modes do these),
+              and never bind a folder there. The fstab is split and its flags
               matched by prefix as Android 6's fs_mgr does: /system ext4,
               ``ro`` and ``wait``; /data ext4 with ``encryptable=footer``; on
-              both no flag but wait, check, notrim and defaults; on no line
+              both no other flag but wait, check, notrim and defaults; on no line
               verify, forceencrypt, fileencryption, length or formattable; one
               line for each mount point (as the kernel resolves it from /) or
               partition, naming the system or userdata partition; no relative
@@ -139,8 +140,9 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               Over both, ro.vold.forceencryption empty or 0, ro.crypto.state
               ``unencrypted``, and /proc/mounts mounting each once from that
               partition (no dm- device) as ext4, /system read-only. Over
-              Wi-Fi (``--mirror``) everything but the fstab, which an app may
-              not read.
+              Wi-Fi (``--mirror``) only the properties and the mounts Mirror
+              Home lists (block devices only): the fstab and the rc files an
+              app may not read, so its best answer is incomplete.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
 that the limits were registered is not known for this board, so its best
@@ -5098,7 +5100,7 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
                 if "bind" in mount["flags"]:
                     stops.append(f"{mount['file']} binds another folder at {point}: `{mount['line']}`")
                 elif not mount["remount"] and mount["device"] != entry["device"] and not (
-                        mount["type"] == "tmpfs" and not mount["device"].startswith("/")):
+                        point == "/data" and mount["type"] == "tmpfs" and not mount["device"].startswith("/")):
                     stops.append(f"{mount['file']} mounts {shown_text(mount['device'])} at {point} itself, not "
                                  f"the device the fstab names: `{mount['line']}`")
             if entry["mountPoint"] != point:
@@ -5380,7 +5382,7 @@ def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) 
                                  "does not know")
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             return {"verdict": "unverified", "error": shown_text(str(error), 400)}, 1
-        result = evaluate_storage(None, properties, mounts, "an app may not read it")
+        result = evaluate_storage(None, properties, mounts, "an app may not read it, nor init's rc files")
         result["over"] = "wifi"
     else:
         try:

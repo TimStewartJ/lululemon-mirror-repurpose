@@ -4263,6 +4263,7 @@ class Storage(unittest.TestCase):
                                 "/system writable"),
                                (target + "    mount tmpfs /cache /data bind\n", "binds another folder"),
                                (target + "    mount tmpfs /cache /data\n", "at /data itself"),
+                               (target + "on charger\n    mount tmpfs tmpfs /system ro\n", "at /system itself"),
                                (target.replace("mount_all fstab.qcom", "mount_all /alias/../fstab.qcom"),
                                 "plain name"),
                                (target.replace("mount_all fstab.qcom", "mount_all ./fstab.qcom"), "plain name")):
