@@ -361,8 +361,8 @@ with `encryptable=footer`; neither has any flag but `wait`, `check`,
 `notrim` or `defaults`, and no line of the fstab has `verify`,
 `forceencrypt`, `fileencryption`, `length` or `formattable`; each is the
 only line for its mount point or partition, names the `system` or
-`userdata` partition, and is mounted from it now; no rc file mounts them
-itself; `ro.vold.forceencryption` is empty or `0`. Anything else, or an rc
+`userdata` partition, and is mounted from it now; no rc file mounts another
+device there (a tmpfs, as in factory test mode, is allowed); `ro.vold.forceencryption` is empty or `0`. Anything else, or an rc
 file or fstab that cannot be read or is a link: exit 3, **Stop**. A Stop
 over a line this stage cannot judge is still a Stop: keep the output and
 ask. Exit 4: no unit runs Android with ADB authorized. Exit 1: run it

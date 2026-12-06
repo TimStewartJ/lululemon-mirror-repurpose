@@ -4229,7 +4229,6 @@ class Storage(unittest.TestCase):
         for changed, words in ((target.replace("fstab.qcom", "fstab.other"), "not only /fstab.qcom"),
                                (target + "    mount_all /fstab.other\n", "not only /fstab.qcom"),
                                (target.replace("    mount_all fstab.qcom\n", ""), "names no fstab"),
-                               (target.replace("mount_all fstab.qcom", 'mount_all "fstab.qcom"'), "cannot split"),
                                (target.replace("mount_all fstab.qcom", "mount_all /system/etc/fstab.qcom"),
                                 "not a file of the boot image"),
                                (target + "import /system/etc/init/extra.rc\n", "not a file of the boot image"),
@@ -4242,24 +4241,53 @@ class Storage(unittest.TestCase):
 
     def test_init_is_read_as_its_tokenizer_reads_it(self):
         target = self.files["/init.target.rc"]
-        for changed, words in ((target + '    "mount_all" /fstab.other\n', "cannot split"),
-                               (target + "    mount_\\\nall /fstab.other\n", "names /fstab.other, /fstab.qcom"),
+        for changed, words in ((target + '    "mount_all" /fstab.other\n', "names /fstab.other"),
+                               (target + "    mount_\\\nall /fstab.other\n", "names /fstab.other"),
+                               (target + "    mount_\\\n        all /fstab.other\n", "names /fstab.other"),
+                               (target + "service x /system/bin/x\n    onrestart mount_all /fstab.other\n",
+                                "names /fstab.other"),
                                (target + "    mount ext4 /dev/block/bootdevice/by-name/cache /data nosuid\n",
-                                "mounts /data itself"),
-                               (target + "    mount ext4 /dev/block/bootdevice/by-name/userdata data2 nosuid\n",
-                                "mounts data2 itself"),
+                                "at /data itself"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/./userdata /data nosuid\n",
+                                "cannot judge"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/cache data nosuid\n",
+                                "cannot judge"),
+                               (target + "    mount ext4 /dev/block/bootdevice/by-name/cache /datalink nosuid\n",
+                                "/datalink, a link"),
+                               (target + "    mount ext4 ${ro.x} /data nosuid\n", "cannot judge"),
                                (target + "import /init.${sys.variant}.rc\n", "another value"),
                                (target.replace("mount_all fstab.qcom", "mount_all /alias/../fstab.qcom"),
                                 "plain name"),
                                (target.replace("mount_all fstab.qcom", "mount_all ./fstab.qcom"), "plain name")):
             self.files["/init.target.rc"] = changed
+            self.links = {"/datalink"}
             self.assert_stop(words)
-        self.files["/init.target.rc"] = target + "    mount ext4 /dev/block/bootdevice/by-name/system /system ro remount\n"
-        self.assertEqual(0, self.stage()[1])
+        self.links = set()
+        # CAF's own: charger mode mounts the system partition, factory test mode a tmpfs at /data; init reads a
+        # quoted argument without its quotes, and an escaped backslash before a line end continues nothing.
+        for changed in (target + "\non charger\n    mount ext4 /dev/block/bootdevice/by-name/system /system ro "
+                                 "barrier=1\n",
+                        target + "\non factory-fs\n    mount tmpfs tmpfs /data\n",
+                        target + "    mount ext4 /dev/block/bootdevice/by-name/system /system ro remount\n",
+                        target.replace("mount_all fstab.qcom", 'mount_all "fstab.qcom"'),
+                        target + "    write /x y\\\\\n    mount_all fstab.qcom\n",
+                        target + "    mount_all /fstab.other"):
+            self.files["/init.target.rc"] = changed
+            self.assertEqual(0, self.stage()[1], changed)
+        self.files["/init.target.rc"] = target
         self.links = {"/init.qcom.rc"}
         self.assert_stop("/init.qcom.rc is a link")
         self.links = {"/fstab.qcom"}
         self.assert_stop("/fstab.qcom is a link")
+
+    def test_init_lines_follow_inits_tokenizer(self):
+        self.assertEqual([["a", "b c", "d"], ["e\tf", "g"]], install.init_lines('a "b c" d # x\n e\\tf g\n'))
+        self.assertEqual([["mount_all", "x"]], install.init_lines("mount_\\\n   all x\n#y\nlast"))
+        self.assertEqual([["w", "x\\"], ["mount_all", "y"]], install.init_lines("w x\\\\\nmount_all y\n"))
+        self.assertEqual([["a"]], install.init_lines('a\nb "open\n'))
+        self.assertEqual([["a"], ["b"]], install.init_lines("a\\\r\nb\n"))
+        self.assertEqual([["a", "b"]], install.init_lines("a\\\r b\n"))
+        self.assertEqual([], install.init_lines("a\0b\n"))
 
     def test_only_imported_rc_files_are_read(self):
         self.assertEqual(0, self.stage()[1])
