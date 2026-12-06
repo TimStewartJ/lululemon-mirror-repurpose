@@ -4089,12 +4089,34 @@ UNIT_MOUNTS = ("/dev/block/bootdevice/by-name/system /system ext4 ro,seclabel,re
 
 
 class Storage(unittest.TestCase):
-    """Guide stage 8's storage check against a stand-in unit."""
+    """Guide stage 8's storage check against a stand-in unit laid out as CAF's msm8916_64 ramdisk."""
 
     def setUp(self):
-        self.fstab, self.mounts, self.state = CAF_FSTAB, UNIT_MOUNTS, "device"
-        self.properties = {"ro.hardware": "qcom", "ro.vold.forceencryption": "", "ro.crypto.state": "unencrypted"}
-        self.refused = False
+        self.mounts, self.state = UNIT_MOUNTS, "device"
+        self.properties = {"ro.hardware": "qcom", "ro.vold.forceencryption": "", "ro.crypto.state": "unencrypted",
+                           "ro.zygote": "zygote64_32"}
+        self.files = {
+            "/init.rc": "import /init.environ.rc\nimport /init.${ro.hardware}.rc\nimport /init.${ro.zygote}.rc\n"
+                        "\non early-init\n    write /proc/1/oom_score_adj -1000\n",
+            "/init.environ.rc": "on init\n    export ANDROID_ROOT /system\n",
+            "/init.qcom.rc": "import init.qcom.usb.rc\nimport init.target.rc\n",
+            "/init.qcom.usb.rc": "on boot\n",
+            "/init.target.rc": "import init.carrier.rc\n\non fs\n    wait /dev/block/bootdevice\n"
+                               "    mount_all fstab.qcom\n",
+            "/init.zygote64_32.rc": "service zygote /system/bin/app_process64\n",
+            # Never imported: init does not read it.
+            "/init.qcom.factory.rc": "on fs\n    mount_all /fstab.factory\n",
+            "/fstab.qcom": CAF_FSTAB,
+        }
+        self.refused: set[str] = set()
+
+    @property
+    def fstab(self):
+        return self.files["/fstab.qcom"]
+
+    @fstab.setter
+    def fstab(self, text):
+        self.files["/fstab.qcom"] = text
 
     def run_tool(self, arguments):
         if arguments == ["adb", "devices"]:
@@ -4102,16 +4124,18 @@ class Storage(unittest.TestCase):
         if arguments == ["fastboot", "devices"]:
             return 0, "", ""
         self.assertEqual(["-s", SERIAL, "exec-out"], arguments[1:4])
-        command = arguments[4]
+        command, marked, _ = arguments[4].partition(f" 2>&1; echo {install.STATUS_MARKER}$?")
+        self.assertTrue(marked, arguments[4])
         if command.startswith("getprop "):
-            return 0, self.properties[command.split()[1]] + "\n", ""
+            return 0, f"{self.properties.get(command.split()[1], '')}\n{install.STATUS_MARKER}0\n", ""
         if command == "cat /proc/mounts":
-            return 0, self.mounts, ""
-        if command == f"cat /fstab.qcom 2>&1; echo {install.STATUS_MARKER}$?":
-            if self.refused:
-                return 0, f"/fstab.qcom: Permission denied\n{install.STATUS_MARKER}1\n", ""
-            return 0, f"{self.fstab}{install.STATUS_MARKER}0\n", ""
-        raise AssertionError(f"unexpected command {command!r}")
+            return 0, f"{self.mounts}{install.STATUS_MARKER}0\n", ""
+        path = shlex.split(command)[1]
+        if path in self.refused:
+            return 0, f"cat: {path}: Permission denied\n{install.STATUS_MARKER}1\n", ""
+        if path not in self.files:
+            return 0, f"cat: {path}: No such file or directory\n{install.STATUS_MARKER}1\n", ""
+        return 0, f"{self.files[path]}{install.STATUS_MARKER}0\n", ""
 
     def stage(self):
         return install.storage_stage(identify.Tools("adb", "fastboot", runner=self.run_tool), None)
@@ -4147,7 +4171,21 @@ class Storage(unittest.TestCase):
 
     def test_an_unknown_flag_or_a_second_line_is_a_stop(self):
         self.fstab = CAF_FSTAB.replace(" wait\n", " wait,avb\n", 1)
-        self.assert_stop("does not know")
+        self.assert_stop("accepts only")
+        for flag, words in (("recoveryonly", "only by recovery"), ("voldmanaged=data:auto", "left to vold"),
+                            ("formattable", "format the partition"), ("nonremovable", "accepts only")):
+            self.fstab = CAF_FSTAB.replace("wait,check,encryptable=footer\n", f"wait,check,encryptable=footer,{flag}\n")
+            self.assert_stop(words)
+        for text in (CAF_FSTAB.replace("by-name/system ", "by-name/system\r ", 1), CAF_FSTAB + "x /y ext4 ro\0 z\n"):
+            self.fstab = text
+            self.assert_stop("control characters")
+        for extra in ("/dev/block/bootdevice/by-name/cache /system/ ext4 ro wait,verify\n",
+                      "/dev/block/bootdevice/by-name/cache //data ext4 nosuid wait,forceencrypt=footer\n",
+                      "/dev/block/bootdevice/by-name/userdata /data2 ext4 nosuid wait,forceencrypt=footer\n"):
+            self.fstab = CAF_FSTAB + extra
+            self.assert_stop("2 lines for")
+        self.fstab = CAF_FSTAB.replace("/system      ext4", "/system2     ext4", 1)
+        self.assert_stop("at /system2, not /system")
         self.fstab = CAF_FSTAB + "/dev/block/bootdevice/by-name/userdata /data f2fs nosuid wait,encryptable=footer\n"
         self.assert_stop("2 lines for /data")
         self.fstab = CAF_FSTAB + "/dev/block/bootdevice/by-name/system /system\n"
@@ -4172,9 +4210,39 @@ class Storage(unittest.TestCase):
         self.mounts = UNIT_MOUNTS.replace("ro,seclabel", "rw,seclabel", 1)
         self.assert_stop("writable")
 
-    def test_an_fstab_that_cannot_be_read_over_usb_is_a_stop(self):
-        self.refused = True
-        self.assert_stop("could not be read over USB: /fstab.qcom could not be read: /fstab.qcom: Permission denied")
+    def test_an_fstab_or_rc_file_that_cannot_be_read_over_usb_is_a_stop(self):
+        self.refused = {"/fstab.qcom"}
+        self.assert_stop("not checked over USB: /fstab.qcom could not be read: cat: /fstab.qcom: Permission denied")
+        self.refused = {"/init.target.rc"}
+        self.assert_stop("/init.target.rc could not be read")
+
+    def test_the_fstab_is_the_one_init_mounts_and_vold_reads(self):
+        target = self.files["/init.target.rc"]
+        for changed, words in ((target.replace("fstab.qcom", "fstab.other"), "not only /fstab.qcom"),
+                               (target + "    mount_all /fstab.other\n", "not only /fstab.qcom"),
+                               (target.replace("    mount_all fstab.qcom\n", ""), "names no fstab"),
+                               (target.replace("mount_all fstab.qcom", 'mount_all "fstab.qcom"'), "cannot split"),
+                               (target.replace("mount_all fstab.qcom", "mount_all /system/etc/fstab.qcom"),
+                                "not a file of the boot image"),
+                               (target + "import /system/etc/init/extra.rc\n", "not a file of the boot image"),
+                               (target + "import /init.$x.rc\n", "cannot expand")):
+            self.files["/init.target.rc"] = changed
+            self.assert_stop(words)
+        self.files["/init.target.rc"] = target
+        self.properties["ro.hardware"] = "other"
+        self.assert_stop("names no fstab")
+
+    def test_every_answer_must_end_with_its_exit_status(self):
+        original = self.run_tool
+        for command, answer in (("getprop ro.crypto.state", f"\n{install.STATUS_MARKER}1\n"),
+                                ("cat /proc/mounts", f"{UNIT_MOUNTS}cat: read error\n{install.STATUS_MARKER}1\n"),
+                                ("cat /proc/mounts", UNIT_MOUNTS)):
+            def answering(arguments, command=command, answer=answer):
+                if len(arguments) > 4 and arguments[4].startswith(command + " 2>&1"):
+                    return 0, answer, ""
+                return original(arguments)
+            self.run_tool = answering
+            self.assertEqual(1, self.stage()[1], command)
 
     def test_the_mounts_must_come_from_the_devices_the_fstab_names(self):
         self.fstab = CAF_FSTAB.replace("/dev/block/bootdevice/by-name/system ",

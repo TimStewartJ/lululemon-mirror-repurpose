@@ -127,8 +127,7 @@ and the rest (the kernel log and the device tree) is read over USB in
 stage 8. Exit 3: **Stop**.
 
 The board's boot image is kept, so it decides how the new `system` and
-`userdata` are mounted. Check early that it neither verifies `/system`
-(dm-verity) nor encrypts `/data`:
+`userdata` are mounted. Check early what Android shows of that now:
 
 ```powershell
 python tools\install.py storage --mirror .secrets\mirror-background-video.json
@@ -136,8 +135,10 @@ python tools\install.py storage --mirror .secrets\mirror-background-video.json
 
 **Expected:** exit 4, `incomplete`: `ro.vold.forceencryption` is empty or
 `0`, `ro.crypto.state` is `unencrypted`, and `/system` and `/data` are
-mounted straight from the `system` and `userdata` partitions as ext4. The
-fstab itself an app may not read; stage 8 reads it over USB. Exit 3: **Stop**.
+mounted straight from the `system` and `userdata` partitions as ext4 (no
+dm-verity or encryption device). Whether the boot image would verify or
+encrypt them is in its fstab, which an app may not read; stage 8 reads it
+over USB. Exit 3: **Stop**.
 
 ## 4. Copy the board's files
 
@@ -350,15 +351,19 @@ with the fstab, which adb's shell may read:
 python tools\install.py storage --serial $serial
 ```
 
-It reads `/fstab.qcom` (the fstab `ro.hardware` names), as Android 6's
-`fs_mgr` reads it, with `ro.vold.forceencryption`, `ro.crypto.state` and
-`/proc/mounts`. **Expected:** exit 0, `verified`: the `/system` line is
+It follows `/init.rc`'s imports as init does to find the fstab its
+`mount_all` names, which must be `/fstab.qcom` (the one vold reads, named by
+`ro.hardware`), and reads it as Android 6's `fs_mgr` does, with
+`ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`.
+**Expected:** exit 0, `verified`: the `/system` line is
 ext4, `ro`, with the flag `wait` and no `verify`; the `/data` line is ext4
-with `encryptable=footer` and no `forceencrypt`, `fileencryption` or
-`length`; both name the `system` and `userdata` partitions, from which they
-are mounted now; `ro.vold.forceencryption` is empty or `0`. Anything else,
-or an fstab that cannot be read: exit 3, **Stop**. Exit 4: no unit runs
-Android with ADB authorized. Exit 1: run it again.
+with `encryptable=footer`; neither has any flag but `wait`, `check`,
+`notrim` or `defaults` (so no `forceencrypt`, `fileencryption` or `length`);
+each is the only line for its mount point or partition, names the `system`
+or `userdata` partition, and is mounted from it now; `ro.vold.forceencryption`
+is empty or `0`. Anything else, or an rc file or fstab that cannot be read:
+exit 3, **Stop**. Exit 4: no unit runs Android with ADB authorized. Exit 1:
+run it again.
 
 **Heat protection, over USB:**
 

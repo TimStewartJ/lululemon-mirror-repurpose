@@ -114,12 +114,17 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               `dumpsys` reading shows it done. ``--check`` only reads.
     storage   reads only: how the board's boot image mounts system and
               userdata (guide stages 3 and 8). Over USB (``--serial``) the
-              fstab ro.hardware names (/fstab.qcom), split and its flags
-              matched by prefix as Android 6's fs_mgr does: /system ext4,
-              ``ro``, ``wait`` and no ``verify``; /data ext4 with
-              ``encryptable=footer`` and no ``forceencrypt``,
-              ``fileencryption`` or ``length``; one line each, naming the
-              system and userdata partitions; no flag fs_mgr does not know.
+              fstab init's ``mount_all`` names, found by following
+              ``import`` from /init.rc as init does (ramdisk files only;
+              every answer must end with its exit status), which must also
+              be the one vold reads, /fstab.<ro.hardware> (/fstab.qcom). It
+              is split and its flags matched by prefix as Android 6's fs_mgr
+              does: /system ext4, ``ro`` and ``wait``; /data ext4 with
+              ``encryptable=footer``; no flag but wait, check, notrim and
+              defaults (so no verify, forceencrypt, fileencryption, length,
+              recoveryonly or voldmanaged); one line for each mount point
+              (as the kernel resolves it) or partition, naming the system or
+              userdata partition; no control characters.
               Over both, ro.vold.forceencryption empty or 0, ro.crypto.state
               ``unencrypted``, and /proc/mounts mounting each once from that
               partition (no dm- device) as ext4, /system read-only. Over
@@ -4957,10 +4962,19 @@ FS_MGR_FLAGS = ("wait", "check", "encryptable=", "forceencrypt=", "fileencryptio
 REFUSED_FLAGS = {"verify": "verifies /system with dm-verity",
                  "forceencrypt=": "encrypts /data at first boot",
                  "fileencryption": "encrypts /data's files",
-                 "length=": "sets userdata's length, which userdata.img does not follow"}
+                 "length=": "sets userdata's length, which userdata.img does not follow",
+                 "recoveryonly": "is mounted only by recovery",
+                 "voldmanaged=": "is left to vold, not mounted at boot",
+                 "formattable": "lets Android format the partition when it does not mount"}
+# The only fs_mgr flags this stage accepts on /system and /data: anything else fails closed.
+ALLOWED_FLAGS = {"/system": {"wait", "check", "notrim", "defaults"},
+                 "/data": {"wait", "check", "notrim", "defaults", "encryptable="}}
 STORAGE_PARTITIONS = {"/system": "system", "/data": "userdata"}
 MAX_FSTAB = 64 << 10
 HARDWARE = re.compile(r"[a-z0-9_-]{1,32}")
+# Bytes fs_mgr and init treat otherwise than this stage's split would (a CR kept in a field, a NUL ending a
+# line early): a file holding one is refused.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def fs_mgr_flag(token: str) -> str | None:
@@ -4969,9 +4983,11 @@ def fs_mgr_flag(token: str) -> str | None:
 
 def fstab_entries(text: str) -> list[dict]:
     """The fstab's lines as fs_mgr splits them; raises ValueError for a line it would refuse."""
+    if CONTROL.search(text):
+        raise ValueError("it holds control characters")
     entries = []
     for line in text.split("\n"):
-        line = line.lstrip()
+        line = line.lstrip(" \t")
         if not line or line.startswith("#"):
             continue
         fields = [field for field in re.split(r"[ \t]+", line) if field]
@@ -4983,6 +4999,11 @@ def fstab_entries(text: str) -> list[dict]:
     if not entries:
         raise ValueError("it holds no entries")
     return entries
+
+
+def mount_point(path: str) -> str:
+    """A mount point as the kernel resolves it: `/system/` and `//system` are /system."""
+    return "/" + posixpath.normpath(path).lstrip("/") if path.startswith("/") else path
 
 
 def partition_device(device: str, partition: str) -> bool:
@@ -5035,14 +5056,19 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
         for point, partition in STORAGE_PARTITIONS.items():
             if not entries:
                 break
-            lines = [entry for entry in entries if entry["mountPoint"] == point]
+            lines = [entry for entry in entries if mount_point(entry["mountPoint"]) == point
+                     or entry["device"].endswith(f"/by-name/{partition}")]
             if len(lines) != 1:
-                stops.append(f"the fstab has {len(lines)} lines for {point}, not one")
+                stops.append(f"the fstab has {len(lines)} lines for {point} or the {partition} partition, not one")
                 continue
             entry = lines[0]
             flags = entry["fsMgrFlags"]
-            seen[f"fstab {point}"] = (f"{shown_text(entry['device'])} {shown_text(entry['type'])} "
-                                      f"{shown_text(','.join(entry['mountFlags']))} {shown_text(','.join(flags))}")
+            seen[f"fstab {point}"] = (f"{shown_text(entry['device'])} {shown_text(entry['mountPoint'])} "
+                                      f"{shown_text(entry['type'])} {shown_text(','.join(entry['mountFlags']))} "
+                                      f"{shown_text(','.join(flags))}")
+            if entry["mountPoint"] != point:
+                stops.append(f"the fstab mounts the {partition} partition at {shown_text(entry['mountPoint'])}, "
+                             f"not {point}")
             if not partition_device(entry["device"], partition):
                 stops.append(f"the fstab mounts {point} from {shown_text(entry['device'])}, not the {partition} "
                              f"partition the installer writes")
@@ -5052,11 +5078,11 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
                 stops.append(f"the fstab mounts {point} as {shown_text(entry['type'])}, not ext4")
             for flag in flags:
                 name = fs_mgr_flag(flag)
-                if name is None:
-                    stops.append(f"{point} has the flag {shown_text(flag)!r}, which Android 6's fs_mgr does not "
-                                 f"know")
-                elif name in REFUSED_FLAGS:
+                if name in REFUSED_FLAGS:
                     stops.append(f"{point} has the flag {shown_text(flag)!r}: it {REFUSED_FLAGS[name]}")
+                elif name not in ALLOWED_FLAGS[point]:
+                    stops.append(f"{point} has the flag {shown_text(flag)!r}; this stage accepts only "
+                                 f"{', '.join(sorted(ALLOWED_FLAGS[point]))}")
             if point == "/system":
                 if "ro" not in entry["mountFlags"]:
                     stops.append("the fstab does not mount /system read-only (`ro`)")
@@ -5071,6 +5097,32 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
     return {"verdict": verdict, "stops": stops, "unresolved": unresolved, "values": seen}
 
 
+MAX_RC_FILES = 64
+RC_PROPERTY = re.compile(r"\$\{([A-Za-z0-9._-]{1,64})\}")
+ROOT_FILE = re.compile(r"/[A-Za-z0-9._-]{1,128}")
+
+
+class StorageStop(Exception):
+    """Something read over USB that this stage cannot accept: a Stop, not a read to try again."""
+
+
+def marked_read(tools: identify.Tools, serial: str, command: str) -> tuple[str, str]:
+    """(exit status, output) of a command on the unit; Android 6's adbd gives no exit status, so the command
+    prints its own last. Raises RuntimeError when the answer does not end with it."""
+    text = unit_text(tools, serial, f"{command} 2>&1; echo {STATUS_MARKER}$?")
+    body, marker, status = text.rpartition(STATUS_MARKER)
+    if not marker or not re.fullmatch(r"\d{1,3}\n", status):
+        raise RuntimeError(f"`{command.split()[0]}` on the unit ended without its exit status")
+    return status.strip(), body
+
+
+def checked_read(tools: identify.Tools, serial: str, command: str) -> str:
+    status, body = marked_read(tools, serial, command)
+    if status != "0":
+        raise RuntimeError(f"`{command}` failed on the unit: {shown_text(body.strip(), 160) or 'no answer'}")
+    return body
+
+
 def proc_mounts(text: str) -> list[dict]:
     mounts = []
     for line in text.splitlines():
@@ -5080,22 +5132,75 @@ def proc_mounts(text: str) -> list[dict]:
     return mounts
 
 
+def root_path(path: str, what: str) -> str:
+    """A path init resolves from / (its working folder), which must name a file of the boot image's ramdisk:
+    anything elsewhere is replaced by the flash or cannot be judged here."""
+    resolved = "/" + posixpath.normpath(path.lstrip("/")) if path else ""
+    if not ROOT_FILE.fullmatch(resolved) or resolved in ("/.", "/.."):
+        raise StorageStop(f"init's {what} names {shown_text(path)!r}, not a file of the boot image's ramdisk")
+    return resolved
+
+
+def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[str], int]:
+    """(the fstabs `mount_all` names, the number of rc files read), following `import` from /init.rc as
+    Android 6's init does (relative paths from /, ${property} expanded); an import that does not exist is
+    skipped, as init skips it. A line this stage cannot split as init would is a Stop."""
+    pending, done, fstabs, values = ["/init.rc"], set(), [], {}
+    while pending:
+        path = pending.pop(0)
+        if path in done:
+            continue
+        if len(done) >= MAX_RC_FILES:
+            raise StorageStop(f"init imports more than {MAX_RC_FILES} rc files")
+        done.add(path)
+        status, body = marked_read(tools, serial, f"cat {shlex.quote(path)}")
+        if status != "0":
+            if path != "/init.rc" and body.strip().endswith(f"{path}: No such file or directory"):
+                continue
+            raise StorageStop(f"{path} could not be read: {shown_text(body.strip(), 160) or 'no answer'}")
+        for line in body.split("\n"):
+            tokens = line.split()
+            if not tokens or tokens[0] not in ("import", "mount_all"):
+                continue
+            if len(tokens) != 2 or CONTROL.search(line) or any(char in line for char in "\"'\\#"):
+                raise StorageStop(f"{path} has the line {shown_text(line.strip(), 120)!r}, which this stage cannot "
+                                  f"split as init would")
+            argument = tokens[1]
+            if tokens[0] == "mount_all":
+                fstabs.append(root_path(argument, "mount_all"))
+                continue
+            for name in RC_PROPERTY.findall(argument):
+                if name not in values:
+                    values[name] = checked_read(tools, serial, f"getprop {name}").rstrip("\n")
+            expanded = RC_PROPERTY.sub(lambda match: values[match.group(1)], argument)
+            if "$" in expanded:
+                raise StorageStop(f"{path} imports {shown_text(argument)!r}, which this stage cannot expand")
+            pending.append(root_path(expanded, "import"))
+    return fstabs, len(done)
+
+
 def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | None, str | None, dict, list[dict]]:
-    """(fstab text, why it was not read, properties, mounts) over USB. Android 6's adbd gives no exit status,
-    so `cat` prints its own; the fstab is the one Android names by ro.hardware (/fstab.qcom on this board)."""
+    """(fstab text, why it was not read, properties, mounts) over USB. The fstab must be the one init's
+    `mount_all` names and the one vold reads, /fstab.<ro.hardware> (/fstab.qcom on this board)."""
     properties = {}
     for name in ("ro.hardware", "ro.vold.forceencryption", "ro.crypto.state"):
-        properties[name] = unit_text(tools, serial, f"getprop {name}").strip()
-    mounts = proc_mounts(unit_text(tools, serial, "cat /proc/mounts"))
+        properties[name] = checked_read(tools, serial, f"getprop {name}").rstrip("\n")
+    mounts = proc_mounts(checked_read(tools, serial, "cat /proc/mounts"))
     hardware = properties["ro.hardware"]
     if not HARDWARE.fullmatch(hardware):
         return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts
     path = f"/fstab.{hardware}"
-    text = unit_text(tools, serial, f"cat {path} 2>&1; echo {STATUS_MARKER}$?")
-    body, marker, status = text.rpartition(STATUS_MARKER)
-    if not marker or status.strip() != "0":
-        reason = shown_text((body if marker else text).strip().replace(serial, "<unit>"), 160) or "no answer"
-        return None, f"{path} could not be read: {reason}", properties, mounts
+    try:
+        fstabs, files = init_fstabs(tools, serial)
+    except StorageStop as stop:
+        return None, str(stop), properties, mounts
+    properties["init"] = f"{files} rc files read; mount_all {', '.join(sorted(set(fstabs))) or 'nowhere'}"
+    if set(fstabs) != {path}:
+        return None, (f"init's mount_all names {', '.join(sorted(set(fstabs))) or 'no fstab'}, not only {path}, "
+                      f"the one vold reads"), properties, mounts
+    status, body = marked_read(tools, serial, f"cat {path}")
+    if status != "0":
+        return None, f"{path} could not be read: {shown_text(body.strip(), 160) or 'no answer'}", properties, mounts
     if len(body.encode("utf-8", "surrogateescape")) > MAX_FSTAB:
         return None, f"{path} is larger than an fstab", properties, mounts
     return body, None, properties, mounts
@@ -5109,8 +5214,12 @@ def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) 
             properties = {name: inventory["properties"].get(name)
                           for name in ("ro.hardware", "ro.vold.forceencryption", "ro.crypto.state")}
             mounts = inventory.get("mounts")
-            if mounts is not None and not isinstance(mounts, list):
-                raise ValueError("Mirror Home's inventory lists mounts in a shape this installer does not know")
+            if not all(value is None or isinstance(value, str) for value in properties.values()) or not (
+                    mounts is None or isinstance(mounts, list) and all(
+                        isinstance(mount, dict) and all(isinstance(value, str) for value in mount.values())
+                        for mount in mounts)):
+                raise ValueError("Mirror Home's inventory lists properties or mounts in a shape this installer "
+                                 "does not know")
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             return {"verdict": "unverified", "error": shown_text(str(error), 400)}, 1
         result = evaluate_storage(None, properties, mounts, "an app may not read it")
@@ -5129,9 +5238,11 @@ def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) 
         except (RuntimeError, ValueError) as error:
             return {"verdict": "unverified", "error": shown_text(str(error).replace(found, "<unit>"), 400)}, 1
         result = evaluate_storage(fstab, properties, mounts, problem)
+        if "init" in properties:
+            result["values"]["init"] = shown_text(properties["init"], 300)
         if fstab is None:
             # Over USB the fstab is the last thing to read: one that cannot be read is a Stop (guide stage 8).
-            result["stops"].append(f"the fstab could not be read over USB: {problem}")
+            result["stops"].append(f"the fstab was not checked over USB: {problem}")
             result["unresolved"] = []
             result["verdict"] = STOP
         result["over"] = "usb"
