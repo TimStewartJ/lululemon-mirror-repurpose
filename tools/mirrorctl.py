@@ -103,7 +103,30 @@ def load_profile(path: pathlib.Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def verify_device(device: Device, profile: dict) -> None:
+FACTORY = "factory"
+SILVERING = "silvering"
+# The same pattern as the OTA supervisor's SupportedFirmware.SILVERING_PATTERN (a test keeps them equal):
+# Silvering (silvering/ in this repository) is CAF's MMB29M rebuilt as product "silvering" for the
+# profile's board, with the recipe commit as its build number.
+SILVERING_FINGERPRINT = (
+    r"mirror/silvering/msm8916_64:6\.0\.1/MMB29M/[0-9A-Za-z._-]+"
+    r":(user|userdebug)/(release-keys|dev-keys|test-keys)"
+)
+SILVERING_BUILD_ID = "MMB29M"
+# Commands that read or change the factory image's own apps, which Silvering does not carry.
+FACTORY_ONLY = {
+    "backup": "Silvering carries none of the factory apps it copies",
+    "install-home": "Mirror Home is part of Silvering's /system; update it with `ota.ps1 push`",
+    "rollback-home": "Mirror Home is part of Silvering's /system; return to the previous one with `ota.ps1 rollback`",
+    "install-helper": "Silvering does not carry the factory helper (co.mirror.datacap) it replaces",
+    "restore-helper": "Silvering does not carry the factory helper (co.mirror.datacap) it restores",
+}
+
+
+def verify_device(device: Device, profile: dict) -> str:
+    """The firmware the unit runs: the profile's factory image, or Silvering built for the profile's board.
+
+    Raises when it runs neither."""
     observed = {
         "product": device.property("ro.product.name"),
         "device": device.property("ro.product.device"),
@@ -117,12 +140,20 @@ def verify_device(device: Device, profile: dict) -> None:
         for name, value in observed.items()
         if profile.get(name) != value
     }
-    if mismatches:
-        details = ", ".join(
-            f"{name}: expected {expected!r}, received {actual!r}"
-            for name, (expected, actual) in mismatches.items()
-        )
-        raise RuntimeError(f"Connected device does not match profile: {details}")
+    if not mismatches:
+        return FACTORY
+    silvering = dict(profile, product=SILVERING, buildId=SILVERING_BUILD_ID)
+    if re.fullmatch(SILVERING_FINGERPRINT, observed["fingerprint"]) and all(
+        silvering.get(name) == value for name, value in observed.items() if name != "fingerprint"
+    ):
+        return SILVERING
+    details = ", ".join(
+        f"{name}: expected {expected!r}, received {actual!r}"
+        for name, (expected, actual) in mismatches.items()
+    )
+    raise RuntimeError(
+        f"Connected device does not match profile: {details}; nor is it Silvering built for this board"
+    )
 
 
 def backup(device: Device, profile: dict, destination: pathlib.Path) -> None:
@@ -670,9 +701,14 @@ def main() -> None:
         return
 
     device = Device(args.serial)
-    verify_device(device, profile)
+    firmware = verify_device(device, profile)
+    if firmware == SILVERING and args.command in FACTORY_ONLY:
+        raise RuntimeError(
+            f"{args.command} is for the factory firmware, and this unit runs Silvering: "
+            f"{FACTORY_ONLY[args.command]}"
+        )
     if args.command == "status":
-        print(json.dumps({"serial": device.serial, "profile": profile["id"]}, indent=2))
+        print(json.dumps({"serial": device.serial, "profile": profile["id"], "firmware": firmware}, indent=2))
     elif args.command == "backup":
         backup(device, profile, REPO / "backups" / profile["id"])
     elif args.command == "install-home":

@@ -558,12 +558,14 @@ reads and says what is left.
 | 4 | No unit runs Android with ADB authorized (or, with `--check`, something is still to do). | Check the cable; without `--check`, run it again. |
 | 1 | An answer could not be read. | Run it again: it sends nothing already done. |
 
-Pair a browser through USB. `tools\mirror.ps1` checks for the factory
-firmware and refuses Silvering, so forward the port with `adb` itself:
+Pair a browser through USB:
 
 ```powershell
-adb -s $serial forward tcp:18787 tcp:8787
+.\tools\mirror.ps1 --serial $serial forward
 ```
+
+It forwards only once the unit reads as Silvering built for this board
+(`.\tools\mirror.ps1 --serial $serial status` says `"firmware": "silvering"`).
 
 Open `http://127.0.0.1:18787`, enter the six-digit code on the glass, then
 in **Settings > Wi-Fi** give the network name and password. Wait for a Wi-Fi
