@@ -26,6 +26,15 @@ check the three factory APK hashes. Do not weaken these checks to install on
 a mismatch. Security patch, display, and memory rows are descriptive, not
 additional fields checked by `status`.
 
+A unit running [Silvering](getting-started-silvering.md) built for this board
+passes as `"firmware": "silvering"`: product `silvering`, build ID `MMB29M`,
+the same device, board platform and Android release, and a fingerprint the
+OTA supervisor accepts (`SupportedFirmware.SILVERING_PATTERN`). On it,
+`status` and `forward` work, and `ota.ps1 provision` goes ahead; `backup`,
+`install-home`, `rollback-home` and the helper commands refuse, since they
+handle the factory's own apps. `ota.ps1 provision` refuses, before changing
+anything, a unit that is neither.
+
 Do not assume compatibility with later NXP i.MX8-based MIRROR revisions. Those
 devices use a different SoC, bootloader, Android release, and trust chain.
 

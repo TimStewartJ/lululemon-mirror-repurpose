@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ TOOLS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
 from janus_wrap import expected_apk_hash, write_guarded
+import mirrorctl
 from mirrorctl import (
     DeviceStateUnknownError,
     install_apk_verified,
@@ -24,6 +26,7 @@ from mirrorctl import (
     installed_apk_path,
     installed_package_version,
     parse_adb_devices,
+    verify_device,
 )
 from otactl import (
     EMPTY_SHA256,
@@ -34,6 +37,95 @@ from otactl import (
     provision,
     signed_headers,
 )
+
+REPO = TOOLS.parent
+PROFILE = mirrorctl.load_profile(mirrorctl.DEFAULT_PROFILE)
+FACTORY_PROPERTIES = {
+    "ro.product.name": "mirror",
+    "ro.product.device": "msm8916_64",
+    "ro.board.platform": "msm8916",
+    "ro.build.version.release": "6.0.1",
+    "ro.build.id": "IFC-6309-2.0-MIR",
+    "ro.build.fingerprint": "mirror/mirror/msm8916_64:6.0.1/IFC-6309-2.0-MIR/329:user/release-keys",
+}
+SILVERING_PROPERTIES = dict(
+    FACTORY_PROPERTIES,
+    **{
+        "ro.product.name": "silvering",
+        "ro.build.id": "MMB29M",
+        "ro.build.fingerprint": "mirror/silvering/msm8916_64:6.0.1/MMB29M/eb83a1e0c2f4:userdebug/dev-keys",
+    },
+)
+
+
+class FakeProperties:
+    serial = "unit"
+
+    def __init__(self, properties):
+        self.properties = properties
+        self.commands = []
+
+    def property(self, name):
+        return self.properties.get(name, "")
+
+    def command(self, *arguments):
+        self.commands.append(arguments)
+        return ""
+
+    def shell(self, *arguments):
+        return self.command("shell", *arguments)
+
+
+class FirmwareTest(unittest.TestCase):
+    def test_factory_and_silvering_are_told_apart(self):
+        self.assertEqual("factory", verify_device(FakeProperties(FACTORY_PROPERTIES), PROFILE))
+        self.assertEqual("silvering", verify_device(FakeProperties(SILVERING_PROPERTIES), PROFILE))
+
+    def test_silvering_must_be_built_for_the_profiles_board(self):
+        for name, value in (
+            ("ro.product.name", "mirror"),
+            ("ro.product.device", "msm8909"),
+            ("ro.board.platform", "msm8909"),
+            ("ro.build.version.release", "6.0"),
+            ("ro.build.id", "IFC-6309-2.0-MIR"),
+            ("ro.build.fingerprint", "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:eng/dev-keys"),
+            ("ro.build.fingerprint", "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/dev-keys\n"),
+        ):
+            with self.subTest(name=name, value=value):
+                unit = FakeProperties(dict(SILVERING_PROPERTIES, **{name: value}))
+                with self.assertRaisesRegex(RuntimeError, "nor is it Silvering"):
+                    verify_device(unit, PROFILE)
+
+    def test_pattern_is_the_supervisors(self):
+        java = (
+            REPO / "android" / "ota-updater" / "src" / "main" / "java" / "dev" / "mirror" / "repurpose"
+            / "updater" / "SupportedFirmware.java"
+        ).read_text(encoding="utf-8")
+        declaration = java.split("SILVERING_PATTERN =", 1)[1].split(";", 1)[0]
+        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', declaration)
+        self.assertEqual(mirrorctl.SILVERING_FINGERPRINT, "".join(literals).replace("\\\\", "\\"))
+
+    def run_main(self, unit, *arguments):
+        output = io.StringIO()
+        with mock.patch("mirrorctl.Device", return_value=unit), mock.patch(
+            "sys.argv", ["mirrorctl.py", *arguments]
+        ), mock.patch("sys.stdout", output):
+            mirrorctl.main()
+        return output.getvalue()
+
+    def test_status_and_forward_accept_silvering(self):
+        unit = FakeProperties(SILVERING_PROPERTIES)
+        self.assertEqual("silvering", json.loads(self.run_main(unit, "status"))["firmware"])
+        self.assertEqual("http://127.0.0.1:18787\n", self.run_main(unit, "forward"))
+        self.assertEqual([("forward", "tcp:18787", "tcp:8787")], unit.commands)
+
+    def test_factory_commands_refuse_silvering_before_sending_anything(self):
+        for command in mirrorctl.FACTORY_ONLY:
+            with self.subTest(command=command):
+                unit = FakeProperties(SILVERING_PROPERTIES)
+                with self.assertRaisesRegex(RuntimeError, "this unit runs Silvering"):
+                    self.run_main(unit, command)
+                self.assertEqual([], unit.commands)
 
 
 class MirrorCtlTest(unittest.TestCase):
@@ -335,6 +427,9 @@ pending unauthorized
             "otactl.bootstrap_token",
             return_value="bootstrap-secret",
         ), mock.patch(
+            "otactl.verify_device",
+            return_value="silvering",
+        ), mock.patch(
             "otactl.raw_request",
             side_effect=[
                 {"deviceOwner": True},
@@ -354,6 +449,23 @@ pending unauthorized
             "bootstrap-secret",
             raw.call_args_list[1].kwargs["headers"]["X-Ota-Bootstrap-Token"],
         )
+
+    def test_ota_provision_changes_nothing_on_other_firmware(self):
+        fake_device = FakeProperties(dict(FACTORY_PROPERTIES, **{"ro.build.fingerprint": "generic/sdk:6.0/MASTER/1:userdebug/test-keys"}))
+        with tempfile.TemporaryDirectory() as directory, mock.patch(
+            "otactl.Device",
+            return_value=fake_device,
+        ), mock.patch("otactl.raw_request") as raw:
+            with self.assertRaisesRegex(OtaClientError, "Nothing was changed: .*fingerprint"):
+                provision(
+                    "serial",
+                    pathlib.Path(directory) / "token.json",
+                    pathlib.Path(directory) / "bootstrap.txt",
+                    "10.0.0.196",
+                )
+            self.assertFalse((pathlib.Path(directory) / "bootstrap.txt").exists())
+        raw.assert_not_called()
+        self.assertEqual([], fake_device.commands)
 
     def test_verified_install_stops_when_success_marker_and_state_are_unknown(self):
         with tempfile.TemporaryDirectory() as directory:

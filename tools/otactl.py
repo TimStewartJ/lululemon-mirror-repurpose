@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 
-from mirrorctl import Device, free_tcp_port
+from mirrorctl import DEFAULT_PROFILE, Device, free_tcp_port, load_profile, verify_device
 
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -338,6 +338,10 @@ def provision(
     recover: bool = False,
 ) -> dict:
     device = Device(serial)
+    try:
+        verify_device(device, load_profile(DEFAULT_PROFILE))
+    except RuntimeError as error:
+        raise OtaClientError(f"Nothing was changed: {error}") from error
     resolved_host = host or wifi_address(device)
     bootstrap_secret = bootstrap_token(bootstrap_file)
     local_port = free_tcp_port()
