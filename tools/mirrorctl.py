@@ -113,6 +113,14 @@ SILVERING_FINGERPRINT = (
     r":(user|userdebug)/(release-keys|dev-keys|test-keys)"
 )
 SILVERING_BUILD_ID = "MMB29M"
+# What Silvering reports besides its fingerprint: the board SILVERING_FINGERPRINT names.
+SILVERING_IDENTITY = {
+    "product": SILVERING,
+    "device": "msm8916_64",
+    "boardPlatform": "msm8916",
+    "androidRelease": "6.0.1",
+    "buildId": SILVERING_BUILD_ID,
+}
 # Commands that read or change the factory image's own apps, which Silvering does not carry.
 FACTORY_ONLY = {
     "backup": "Silvering carries none of the factory apps it copies",
@@ -135,17 +143,24 @@ def verify_device(device: Device, profile: dict) -> str:
         "buildId": device.property("ro.build.id"),
         "fingerprint": device.property("ro.build.fingerprint"),
     }
-    if re.fullmatch(SILVERING_FINGERPRINT, observed["fingerprint"]):
-        # Silvering whatever the profile says, so that no profile lets a factory-only command act on it.
-        silvering = dict(profile, product=SILVERING, buildId=SILVERING_BUILD_ID)
+    if observed["product"] == SILVERING or observed["fingerprint"].startswith(f"mirror/{SILVERING}/"):
+        # Judged only as Silvering, whatever the profile says, so that no profile lets a factory-only
+        # command act on it.
         mismatches = {
-            name: (silvering.get(name), value)
-            for name, value in observed.items()
-            if name != "fingerprint" and silvering.get(name) != value
+            name: (expected, observed[name])
+            for name, expected in SILVERING_IDENTITY.items()
+            if observed[name] != expected
         }
+        if not re.fullmatch(SILVERING_FINGERPRINT, observed["fingerprint"]):
+            mismatches["fingerprint"] = ("one the OTA supervisor accepts", observed["fingerprint"])
+        mismatches.update({
+            f"profile {name}": (expected, profile.get(name))
+            for name, expected in SILVERING_IDENTITY.items()
+            if name in ("device", "boardPlatform", "androidRelease") and profile.get(name) != expected
+        })
         if not mismatches:
             return SILVERING
-        kind = "Silvering, but not built for this profile's board"
+        kind = "Silvering, but not a build for this profile's board that the OTA supervisor accepts"
     else:
         mismatches = {
             name: (profile.get(name), value)

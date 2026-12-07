@@ -88,19 +88,26 @@ class FirmwareTest(unittest.TestCase):
             ("ro.board.platform", "msm8909"),
             ("ro.build.version.release", "6.0"),
             ("ro.build.id", "IFC-6309-2.0-MIR"),
+            ("ro.build.fingerprint", "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:eng/dev-keys"),
+            ("ro.build.fingerprint", "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/dev-keys\n"),
+            ("ro.build.fingerprint", FACTORY_PROPERTIES["ro.build.fingerprint"]),
         ):
             with self.subTest(name=name, value=value):
                 unit = FakeProperties(dict(SILVERING_PROPERTIES, **{name: value}))
-                with self.assertRaisesRegex(RuntimeError, "Silvering, but not built for this profile's board"):
+                with self.assertRaisesRegex(RuntimeError, "Silvering, but not a build for this profile's board"):
                     verify_device(unit, PROFILE)
-        for fingerprint in (
-            "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:eng/dev-keys",
-            "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/dev-keys\n",
+
+    def test_no_profile_makes_an_unaccepted_silvering_build_pass(self):
+        eng = dict(SILVERING_PROPERTIES, **{"ro.build.fingerprint": "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:eng/dev-keys"})
+        other_board = dict(SILVERING_PROPERTIES, **{"ro.product.device": "msm8909", "ro.board.platform": "msm8909"})
+        for unit_properties, profile in (
+            (eng, dict(PROFILE, product="silvering", buildId="MMB29M", fingerprint=eng["ro.build.fingerprint"])),
+            (other_board, dict(PROFILE, device="msm8909", boardPlatform="msm8909")),
+            (SILVERING_PROPERTIES, dict(PROFILE, device="msm8909", boardPlatform="msm8909")),
         ):
-            with self.subTest(fingerprint=fingerprint):
-                unit = FakeProperties(dict(SILVERING_PROPERTIES, **{"ro.build.fingerprint": fingerprint}))
-                with self.assertRaisesRegex(RuntimeError, "neither this profile's factory image nor Silvering"):
-                    verify_device(unit, PROFILE)
+            with self.subTest(unit=unit_properties["ro.product.device"], profile=profile["device"]):
+                with self.assertRaisesRegex(RuntimeError, "Silvering, but not"):
+                    verify_device(FakeProperties(unit_properties), profile)
 
     def test_silvering_stays_silvering_under_a_profile_naming_it(self):
         profile = dict(
