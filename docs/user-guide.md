@@ -333,6 +333,8 @@ Mirror Home can be updated over USB with the same release key using
 `.\tools\mirror.ps1 install-home --variant release`. This does not require
 the helper or device-owner enrollment. See
 [installation and signing](getting-started.md#4-sign-and-install-mirror-home).
+On [Silvering](getting-started-silvering.md) Mirror Home is part of `/system`
+and `install-home` refuses; update it with `.\tools\ota.ps1 push` instead.
 
 For optional LAN updates, complete the separate
 [OTA supervisor enrollment](ota-updates.md#one-time-provisioning) first:

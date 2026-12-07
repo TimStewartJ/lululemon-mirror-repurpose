@@ -53,11 +53,12 @@ not literal values. Do not commit real serials, credentials, or local logs.
    **Expected:** profile `ifc6309-mirror-329` and no conflicting owner.
    If already enrolled, use the existing supervisor/credentials or the
    authentication recovery flow below; do not repeat ownership setup.
-   This profile check is for the factory image only. A unit already running
-   Silvering fails it by design and needs nothing flashed: its supervisor is
-   in `/system`, so skip steps 2 and 3 and continue with steps 4 (device
-   owner) and 5 (provision) below, as the first-flash runbook does in its
-   "Device owner" and "Pair and Wi-Fi" steps
+   On the factory image `status` reports `"firmware": "factory"`. A unit
+   already running Silvering reports `"firmware": "silvering"` (any other
+   answer, or an error, is a mismatch: stop) and needs nothing flashed: its
+   supervisor is in `/system`, so skip steps 2 and 3 and continue with steps
+   4 (device owner) and 5 (provision) below, as the first-flash runbook does
+   in its "Device owner" and "Pair and Wi-Fi" steps
    ([FIRST-FLASH.md](../silvering/FIRST-FLASH.md)). Provisioning needs the
    bootstrap file the image's supervisor was built with.
 

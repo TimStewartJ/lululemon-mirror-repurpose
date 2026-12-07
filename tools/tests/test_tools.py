@@ -88,13 +88,28 @@ class FirmwareTest(unittest.TestCase):
             ("ro.board.platform", "msm8909"),
             ("ro.build.version.release", "6.0"),
             ("ro.build.id", "IFC-6309-2.0-MIR"),
-            ("ro.build.fingerprint", "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:eng/dev-keys"),
-            ("ro.build.fingerprint", "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/dev-keys\n"),
         ):
             with self.subTest(name=name, value=value):
                 unit = FakeProperties(dict(SILVERING_PROPERTIES, **{name: value}))
-                with self.assertRaisesRegex(RuntimeError, "nor is it Silvering"):
+                with self.assertRaisesRegex(RuntimeError, "Silvering, but not built for this profile's board"):
                     verify_device(unit, PROFILE)
+        for fingerprint in (
+            "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:eng/dev-keys",
+            "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/dev-keys\n",
+        ):
+            with self.subTest(fingerprint=fingerprint):
+                unit = FakeProperties(dict(SILVERING_PROPERTIES, **{"ro.build.fingerprint": fingerprint}))
+                with self.assertRaisesRegex(RuntimeError, "neither this profile's factory image nor Silvering"):
+                    verify_device(unit, PROFILE)
+
+    def test_silvering_stays_silvering_under_a_profile_naming_it(self):
+        profile = dict(
+            PROFILE,
+            product="silvering",
+            buildId="MMB29M",
+            fingerprint=SILVERING_PROPERTIES["ro.build.fingerprint"],
+        )
+        self.assertEqual("silvering", verify_device(FakeProperties(SILVERING_PROPERTIES), profile))
 
     def test_pattern_is_the_supervisors(self):
         java = (
@@ -126,6 +141,17 @@ class FirmwareTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "this unit runs Silvering"):
                     self.run_main(unit, command)
                 self.assertEqual([], unit.commands)
+
+    def test_a_profile_naming_silvering_does_not_unlock_factory_commands(self):
+        profile = dict(PROFILE, product="silvering", buildId="MMB29M",
+                       fingerprint=SILVERING_PROPERTIES["ro.build.fingerprint"])
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "profile.json"
+            path.write_text(json.dumps(profile), encoding="utf-8")
+            unit = FakeProperties(SILVERING_PROPERTIES)
+            with self.assertRaisesRegex(RuntimeError, "this unit runs Silvering"):
+                self.run_main(unit, "--profile", str(path), "install-home")
+        self.assertEqual([], unit.commands)
 
 
 class MirrorCtlTest(unittest.TestCase):

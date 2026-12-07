@@ -564,8 +564,9 @@ Pair a browser through USB:
 .\tools\mirror.ps1 --serial $serial forward
 ```
 
-It forwards only once the unit reads as Silvering built for this board
-(`.\tools\mirror.ps1 --serial $serial status` says `"firmware": "silvering"`).
+It forwards only once the unit reads as the factory image or as Silvering
+built for this board; here `.\tools\mirror.ps1 --serial $serial status` must
+say `"firmware": "silvering"`.
 
 Open `http://127.0.0.1:18787`, enter the six-digit code on the glass, then
 in **Settings > Wi-Fi** give the network name and password. Wait for a Wi-Fi
