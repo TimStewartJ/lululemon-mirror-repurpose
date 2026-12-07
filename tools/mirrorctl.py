@@ -135,25 +135,31 @@ def verify_device(device: Device, profile: dict) -> str:
         "buildId": device.property("ro.build.id"),
         "fingerprint": device.property("ro.build.fingerprint"),
     }
-    mismatches = {
-        name: (profile[name], value)
-        for name, value in observed.items()
-        if profile.get(name) != value
-    }
-    if not mismatches:
-        return FACTORY
-    silvering = dict(profile, product=SILVERING, buildId=SILVERING_BUILD_ID)
-    if re.fullmatch(SILVERING_FINGERPRINT, observed["fingerprint"]) and all(
-        silvering.get(name) == value for name, value in observed.items() if name != "fingerprint"
-    ):
-        return SILVERING
+    if re.fullmatch(SILVERING_FINGERPRINT, observed["fingerprint"]):
+        # Silvering whatever the profile says, so that no profile lets a factory-only command act on it.
+        silvering = dict(profile, product=SILVERING, buildId=SILVERING_BUILD_ID)
+        mismatches = {
+            name: (silvering.get(name), value)
+            for name, value in observed.items()
+            if name != "fingerprint" and silvering.get(name) != value
+        }
+        if not mismatches:
+            return SILVERING
+        kind = "Silvering, but not built for this profile's board"
+    else:
+        mismatches = {
+            name: (profile.get(name), value)
+            for name, value in observed.items()
+            if profile.get(name) != value
+        }
+        if not mismatches:
+            return FACTORY
+        kind = "neither this profile's factory image nor Silvering"
     details = ", ".join(
         f"{name}: expected {expected!r}, received {actual!r}"
         for name, (expected, actual) in mismatches.items()
     )
-    raise RuntimeError(
-        f"Connected device does not match profile: {details}; nor is it Silvering built for this board"
-    )
+    raise RuntimeError(f"Connected device is {kind}: {details}")
 
 
 def backup(device: Device, profile: dict, destination: pathlib.Path) -> None:
