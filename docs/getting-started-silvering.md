@@ -572,7 +572,15 @@ Open `http://127.0.0.1:18787`, enter the six-digit code on the glass, then
 in **Settings > Wi-Fi** give the network name and password. Wait for a Wi-Fi
 address and open `http://MIRROR_IP:8787/` from the same network
 ([Getting started stage 5](getting-started.md#5-pair-a-browser-and-configure-wi-fi)
-has the details). Then set up OTA updates and check them over Wi-Fi:
+has the details). Pair the installer again over Wi-Fi, as in stage 1: the
+pairing it made then lived in the factory `userdata`, which stage 10 replaced.
+Press **Show code** in the paired browser:
+
+```powershell
+.\tools\background-video.ps1 --host MIRROR_IP pair --code PAIRING_CODE --name "Installer"
+```
+
+Then set up OTA updates and check them over Wi-Fi:
 
 ```powershell
 .\tools\ota.ps1 --host MIRROR_IP provision --serial $serial
@@ -583,18 +591,40 @@ has the details). Then set up OTA updates and check them over Wi-Fi:
 
 ## 13. Checks before the cable comes out
 
-- **Cold boot.** Power the unit off and on. Mirror Home comes up by itself,
-  Wi-Fi reconnects, ADB answers, and the paired browser still works.
-- **Heat.** With a film playing (**Display > Background videos > Upload
-  MP4**), read every zone every ten seconds for ten minutes:
+With the cable still in, start a film (**Display > Background videos >
+Upload MP4**) and run:
 
-  ```powershell
-  1..60 | ForEach-Object { adb -s $serial shell 'cat /sys/class/thermal/thermal_zone*/temp'; Start-Sleep 10 }
-  ```
+```powershell
+python tools\install.py final --mirror .secrets\mirror-background-video.json --serial $serial
+```
 
-  A zone reports degrees or thousandths of a degree. Power the unit off if
-  any zone passes 90 °C, or if a reading cannot be taken.
-- **Sleep and wake, and audio**, from the paired browser.
+It only reads. It asks you to power the unit off at the wall and on again,
+and waits up to ten minutes for a new boot. Within five minutes after that,
+ADB must answer with the boot completed, and Mirror Home must answer the
+paired client over Wi-Fi from that same boot, as the HOME app and in front,
+with Wi-Fi connected. The OTA supervisor must answer its signed status over
+Wi-Fi (`.secrets\mirror-ota.json`, at the paired client's address) as device
+owner, on firmware it supports, with no failed update, naming the same
+Mirror Home and fingerprint. It cannot tell a power cycle from a restart:
+power it off at the wall, not from ADB.
+
+Then it waits up to three minutes for the film (wake the display if it is
+dark) and reads every thermal zone every ten seconds for ten minutes. A zone
+reports degrees or thousandths of a degree. It stops at once if any zone
+passes 90 °C, or if a reading cannot be taken twice running: **power the
+unit off then.**
+
+| Exit | What it means | What to do |
+|---|---|---|
+| 0 | Every check passed. | Go on with the checks by hand below. |
+| 3 | A check failed (each is listed), or the heat stopped it. | For heat, power the unit off now. Otherwise keep the cable in and this output: Wi-Fi, pairing and OTA are stage 12. |
+| 4 | Something was not checked: no new boot within ten minutes, no film, or no unit over USB. | Do what it names and run it again (`--no-restart` keeps the boot as it is, but then the cold boot stays unchecked). |
+| 5 | Heat watched without a film (`--no-film`), or the film stopped during the watch. | Run it again with a film playing. |
+| 1 | The unit's boot could not be read before the restart. | Check the cable and run it again. |
+
+By hand, from the paired browser:
+
+- **Sleep and wake, and audio.**
 - **An OTA update and a rollback**: build Mirror Home with a higher version
   code and `.\tools\ota.ps1 push` it, then push a
   [failure-injection build](ota-updates.md#failure-injection-build) and see
@@ -625,4 +655,5 @@ hand, and the installer will take them over:
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
 - Preparing the build host (stage 5) is commands you run yourself.
-- The pairing, Wi-Fi and OTA part of stage 12, and stage 13.
+- The pairing, Wi-Fi and OTA part of stage 12, and stage 13's sleep and wake,
+  audio, and OTA update with a rollback.

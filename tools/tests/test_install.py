@@ -4365,5 +4365,248 @@ class Storage(unittest.TestCase):
             output.flush()
 
 
+class FinalClock:
+    def __init__(self, test):
+        self.time, self.test = 0.0, test
+
+    def now(self):
+        return self.time
+
+    def sleep(self, seconds):
+        self.time += seconds
+        self.test.tick(self.time)
+
+
+FIRST_BOOT, SECOND_BOOT = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-aaaaaaaaaaaa"
+SILVERING_PRINT = "mirror/silvering/msm8916_64:6.0.1/MMB29M/0123456789ab:userdebug/dev-keys"
+
+
+class Final(unittest.TestCase):
+    """Guide stage 13 against a stand-in unit (USB as the API 23 emulator answers, zones as the owner's Mirror
+    lists them), Mirror Home's health and film, and the supervisor's status."""
+
+    def setUp(self):
+        self.boot, self.up, self.completed = FIRST_BOOT, True, "1"
+        self.restart_at, self.down_for = 30, 40  # the person powers it off 30 s in, for 40 s
+        self.zones = {"thermal_zone0": ("tsens_tz_sensor0", "42"), "thermal_zone5": ("pm8916_tz", "31951"),
+                      "thermal_zone6": ("battery", "24700")}
+        self.heat = None  # called with the time; may change the zones
+        self.zone_failures = 0
+        self.health = {"appVersion": "2.3.0-dev.33", "versionCode": 109,
+                       "device": {"bootId": None, "fingerprint": SILVERING_PRINT},
+                       "activity": {"selectedHome": True, "showing": True, "front": "dev.mirror.repurpose/.MainActivity"},
+                       "wifi": {"connected": True}}
+        self.wifi_boot = None  # Mirror Home's bootId, when it should differ from the unit's
+        self.status = {"deviceOwner": True, "firmwareSupported": True, "deviceFingerprint": SILVERING_PRINT,
+                       "state": "succeeded", "active": False, "homeVersionCode": 109, "message": "ok"}
+        self.supervisor_from = 0
+        self.playing, self.frames = True, 100
+        self.said: list[str] = []
+
+    def tick(self, now):
+        if self.restart_at is not None and now >= self.restart_at and self.boot == FIRST_BOOT and self.up:
+            self.up = False
+        if not self.up and self.restart_at is not None and now >= self.restart_at + self.down_for:
+            self.up, self.boot = True, SECOND_BOOT
+        self.frames += 300
+        if self.heat:
+            self.heat(now)
+
+    def run_tool(self, arguments):
+        if arguments == ["adb", "devices"]:
+            return 0, f"List of devices attached\n{SERIAL}\tdevice\n" if self.up else "List of devices attached\n", ""
+        if arguments == ["fastboot", "devices"]:
+            return 0, "", ""
+        self.assertEqual(["-s", SERIAL, "exec-out"], arguments[1:4])
+        if not self.up:
+            return 1, "", f"error: device '{SERIAL}' not found\n"
+        command, marker = arguments[4].split(" 2>&1; echo ")
+        if command == "cat /proc/sys/kernel/random/boot_id":
+            out = self.boot + "\n"
+        elif command == "getprop sys.boot_completed":
+            out = self.completed + "\n"
+        elif command == "getprop ro.build.fingerprint":
+            out = SILVERING_PRINT + "\n"
+        elif command == install.ZONES_COMMAND:
+            if self.zone_failures:
+                self.zone_failures -= 1
+                return 1, "", "error: closed\n"
+            out = "".join(f"{name} {kind} {temp}\n" for name, (kind, temp) in self.zones.items())
+        else:
+            raise AssertionError(f"unexpected command {command!r}")
+        return 0, out + install.STATUS_MARKER + "0\n", ""
+
+    def fetch(self, path):
+        if not self.up:
+            raise RuntimeError("Mirror Home at http://10.0.0.5:8787 could not be reached: timed out")
+        if path == "/api/v1/health":
+            health = json.loads(json.dumps(self.health))
+            health["device"]["bootId"] = self.wifi_boot or self.boot
+            return json.dumps(health).encode()
+        if path == "/api/v1/dashboard/ambient-video":
+            return json.dumps({"video": {"playing": self.playing, "renderedFrames": self.frames}}).encode()
+        if path == "/api/v1/device/inventory":
+            return json.dumps({"thermal": {"zones": [{"name": name, "type": kind, "temp": temp}
+                                                     for name, (kind, temp) in self.zones.items()]}}).encode()
+        raise AssertionError(path)
+
+    def supervisor(self):
+        if not self.up or self.clock.time < self.supervisor_from:
+            raise RuntimeError("Unable to reach OTA supervisor: timed out")
+        return dict(self.status)
+
+    def stage(self, usb=True, restart=True, minutes=1, film=True):
+        self.clock = FinalClock(self)
+        unit = install.FinalUsb(identify.Tools("adb", "fastboot", runner=self.run_tool), SERIAL) if usb else None
+        if not restart:
+            self.restart_at = None
+        return install.final_stage(unit, None if usb else "no unit over USB", self.fetch, self.supervisor,
+                                   restart, minutes, film, clock=self.clock, say=self.said.append)
+
+    def test_a_power_cycle_back_to_mirror_home_with_a_film_passes(self):
+        result, code = self.stage()
+        self.assertEqual(0, code, result)
+        self.assertEqual({install.PASSED}, set(result["checks"].values()))
+        self.assertIn("Power the unit off", self.said[0])
+        self.assertEqual(6, result["heat"]["samples"])
+        self.assertEqual({"type": "pm8916_tz", "max": 31.951, "last": 31.951}, result["heat"]["zones"]["thermal_zone5"])
+        self.assertEqual(SECOND_BOOT, result["values"]["bootId"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            install.print_final(result)
+        self.assertIn("Heat: passed", output.getvalue())
+
+    def test_no_new_boot_is_incomplete_and_nothing_else_is_checked(self):
+        self.restart_at = None
+        self.clock = FinalClock(self)
+        unit = install.FinalUsb(identify.Tools("adb", "fastboot", runner=self.run_tool), SERIAL)
+        result, code = install.final_stage(unit, None, self.fetch, self.supervisor, True, 1, True,
+                                           clock=self.clock, say=self.said.append)
+        self.assertEqual(4, code)
+        self.assertEqual({install.NOT_CHECKED}, set(result["checks"].values()))
+        self.assertGreaterEqual(self.clock.time, install.BOOT_WAIT)
+
+    def test_a_boot_that_cannot_be_read_before_the_restart_concludes_nothing(self):
+        self.up = False
+        result, code = self.stage()
+        self.assertEqual(1, code)
+        self.assertNotIn(SERIAL, result["error"])
+        self.assertEqual([], self.said)
+
+    def test_a_zone_past_the_limit_stops_at_once(self):
+        def heat(now):
+            if now > install.BOOT_WAIT / 10 + 200:
+                self.zones["thermal_zone0"] = ("tsens_tz_sensor0", "91")
+        self.heat = heat
+        result, code = self.stage(minutes=10)
+        self.assertEqual(3, code, result)
+        self.assertEqual(install.STOP, result["checks"]["heat"])
+        self.assertLess(result["heat"]["samples"], 60)
+        self.assertEqual(91, result["heat"]["zones"]["thermal_zone0"]["max"])
+        self.assertIn("Power the unit off now", result["stops"][-1])
+
+    def test_a_reading_is_retried_once_and_two_failures_stop(self):
+        self.zone_failures = 1
+        result, code = self.stage(restart=False)
+        self.assertEqual((4, install.PASSED), (code, result["checks"]["heat"]))
+        self.zone_failures = 2
+        result, code = self.stage(restart=False)
+        self.assertEqual(3, code)
+        self.assertIn("could not be taken", result["stops"][-1])
+
+    def test_an_unread_or_vanished_zone_stops(self):
+        self.zones["thermal_zone6"] = ("battery", "")
+        result, code = self.stage(restart=False)
+        self.assertEqual(3, code)
+        self.assertIn("thermal_zone6 could not be read", result["stops"][-1])
+        self.setUp()
+
+        def vanish(now):
+            if now > 20:
+                self.zones.pop("thermal_zone6", None)
+        self.heat = vanish
+        result, code = self.stage(restart=False)
+        self.assertEqual(3, code)
+        self.assertIn("other thermal zones", result["stops"][-1])
+        self.setUp()
+        self.zones = {}
+        self.assertEqual(3, self.stage(restart=False)[1])
+
+    def test_mirror_home_wifi_and_the_paired_client_must_come_back(self):
+        for change, check in ((lambda: setattr(self, "wifi_boot", FIRST_BOOT), "pairedClient"),
+                              (lambda: self.health["activity"].update(showing=False), "mirrorHome"),
+                              (lambda: self.health["activity"].update(selectedHome=False), "mirrorHome"),
+                              (lambda: self.health["wifi"].update(connected=False), "wifi")):
+            self.setUp()
+            change()
+            result, code = self.stage()
+            self.assertEqual(3, code, check)
+            self.assertEqual(install.STOP, result["checks"][check], check)
+            self.assertEqual(install.NOT_CHECKED, result["checks"]["heat"])
+            self.assertIsNone(result.get("heat"))
+            self.assertGreaterEqual(self.clock.time, install.SETTLE_WAIT)
+
+    def test_the_supervisor_must_answer_as_device_owner_with_no_failed_update(self):
+        for change in ({"deviceOwner": False}, {"firmwareSupported": False}, {"state": "recovery_required"},
+                       {"active": True}, {"homeVersionCode": 108}, {"deviceFingerprint": "mirror/other"}):
+            self.setUp()
+            self.status.update(change)
+            result, code = self.stage(restart=False)
+            self.assertEqual(3, code, change)
+            self.assertEqual(install.STOP, result["checks"]["supervisor"], change)
+        self.setUp()
+        del self.status["firmwareSupported"]
+        self.status["supportedFingerprint"] = SILVERING_PRINT
+        self.assertEqual(4, self.stage(restart=False)[1])
+
+    def test_a_supervisor_slow_to_start_is_waited_for(self):
+        self.supervisor_from = 150
+        result, code = self.stage()
+        self.assertEqual(0, code, result)
+        self.setUp()
+        self.supervisor_from = 10 ** 6
+        result, code = self.stage()
+        self.assertEqual(3, code)
+        self.assertIn("did not answer", result["stops"][0])
+
+    def test_the_heat_waits_for_a_film_and_notes_one_that_stopped(self):
+        self.playing = False
+        result, code = self.stage(restart=False)
+        self.assertEqual(4, code)
+        self.assertTrue(any("Start a film" in line for line in self.said))
+        self.assertIsNone(result.get("heat"))
+        self.setUp()
+
+        def stops(now):
+            if now > 30:
+                self.playing = False
+        self.heat = stops
+        result, code = self.stage(restart=False)
+        self.assertEqual(4, code)  # --no-restart leaves the cold boot unchecked
+        self.assertEqual(install.REVIEW, result["checks"]["heat"])
+        self.setUp()
+        self.playing = False
+        result, code = self.stage(restart=False, film=False)
+        self.assertEqual(install.REVIEW, result["checks"]["heat"])
+        self.assertEqual(6, result["heat"]["samples"])
+
+    def test_without_a_cable_the_boot_is_followed_over_wifi_and_the_heat_through_mirror_home(self):
+        result, code = self.stage(usb=False)
+        self.assertEqual(4, code, result)
+        self.assertEqual(install.PASSED, result["checks"]["newBoot"])
+        self.assertEqual(install.NOT_CHECKED, result["checks"]["adb"])
+        self.assertEqual(install.PASSED, result["checks"]["heat"])
+        self.assertEqual(42, result["heat"]["zones"]["thermal_zone0"]["max"])
+
+    def test_zone_readings(self):
+        self.assertEqual({"thermal_zone0": ("tsens_tz_sensor0", 42.0), "thermal_zone6": ("battery", None),
+                          "thermal_zone7": ("?", -2.5)},
+                         install.zone_lines("thermal_zone0 tsens_tz_sensor0 42\nthermal_zone6 battery \n"
+                                            "thermal_zone7  -2500\r\nthermal_zone* \n"))
+        self.assertIsNone(install.zone_celsius("4x"))
+        self.assertIsNone(install.zone_celsius(True))
+        self.assertEqual(31.951, install.zone_celsius(31951))
+
+
 if __name__ == "__main__":
     unittest.main()

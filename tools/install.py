@@ -147,6 +147,21 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               Wi-Fi (``--mirror``) only the properties and the mounts Mirror
               Home lists (block devices only): the fstab and the rc files an
               app may not read, so its best answer is incomplete.
+    final     reads only: the checks before the cable comes out (guide stage
+              13). It reads the unit's boot id, asks the person to power the
+              unit off and on, and waits for another (a new boot; it cannot
+              tell a power cycle from a restart). Then, within five minutes:
+              over USB the boot completed; over Wi-Fi with the paired client
+              (``--mirror CONFIG``) Mirror Home answers from that same boot
+              (its bootId), is the HOME app and in front, and reports Wi-Fi;
+              and the OTA supervisor answers its signed status over Wi-Fi as
+              device owner, on firmware it supports, with no failed update and
+              the same Mirror Home and fingerprint. Last, with a film playing
+              (Mirror Home's ambient video), it reads every thermal zone every
+              ten seconds for ten minutes (over USB, or through Mirror Home's
+              inventory without a cable) and stops at once when a zone passes
+              90 °C or a reading cannot be taken twice running. Sleep and wake,
+              audio and an OTA update with a rollback stay by hand.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
 that the limits were registered is not known for this board, so its best
@@ -185,6 +200,13 @@ For storage: 0 every check passed over USB; 3 Stop: any check failed, or over
 USB the fstab could not be read; 4 incomplete: over Wi-Fi everything Mirror
 Home can read passed (the fstab is left to USB), or no unit runs Android with
 ADB authorized; 1 the unit could not be read (run it again).
+
+For final: 0 every check passed; 3 Stop: keep the cable in (Mirror Home, Wi-Fi,
+the paired client, ADB or the supervisor did not come back as they should), or
+for heat, power the unit off now; 4 incomplete: something was not checked (no
+unit over USB, no new boot seen, no film playing, ``--no-restart`` or
+``--minutes 0``); 5 review: heat watched without a film, or the film stopped
+during the watch; 1 the unit could not be read before the restart.
 
 For copy: 0 both copies whole and listed in SHA256SUMS; 1 run again: Mirror
 Home could not be reached or refused, a copy was cut off or is not as Mirror
@@ -5469,6 +5491,404 @@ def command_storage(arguments: argparse.Namespace) -> int:
     return code
 
 
+# ---------------------------------------------------------------------------
+# Before the cable comes out (guide stage 13): a new boot back to Mirror Home on Wi-Fi with ADB, the supervisor
+# over Wi-Fi, and the heat with a film playing.
+# ---------------------------------------------------------------------------
+
+HEAT_LIMIT = 90.0  # degrees Celsius: the guide's line, above which the person powers the unit off
+HEAT_INTERVAL = 10  # seconds between two readings of every zone
+HEAT_RETRY = 2  # seconds before a reading that failed is taken once more
+BOOT_WAIT = 600  # seconds for a person to power the unit off and on, and for it to start
+SETTLE_WAIT = 300  # seconds for Mirror Home, its Wi-Fi and the supervisor to answer as they should
+FILM_WAIT = 180  # seconds for a person to start a film and wake the display
+FINAL_POLL = 5
+SUPERVISOR_FAILED = ("failed", "recovery_required")
+BOOT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Every zone in one answer: its folder's name, type and temperature, an empty field for one that cannot be read.
+ZONES_COMMAND = ('for z in /sys/class/thermal/thermal_zone*; do '
+                 'echo "${z##*/} $(cat $z/type 2>/dev/null) $(cat $z/temp 2>/dev/null)"; done')
+PASSED, NOT_CHECKED = "passed", "not checked"
+FINAL_CHECKS = ("newBoot", "adb", "pairedClient", "mirrorHome", "wifi", "supervisor", "heat")
+BY_HAND = ("Sleep and wake, and audio, from the paired browser.",
+           "An OTA update and a rollback: `ota.ps1 push` of a higher version code, then of a failure-injection "
+           "build (docs/ota-updates.md).")
+
+
+class Clock:
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+def zone_celsius(value) -> float | None:
+    """A zone's reading in degrees: the kernel gives degrees (tsens) or thousandths of one (PMIC, battery)."""
+    text = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    if not re.fullmatch(r"-?\d{1,7}", text):
+        return None
+    number = int(text)
+    return number / 1000 if abs(number) >= 1000 else float(number)
+
+
+def zone_lines(text: str) -> dict[str, tuple[str, float | None]]:
+    """ZONES_COMMAND's answer: each thermal_zoneN with its type and degrees (None when unread)."""
+    zones = {}
+    for line in text.splitlines():
+        name, _, rest = line.strip("\r").partition(" ")
+        if zone_number(name) < 0:
+            continue
+        kind, _, temp = rest.rpartition(" ")
+        zones[name] = (safe(kind) if kind else "?", zone_celsius(temp))
+    return zones
+
+
+class FinalUsb:
+    """The unit over USB, as this stage reads it; every answer must end with its exit status."""
+
+    def __init__(self, tools: identify.Tools, serial: str):
+        self.tools, self.serial = tools, serial
+
+    def boot_id(self) -> str:
+        text = checked_read(self.tools, self.serial, "cat /proc/sys/kernel/random/boot_id").strip()
+        if not BOOT_ID.fullmatch(text):
+            raise ValueError("the unit's boot id is not one")
+        return text
+
+    def prop(self, name: str) -> str:
+        return checked_read(self.tools, self.serial, f"getprop {name}").strip()
+
+    def zones(self) -> dict[str, tuple[str, float | None]]:
+        return zone_lines(checked_read(self.tools, self.serial, ZONES_COMMAND))
+
+
+def wifi_zones(fetch) -> dict[str, tuple[str, float | None]]:
+    """Every zone as Mirror Home's inventory lists it (its thermal section, mirror-thermal/1)."""
+    thermal = as_dict(json.loads(fetch("/api/v1/device/inventory")).get("thermal"))
+    zones = {}
+    for zone in as_list(thermal.get("zones")):
+        zone = as_dict(zone)
+        name = zone.get("name")
+        if isinstance(name, str) and zone_number(name) >= 0:
+            zones[name] = (safe(zone.get("type")) if zone.get("type") else "?", zone_celsius(zone.get("temp")))
+    return zones
+
+
+def read_json(fetch, path: str) -> dict:
+    value = json.loads(fetch(path))
+    if not isinstance(value, dict):
+        raise ValueError(f"Mirror Home's {path} is not an object")
+    return value
+
+
+def settle_reading(usb: FinalUsb | None, fetch, supervisor, boot: str | None) -> tuple[dict, dict]:
+    """One reading of everything but the heat: (each check's problem, or None when it passed; what was read).
+    BOOT is the boot id the unit must be in, when one is known."""
+    problems: dict[str, str | None] = {}
+    values: dict = {}
+    usb_fingerprint = None
+    if usb is not None:
+        try:
+            seen = usb.boot_id()
+            values["bootId"] = seen
+            completed = usb.prop("sys.boot_completed")
+            usb_fingerprint = usb.prop("ro.build.fingerprint")
+            values["fingerprint"] = shown_text(usb_fingerprint)
+            if boot and seen != boot:
+                problems["adb"] = "the unit on the cable started again during the check"
+            elif completed != "1":
+                problems["adb"] = "ADB answers, but Android has not finished starting (sys.boot_completed)"
+            else:
+                problems["adb"] = None
+            boot = seen
+        except (RuntimeError, ValueError) as error:
+            problems["adb"] = f"ADB did not answer: {shown_text(str(error).replace(usb.serial, '<unit>'), 200)}"
+    try:
+        health = read_json(fetch, "/api/v1/health")
+        device, activity, wifi = (as_dict(health.get(name)) for name in ("device", "activity", "wifi"))
+        problems["pairedClient"] = None
+    except (RuntimeError, ValueError) as error:
+        problems["pairedClient"] = (f"Mirror Home did not answer the paired client over Wi-Fi: "
+                                    f"{shown_text(str(error), 200)}")
+        for name in ("mirrorHome", "wifi", "supervisor"):
+            problems[name] = "not read: Mirror Home did not answer over Wi-Fi"
+        return problems, values
+    values["mirrorHome"] = shown_text(health.get("appVersion"))
+    if boot and device.get("bootId") != boot:
+        problems["pairedClient"] = ("the Mirror Home that answered over Wi-Fi reports another boot than the unit "
+                                    "(is --mirror this unit's paired client, at its present address?)")
+    if activity.get("selectedHome") is not True:
+        problems["mirrorHome"] = "Android would not start Mirror Home as the HOME app"
+    elif activity.get("showing") is not True:
+        problems["mirrorHome"] = f"Mirror Home is not in front (Android names {shown_text(activity.get('front'))})"
+    else:
+        problems["mirrorHome"] = None
+    problems["wifi"] = None if wifi.get("connected") is True else "Mirror Home reports no Wi-Fi connection"
+    try:
+        status = supervisor()
+        if not isinstance(status, dict):
+            raise ValueError("the supervisor's status is not an object")
+    except (RuntimeError, ValueError, OSError) as error:
+        problems["supervisor"] = f"the OTA supervisor did not answer over Wi-Fi: {shown_text(str(error), 200)}"
+        return problems, values
+    fingerprint = status.get("deviceFingerprint")
+    supported = status.get("firmwareSupported")
+    if supported is None:  # before 1.4.0 the supervisor knew only the factory firmware
+        supported = fingerprint == status.get("supportedFingerprint")
+    values["supervisor"] = {"state": shown_text(status.get("state")), "deviceOwner": status.get("deviceOwner"),
+                            "homeVersionCode": status.get("homeVersionCode")}
+    if status.get("deviceOwner") is not True:
+        problems["supervisor"] = "the supervisor is not the device owner"
+    elif supported is not True:
+        problems["supervisor"] = f"the supervisor does not support this firmware ({shown_text(fingerprint)})"
+    elif status.get("active") is not False or status.get("state") in SUPERVISOR_FAILED:
+        problems["supervisor"] = (f"the supervisor's last update is {shown_text(status.get('state'))}"
+                                  f"{' and still running' if status.get('active') else ''}: "
+                                  f"{shown_text(status.get('message'))}")
+    elif status.get("homeVersionCode") != health.get("versionCode") or not isinstance(health.get("versionCode"), int):
+        problems["supervisor"] = (f"the supervisor names Mirror Home {status.get('homeVersionCode')!r}, Mirror Home "
+                                  f"itself {health.get('versionCode')!r}")
+    elif fingerprint != device.get("fingerprint") or (usb_fingerprint is not None and fingerprint != usb_fingerprint):
+        problems["supervisor"] = "the supervisor, Mirror Home and ADB do not report the same fingerprint"
+    else:
+        problems["supervisor"] = None
+    return problems, values
+
+
+def film_state(fetch) -> tuple[bool, int | None]:
+    """Whether Mirror Home's background film is playing, and how many frames it has rendered."""
+    video = as_dict(read_json(fetch, "/api/v1/dashboard/ambient-video").get("video"))
+    frames = video.get("renderedFrames")
+    return video.get("playing") is True, frames if isinstance(frames, int) else None
+
+
+def watch_heat(read_zones, samples: int, clock, say) -> dict:
+    """SAMPLES readings of every zone, HEAT_INTERVAL apart. Ends at once with a stop when a zone passes
+    HEAT_LIMIT, or when a reading cannot be taken twice running (an error, a zone unread, or the zones not
+    the ones the first reading listed)."""
+    zones: dict[str, dict] = {}
+    names = None
+    for index in range(samples):
+        if index:
+            clock.sleep(HEAT_INTERVAL)
+        problem, reading = None, None
+        for attempt in range(2):
+            if attempt:
+                clock.sleep(HEAT_RETRY)
+            try:
+                reading = read_zones()
+            except (RuntimeError, ValueError, OSError) as error:
+                problem = f"a reading could not be taken: {shown_text(str(error), 200)}"
+                continue
+            unread = sorted(name for name, (_, degrees) in reading.items() if degrees is None)
+            if not reading:
+                problem = "the unit lists no thermal zone"
+            elif names is not None and set(reading) != names:
+                problem = "the unit lists other thermal zones than at the first reading"
+            elif unread:
+                problem = f"{', '.join(unread)} could not be read"
+            else:
+                problem = None
+                break
+        accepted = problem is None
+        if accepted:
+            names = set(reading)
+            for name, (kind, degrees) in reading.items():
+                zone = zones.setdefault(name, {"type": kind, "max": degrees})
+                zone["last"] = degrees
+                zone["max"] = max(zone["max"], degrees)
+            over = sorted(name for name, (_, degrees) in reading.items() if degrees > HEAT_LIMIT)
+            if over:
+                problem = (f"{', '.join(f'{name} ({reading[name][0]}) at {reading[name][1]:g} °C' for name in over)}"
+                           f" passed {HEAT_LIMIT:g} °C")
+        if problem is not None:
+            return {"samples": index + accepted, "zones": zones, "problem": problem}
+        if (index + 1) % 6 == 0 or index + 1 == samples:
+            hottest = max(zones, key=lambda name: zones[name]["last"])
+            say(f"  Heat, minute {(index + 1) * HEAT_INTERVAL / 60:g}: hottest {hottest} "
+                f"({zones[hottest]['type']}) at {zones[hottest]['last']:g} °C")
+    return {"samples": samples, "zones": zones, "problem": None}
+
+
+def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, restart: bool, minutes: int,
+                film: bool, clock=None, say=say) -> tuple[dict, int]:
+    """The whole stage; the result and the exit code. USB_NOTE says why there is no unit over USB."""
+    clock = clock or Clock()
+    checks = {name: NOT_CHECKED for name in FINAL_CHECKS}
+    result: dict = {"checks": checks, "stops": [], "notChecked": [], "review": [], "values": {},
+                    "byHand": list(BY_HAND)}
+
+    def boot_now() -> str:
+        if usb is not None:
+            return usb.boot_id()
+        boot = as_dict(read_json(fetch, "/api/v1/health").get("device")).get("bootId")
+        if not isinstance(boot, str) or not BOOT_ID.fullmatch(boot):
+            raise ValueError("Mirror Home reports no boot id")
+        return boot
+
+    if usb is None:
+        result["notChecked"].append(f"ADB: {usb_note or 'no unit over USB'}")
+    boot = None
+    if restart:
+        try:
+            before = boot_now()
+        except (RuntimeError, ValueError) as error:
+            text = str(error) if usb is None else str(error).replace(usb.serial, "<unit>")
+            return {**result, "verdict": "unverified",
+                    "error": f"the unit's boot could not be read before the restart: {shown_text(text, 300)}"}, 1
+        say("Power the unit off at the wall, wait ten seconds, and power it on again. Waiting up to "
+            f"{BOOT_WAIT // 60} minutes for it to start.")
+        deadline = clock.now() + BOOT_WAIT
+        while clock.now() < deadline:
+            clock.sleep(FINAL_POLL)
+            try:
+                seen = boot_now()
+            except (RuntimeError, ValueError):
+                continue  # off, or still starting
+            if seen != before:
+                boot = seen
+                break
+        if boot is None:
+            result["notChecked"].append(f"the new boot: the unit was not seen starting again within "
+                                        f"{BOOT_WAIT // 60} minutes, so nothing else was checked. Run this stage "
+                                        f"again.")
+            return {**result, "verdict": INCOMPLETE}, EXIT_CODES[INCOMPLETE]
+        checks["newBoot"] = PASSED
+        say("  A new boot. Waiting for Mirror Home, Wi-Fi and the supervisor.")
+    else:
+        result["notChecked"].append("the cold boot (--no-restart): what follows was read on the boot as it is")
+    deadline = clock.now() + SETTLE_WAIT
+    while True:
+        problems, values = settle_reading(usb, fetch, supervisor, boot)
+        if not any(problems.values()) or clock.now() >= deadline:
+            break
+        clock.sleep(FINAL_POLL)
+    result["values"].update(values)
+    for name, problem in problems.items():
+        checks[name] = PASSED if problem is None else STOP
+        if problem is not None:
+            result["stops"].append(problem)
+    if result["stops"]:
+        result["notChecked"].append("the heat: the checks above must pass first")
+        return {**result, "verdict": STOP}, EXIT_CODES[STOP]
+    if minutes <= 0:
+        result["notChecked"].append("the heat (--minutes 0)")
+    else:
+        read_zones = usb.zones if usb is not None else lambda: wifi_zones(fetch)
+        frames = None
+        if film:
+            deadline = clock.now() + FILM_WAIT
+            asked = False
+            while True:
+                try:
+                    playing, frames = film_state(fetch)
+                except (RuntimeError, ValueError):
+                    playing = False
+                if playing or clock.now() >= deadline:
+                    break
+                if not asked:
+                    say("  Start a film (Display > Background videos) and wake the display. Waiting up to "
+                        f"{FILM_WAIT // 60} minutes for it to play.")
+                    asked = True
+                clock.sleep(FINAL_POLL)
+            if not playing:
+                result["notChecked"].append("the heat: no film was playing, and the heat means little without "
+                                            "one. Start one and run this stage again (--no-restart).")
+                return {**result, "verdict": INCOMPLETE}, EXIT_CODES[INCOMPLETE]
+        else:
+            result["review"].append("the heat was watched without a film (--no-film): not the load the guide asks")
+        say(f"  Watching the heat for {minutes} minute{'s' if minutes != 1 else ''}, every {HEAT_INTERVAL} "
+            f"seconds; it stops at {HEAT_LIMIT:g} °C.")
+        heat = watch_heat(read_zones, minutes * 60 // HEAT_INTERVAL, clock, say)
+        result["heat"] = heat
+        if heat["problem"]:
+            checks["heat"] = STOP
+            result["stops"].append(f"heat: {heat['problem']}. Power the unit off now.")
+            return {**result, "verdict": STOP}, EXIT_CODES[STOP]
+        checks["heat"] = PASSED
+        if film:
+            try:
+                playing, after = film_state(fetch)
+            except (RuntimeError, ValueError):
+                playing, after = False, None
+            if not playing or frames is None or after is None or after <= frames:
+                checks["heat"] = REVIEW
+                result["review"].append("the film was not playing at the end of the heat watch: the heat may "
+                                        "read low")
+        elif checks["heat"] == PASSED:
+            checks["heat"] = REVIEW
+    if result["notChecked"]:
+        return {**result, "verdict": INCOMPLETE}, EXIT_CODES[INCOMPLETE]
+    if result["review"]:
+        return {**result, "verdict": REVIEW}, EXIT_CODES[REVIEW]
+    return {**result, "verdict": VERIFIED}, EXIT_CODES[VERIFIED]
+
+
+def print_final(result: dict) -> None:
+    print(f"Before the cable comes out: {result['verdict'].upper()}")
+    names = {"newBoot": "New boot", "adb": "ADB", "pairedClient": "Paired client over Wi-Fi",
+             "mirrorHome": "Mirror Home in front", "wifi": "Wi-Fi", "supervisor": "OTA supervisor over Wi-Fi",
+             "heat": "Heat"}
+    for name in FINAL_CHECKS:
+        print(f"  {names[name]}: {result['checks'][name]}")
+    for stop in result["stops"]:
+        print(f"  Stop: {stop}")
+    for item in result["notChecked"]:
+        print(f"  Not checked: {item}")
+    for item in result["review"]:
+        print(f"  Review: {item}")
+    heat = result.get("heat")
+    if heat and heat["zones"]:
+        print(f"  Heat over {heat['samples']} readings (highest, last):")
+        for name in sorted(heat["zones"], key=zone_number):
+            zone = heat["zones"][name]
+            print(f"    {name} {zone['type']}: {zone['max']:g} °C, {zone['last']:g} °C")
+    if result["verdict"] == STOP and result["checks"]["heat"] != STOP:
+        print("  Keep the cable in and this output; see the guide's stage 12 for Wi-Fi, pairing and OTA.")
+    print("  By hand:")
+    for item in result["byHand"]:
+        print(f"    {item}")
+
+
+def command_final(arguments: argparse.Namespace) -> int:
+    import otactl
+
+    try:
+        config = identify.load_mirror_config(pathlib.Path(arguments.mirror))
+        fetch = identify.http_fetcher(config)
+        token_file = json.loads(pathlib.Path(arguments.ota_token).read_text(encoding="utf-8"))
+        if not isinstance(token_file, dict):
+            raise ValueError(f"{arguments.ota_token} is not an OTA token file")
+        token = token_file.get("token")
+        client = otactl.OtaClient(str(config["host"]), token if isinstance(token, str) else "",
+                                  int(token_file.get("port", 8791)))
+    except (RuntimeError, ValueError, OSError) as error:
+        print(f"Could not start: {error}", file=sys.stderr)
+        return 1
+    tools = identify.Tools(identify.find_tool("adb"), identify.find_tool("fastboot"), runner=owner_runner)
+    usb, note = None, None
+    try:
+        state, found = find_one_unit(tools, arguments.serial)
+        if state == "android" and found:
+            usb = FinalUsb(tools, found)
+        else:
+            note = {"none": "no unit over USB", "fastboot": "the unit is in fastboot",
+                    "android-unauthorized": "the unit does not accept this computer's ADB key"}.get(state, state)
+    except RuntimeError as error:
+        note = str(error)
+    talk = (lambda text: say(text, error=True)) if arguments.json else say
+    result, code = final_stage(usb, note, fetch, client.status, not arguments.no_restart, arguments.minutes,
+                               not arguments.no_film, say=talk)
+    if arguments.json:
+        print(json.dumps({"schema": "mirror-install-final/1", **result}, indent=1))
+    elif code == 1:
+        print(f"Could not read the unit: {result['error']}", file=sys.stderr)
+    else:
+        print_final(result)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     stages = parser.add_subparsers(dest="stage", required=True)
@@ -5581,6 +6001,25 @@ def main(argv: list[str] | None = None) -> int:
                                     "not read")
     storage.add_argument("--json", action="store_true", help="print the verdict and what was read as JSON")
     storage.set_defaults(run=command_storage)
+    final = stages.add_parser("final", help="reads only: before the cable comes out, waits for the unit to be "
+                                            "powered off and on, checks it came back to Mirror Home on Wi-Fi "
+                                            "with ADB and the supervisor, then watches the heat with a film "
+                                            "playing")
+    final.add_argument("--mirror", required=True, metavar="CONFIG",
+                       help="the paired client over Wi-Fi: a JSON file with host, port and token (stage 12)")
+    final.add_argument("--ota-token", metavar="FILE",
+                       default=str(pathlib.Path(__file__).resolve().parents[1] / ".secrets" / "mirror-ota.json"),
+                       help="the OTA token `ota.ps1 provision` wrote (default .secrets/mirror-ota.json); the "
+                            "supervisor is asked at --mirror's host")
+    final.add_argument("--serial", help="over USB: the unit, when more than one is connected")
+    final.add_argument("--no-restart", action="store_true",
+                       help="read the boot as it is, without asking for a power cycle (the cold boot stays "
+                            "unchecked)")
+    final.add_argument("--minutes", type=int, default=10, help="how long to watch the heat (default 10; 0 skips it)")
+    final.add_argument("--no-film", action="store_true",
+                       help="watch the heat without waiting for a film (its answer is then review at best)")
+    final.add_argument("--json", action="store_true", help="print the result as JSON")
+    final.set_defaults(run=command_final)
     arguments = parser.parse_args(argv)
     return arguments.run(arguments)
 
