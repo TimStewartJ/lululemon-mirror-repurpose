@@ -619,7 +619,7 @@ running (each has eight seconds): **power the unit off then.**
 | 0 | Every check passed. | Go on with the checks by hand below. |
 | 3 | A check failed (each is listed), or the heat stopped it. | For heat, power the unit off now. Otherwise keep the cable in and this output: Wi-Fi, pairing and OTA are stage 12. |
 | 4 | Something was not checked: no new boot within ten minutes, no film, or no unit over USB. | Do what it names and run it again (`--no-restart` keeps the boot as it is, but then the cold boot stays unchecked). |
-| 5 | Heat watched without a film (`--no-film`), or the film stopped during the watch. | Run it again with a film playing. |
+| 5 | Heat watched without a film (`--no-film`), or the film played less than half of some minute of the watch. | Run it again with a film playing and the display awake. |
 | 1 | The unit's boot could not be read before the restart. | Check the cable and run it again. |
 
 By hand, from the paired browser:

@@ -4375,7 +4375,7 @@ class FinalClock:
 
     def sleep(self, seconds):
         self.time += seconds
-        self.test.tick(self.time)
+        self.test.tick(self.time, seconds)
 
 
 FIRST_BOOT, SECOND_BOOT = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-aaaaaaaaaaaa"
@@ -4404,13 +4404,13 @@ class Final(unittest.TestCase):
         self.playing, self.frames = True, 100
         self.said: list[str] = []
 
-    def tick(self, now):
+    def tick(self, now, seconds=0):
         if self.restart_at is not None and now >= self.restart_at and self.boot == FIRST_BOOT and self.up:
             self.up = False
         if not self.up and self.restart_at is not None and now >= self.restart_at + self.down_for:
             self.up, self.boot = True, SECOND_BOOT
         if self.playing:
-            self.frames += 300
+            self.frames += round(30 * seconds)
         if self.heat:
             self.heat(now)
 
@@ -4446,7 +4446,8 @@ class Final(unittest.TestCase):
             health["device"]["bootId"] = self.wifi_boot or self.boot
             return json.dumps(health).encode()
         if path == "/api/v1/dashboard/ambient-video":
-            return json.dumps({"video": {"playing": self.playing, "renderedFrames": self.frames}}).encode()
+            return json.dumps({"video": {"playing": self.playing, "renderedFrames": self.frames,
+                                         "frameRate": 29.99}}).encode()
         if path == "/api/v1/device/inventory":
             return json.dumps({"thermal": {"zones": [{"name": name, "type": kind, "temp": temp}
                                                      for name, (kind, temp) in self.zones.items()]}}).encode()
@@ -4664,6 +4665,76 @@ class Final(unittest.TestCase):
     def test_heat_without_a_film_is_a_review(self):
         result, code = self.stage(film=False)
         self.assertEqual(5, code, result)
+
+    def test_a_film_that_plays_only_part_of_each_minute_is_a_review(self):
+        def flicker(now):
+            self.playing = now % 60 < 10
+        self.heat = flicker
+        result, code = self.stage(restart=False, minutes=3)
+        self.assertEqual(install.REVIEW, result["checks"]["heat"], result)
+
+    def test_slow_readings_keep_to_the_ten_second_schedule(self):
+        self.restart_at = None
+        unit = install.FinalUsb(identify.Tools("adb", "fastboot", runner=self.run_tool), SERIAL)
+        self.clock = FinalClock(self)
+        taken = []
+
+        def slow():
+            self.clock.time += 7
+            taken.append(self.clock.time)
+            return unit.zones()
+        heat = install.watch_heat(slow, 7, self.clock, self.said.append)
+        self.assertIsNone(heat["problem"])
+        self.assertEqual([7, 17, 27, 37, 47, 57, 67], taken)
+
+    def test_heat_reads_give_up_within_the_heat_timeout(self):
+        with unittest.mock.patch.object(install.subprocess, "run",
+                                        side_effect=subprocess.TimeoutExpired("adb", install.HEAT_TIMEOUT)) as run:
+            self.assertEqual(1, install.heat_runner(["adb", "-s", SERIAL, "exec-out", "x"])[0])
+        self.assertEqual(install.HEAT_TIMEOUT, run.call_args.kwargs["timeout"])
+        quick = identify.Tools("adb", None, runner=lambda arguments: (1, "", "timed out"))
+        unit = install.FinalUsb(identify.Tools("adb", "fastboot", runner=self.run_tool), SERIAL, quick)
+        with self.assertRaises(RuntimeError):
+            unit.zones()
+        self.assertEqual(FIRST_BOOT, unit.boot_id())
+
+    def test_a_slow_answer_over_wifi_ends_at_the_deadline(self):
+        import http.server
+        import threading
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                for _ in range(40):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            fetch = install.deadline_fetcher({"host": "127.0.0.1", "port": server.server_address[1], "token": "t"},
+                                             seconds=0.5)
+            began = time.monotonic()
+            with self.assertRaises(RuntimeError):
+                fetch("/api/v1/device/inventory")
+            self.assertLess(time.monotonic() - began, 2)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_a_token_file_that_cannot_be_used_ends_before_anything_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mirror, token = pathlib.Path(folder, "mirror.json"), pathlib.Path(folder, "ota.json")
+            mirror.write_text(json.dumps({"host": "10.0.0.5", "token": "t"}))
+            for content in ('{"token": "x", "port": null}', "[]", '{"port": 8791}'):
+                token.write_text(content)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(1, install.main(["final", "--mirror", str(mirror), "--ota-token", str(token)]))
 
     def test_zone_readings(self):
         self.assertEqual({"thermal_zone0": ("tsens_tz_sensor0", 42.0), "thermal_zone6": ("battery", None),
