@@ -2,6 +2,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -4408,7 +4409,8 @@ class Final(unittest.TestCase):
             self.up = False
         if not self.up and self.restart_at is not None and now >= self.restart_at + self.down_for:
             self.up, self.boot = True, SECOND_BOOT
-        self.frames += 300
+        if self.playing:
+            self.frames += 300
         if self.heat:
             self.heat(now)
 
@@ -4468,7 +4470,7 @@ class Final(unittest.TestCase):
         self.assertEqual(0, code, result)
         self.assertEqual({install.PASSED}, set(result["checks"].values()))
         self.assertIn("Power the unit off", self.said[0])
-        self.assertEqual(6, result["heat"]["samples"])
+        self.assertEqual(7, result["heat"]["samples"])
         self.assertEqual({"type": "pm8916_tz", "max": 31.951, "last": 31.951}, result["heat"]["zones"]["thermal_zone5"])
         self.assertEqual(SECOND_BOOT, result["values"]["bootId"])
         output = io.StringIO()
@@ -4548,6 +4550,7 @@ class Final(unittest.TestCase):
 
     def test_the_supervisor_must_answer_as_device_owner_with_no_failed_update(self):
         for change in ({"deviceOwner": False}, {"firmwareSupported": False}, {"state": "recovery_required"},
+                       {"state": "failed"},
                        {"active": True}, {"homeVersionCode": 108}, {"deviceFingerprint": "mirror/other"}):
             self.setUp()
             self.status.update(change)
@@ -4588,7 +4591,7 @@ class Final(unittest.TestCase):
         self.playing = False
         result, code = self.stage(restart=False, film=False)
         self.assertEqual(install.REVIEW, result["checks"]["heat"])
-        self.assertEqual(6, result["heat"]["samples"])
+        self.assertEqual(7, result["heat"]["samples"])
 
     def test_without_a_cable_the_boot_is_followed_over_wifi_and_the_heat_through_mirror_home(self):
         result, code = self.stage(usb=False)
@@ -4598,6 +4601,70 @@ class Final(unittest.TestCase):
         self.assertEqual(install.PASSED, result["checks"]["heat"])
         self.assertEqual(42, result["heat"]["zones"]["thermal_zone0"]["max"])
 
+    def test_the_watch_spans_the_minutes_asked(self):
+        result, code = self.stage(restart=False, minutes=2)
+        self.assertEqual(13, result["heat"]["samples"])
+        self.assertGreaterEqual(self.clock.time, 120)
+
+    def test_a_hot_zone_stops_even_beside_one_that_cannot_be_read(self):
+        def heat(now):
+            if 25 < now <= 31:  # the reading at 30 s; the retry at 32 s finds it cool again
+                self.zones["thermal_zone0"] = ("tsens_tz_sensor0", "95")
+                self.zones["thermal_zone6"] = ("battery", "")
+            if now > 31:
+                self.zones["thermal_zone0"] = ("tsens_tz_sensor0", "40")
+                self.zones["thermal_zone6"] = ("battery", "24700")
+        self.heat = heat
+        result, code = self.stage(restart=False)
+        self.assertEqual(3, code, result)
+        self.assertIn("thermal_zone0 (tsens_tz_sensor0) at 95 C passed 90 C", result["stops"][-1])
+
+    def test_a_film_paused_during_the_watch_is_a_review_even_if_it_plays_again(self):
+        def pause(now):
+            self.playing = not 70 < now < 560
+        self.heat = pause
+        result, code = self.stage(restart=False, minutes=10)
+        self.assertTrue(self.playing)
+        self.assertEqual(install.REVIEW, result["checks"]["heat"], result)
+        self.assertEqual(2, result["heat"]["filmStopped"])
+
+    def test_a_reply_cut_short_over_wifi_is_a_reading_not_taken(self):
+        fetch = self.fetch
+        cut = {"left": 0}
+
+        def cutting(path):
+            if path == "/api/v1/device/inventory" and cut["left"]:
+                cut["left"] -= 1
+                raise http.client.IncompleteRead(b"{")
+            return fetch(path)
+        self.fetch = cutting
+        cut["left"] = 1
+        result, code = self.stage(usb=False, restart=False)
+        self.assertEqual(install.PASSED, result["checks"]["heat"], result)
+        cut["left"] = 2
+        result, code = self.stage(usb=False, restart=False)
+        self.assertEqual(3, code)
+        self.assertIn("could not be taken", result["stops"][-1])
+
+    def test_adb_must_see_the_boot_completed_and_the_same_fingerprint(self):
+        self.completed = "0"
+        result, code = self.stage()
+        self.assertEqual((3, install.STOP), (code, result["checks"]["adb"]))
+        self.setUp()
+        original = self.run_tool
+
+        def other_print(arguments):
+            if arguments[-1].startswith("getprop ro.build.fingerprint"):
+                return 0, f"mirror/other\n{install.STATUS_MARKER}0\n", ""
+            return original(arguments)
+        self.run_tool = other_print
+        result, code = self.stage()
+        self.assertEqual((3, install.STOP), (code, result["checks"]["supervisor"]))
+
+    def test_heat_without_a_film_is_a_review(self):
+        result, code = self.stage(film=False)
+        self.assertEqual(5, code, result)
+
     def test_zone_readings(self):
         self.assertEqual({"thermal_zone0": ("tsens_tz_sensor0", 42.0), "thermal_zone6": ("battery", None),
                           "thermal_zone7": ("?", -2.5)},
@@ -4606,6 +4673,8 @@ class Final(unittest.TestCase):
         self.assertIsNone(install.zone_celsius("4x"))
         self.assertIsNone(install.zone_celsius(True))
         self.assertEqual(31.951, install.zone_celsius(31951))
+        self.assertEqual(0.999, install.zone_celsius("999", "battery"))
+        self.assertEqual(1200.0, install.zone_celsius("1200", "tsens_tz_sensor3"))
 
 
 if __name__ == "__main__":

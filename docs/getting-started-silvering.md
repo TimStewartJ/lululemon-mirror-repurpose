@@ -609,10 +609,10 @@ Mirror Home and fingerprint. It cannot tell a power cycle from a restart:
 power it off at the wall, not from ADB.
 
 Then it waits up to three minutes for the film (wake the display if it is
-dark) and reads every thermal zone every ten seconds for ten minutes. A zone
-reports degrees or thousandths of a degree. It stops at once if any zone
-passes 90 °C, or if a reading cannot be taken twice running: **power the
-unit off then.**
+dark) and reads every thermal zone every ten seconds for ten minutes, checking
+the film every minute. A zone reports degrees or thousandths of a degree. It
+stops at once if any zone passes 90 °C, or if a reading cannot be taken twice
+running (each has eight seconds): **power the unit off then.**
 
 | Exit | What it means | What to do |
 |---|---|---|
