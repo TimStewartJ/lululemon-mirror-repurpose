@@ -160,7 +160,7 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               (Mirror Home's ambient video), it reads every thermal zone every
               ten seconds for ten minutes (over USB, or through Mirror Home's
               inventory without a cable) and stops at once when a zone passes
-              90 °C or a reading cannot be taken twice running. Sleep and wake,
+              90 C or a reading cannot be taken twice running. Sleep and wake,
               audio and an OTA update with a rollback stay by hand.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
@@ -5700,14 +5700,14 @@ def watch_heat(read_zones, samples: int, clock, say) -> dict:
                 zone["max"] = max(zone["max"], degrees)
             over = sorted(name for name, (_, degrees) in reading.items() if degrees > HEAT_LIMIT)
             if over:
-                problem = (f"{', '.join(f'{name} ({reading[name][0]}) at {reading[name][1]:g} °C' for name in over)}"
-                           f" passed {HEAT_LIMIT:g} °C")
+                problem = (f"{', '.join(f'{name} ({reading[name][0]}) at {reading[name][1]:g} C' for name in over)}"
+                           f" passed {HEAT_LIMIT:g} C")
         if problem is not None:
             return {"samples": index + accepted, "zones": zones, "problem": problem}
         if (index + 1) % 6 == 0 or index + 1 == samples:
             hottest = max(zones, key=lambda name: zones[name]["last"])
             say(f"  Heat, minute {(index + 1) * HEAT_INTERVAL / 60:g}: hottest {hottest} "
-                f"({zones[hottest]['type']}) at {zones[hottest]['last']:g} °C")
+                f"({zones[hottest]['type']}) at {zones[hottest]['last']:g} C")
     return {"samples": samples, "zones": zones, "problem": None}
 
 
@@ -5799,7 +5799,7 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
         else:
             result["review"].append("the heat was watched without a film (--no-film): not the load the guide asks")
         say(f"  Watching the heat for {minutes} minute{'s' if minutes != 1 else ''}, every {HEAT_INTERVAL} "
-            f"seconds; it stops at {HEAT_LIMIT:g} °C.")
+            f"seconds; it stops at {HEAT_LIMIT:g} C.")
         heat = watch_heat(read_zones, minutes * 60 // HEAT_INTERVAL, clock, say)
         result["heat"] = heat
         if heat["problem"]:
@@ -5843,7 +5843,7 @@ def print_final(result: dict) -> None:
         print(f"  Heat over {heat['samples']} readings (highest, last):")
         for name in sorted(heat["zones"], key=zone_number):
             zone = heat["zones"][name]
-            print(f"    {name} {zone['type']}: {zone['max']:g} °C, {zone['last']:g} °C")
+            print(f"    {name} {zone['type']}: {zone['max']:g} C, {zone['last']:g} C")
     if result["verdict"] == STOP and result["checks"]["heat"] != STOP:
         print("  Keep the cable in and this output; see the guide's stage 12 for Wi-Fi, pairing and OTA.")
     print("  By hand:")
