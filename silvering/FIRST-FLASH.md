@@ -388,11 +388,15 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    `adb -s <serial> forward` to Mirror Home, give it the Wi-Fi network through
    its setup, and confirm the unit's LAN address. Only then `ota.ps1
    provision` (OTA updates step 5) and `ota.ps1 status` over the LAN.
-9. **Checks** before the cable comes out: cold boot (power off and on) with ADB
-   and Wi-Fi back by themselves, pairing, sleep and wake, audio, an OTA update
-   of Mirror Home and a forced rollback (`ota.ps1 push` of a health-failure
-   build). `adb tcpip 5555` gives Wi-Fi ADB only until the next restart; a
-   lasting way in is still to be chosen.
+9. **Checks** before the cable comes out: `python tools\install.py final
+   --mirror <paired client> --serial <serial>` waits for a power cycle (off at
+   the wall), then checks ADB, Mirror Home in front on Wi-Fi from that boot,
+   the paired client, and the supervisor's status over Wi-Fi, and watches
+   every thermal zone for ten minutes with a film playing (stop and power off
+   above 90 °C). By hand: sleep and wake, audio, an OTA update of Mirror Home
+   and a forced rollback (`ota.ps1 push` of a health-failure build).
+   `adb tcpip 5555` gives Wi-Fi ADB only until the next restart; a lasting way
+   in is still to be chosen.
 
 ## If it does not start
 
