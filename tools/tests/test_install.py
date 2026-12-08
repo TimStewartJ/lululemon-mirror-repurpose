@@ -4742,9 +4742,13 @@ class Final(unittest.TestCase):
 
         class Silent(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                time.sleep(3)
-                self.send_response(200)
-                self.end_headers()
+                # Headers that trickle in, each well within a socket timeout, for longer than the deadline.
+                self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                for index in range(15):
+                    self.wfile.write(f"X-Slow-{index}: 1\r\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.2)
+                self.wfile.write(b"\r\n")
 
             def log_message(self, *arguments):
                 pass
@@ -4766,12 +4770,16 @@ class Final(unittest.TestCase):
         self.restart_at = None
         unit = install.FinalUsb(identify.Tools("adb", "fastboot", runner=self.run_tool), SERIAL)
         self.clock = FinalClock(self)
+        taken = []
+
         def slow():
             self.clock.time += 7  # each reading takes 7 s, so the film has 2 s before the next is due
+            taken.append(self.clock.time)
             return unit.zones()
         began = time.monotonic()
-        heat = install.watch_heat(slow, 7, self.clock, self.said.append, film=lambda: time.sleep(10) or True)
+        heat = install.watch_heat(slow, 8, self.clock, self.said.append, film=lambda: time.sleep(10) or True)
         self.assertLess(time.monotonic() - began, 4)
+        self.assertEqual([7, 17, 27, 37, 47, 57, 67, 77], taken)
         self.assertEqual(1, heat["filmStopped"])
 
     def test_the_command_reads_heat_with_the_short_timeouts(self):
