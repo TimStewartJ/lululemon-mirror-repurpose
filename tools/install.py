@@ -260,6 +260,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import zipfile
 from typing import Callable
@@ -5692,6 +5693,27 @@ def film_state(fetch) -> tuple[bool, int | None, float]:
     return video.get("playing") is True, frames if isinstance(frames, int) else None, rate
 
 
+def bounded(call, seconds: float):
+    """CALL's answer, or RuntimeError when it has none within SECONDS (connecting, headers and body alike). A
+    call that overruns is left to end by itself in its own thread."""
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["value"] = call()
+        except BaseException as error:  # noqa: BLE001 - handed to the caller as it was raised
+            box["error"] = error
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise RuntimeError(f"no answer within {seconds:g} s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def deadline_fetcher(config: dict, seconds: float = HEAT_TIMEOUT, limit: int = 1 << 20):
     """A paired client's GET that ends within SECONDS in all (urllib's timeout bounds each wait, not the
     whole answer) and refuses an answer over LIMIT bytes. Straight to the unit: no proxy, no redirect."""
@@ -5704,18 +5726,21 @@ def deadline_fetcher(config: dict, seconds: float = HEAT_TIMEOUT, limit: int = 1
     base = f"http://{config['host']}:{config.get('port', 8787)}"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Unredirected())
 
-    def fetch(path: str) -> bytes:
-        deadline = time.monotonic() + seconds
+    def answer(path: str) -> bytes:
         request = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {config['token']}"})
         with opener.open(request, timeout=seconds) as response:
             body = b""
             while chunk := response.read1(16384):  # what has arrived, not a full chunk
                 body += chunk
-                if time.monotonic() > deadline:
-                    raise RuntimeError(f"Mirror Home took more than {seconds:g} s to answer {path}")
                 if len(body) > limit:
                     raise RuntimeError(f"Mirror Home's answer to {path} is too long")
             return body
+
+    def fetch(path: str) -> bytes:
+        try:
+            return bounded(lambda: answer(path), seconds)
+        except RuntimeError as error:
+            raise RuntimeError(f"Mirror Home did not answer {path}: {error}") from None
 
     return fetch
 
@@ -5770,8 +5795,16 @@ def watch_heat(read_zones, samples: int, clock, say, film=None) -> dict:
             zone["last"] = degrees
             zone["max"] = max(zone["max"], degrees)
         if index and index % 6 == 0:
-            if film is not None and film_stopped is None and not film():
-                film_stopped = index * HEAT_INTERVAL // 60
+            if film is not None and film_stopped is None:
+                # The film may take only what is left before the next reading is due; no answer counts as
+                # not playing.
+                budget = max(1.0, start + (index + 1) * HEAT_INTERVAL - clock.now() - 1)
+                try:
+                    playing = bounded(film, budget)
+                except READ_ERRORS:
+                    playing = False
+                if not playing:
+                    film_stopped = index * HEAT_INTERVAL // 60
             hottest = max(zones, key=lambda name: zones[name]["last"])
             say(f"  Heat, minute {index * HEAT_INTERVAL // 60}: hottest {hottest} "
                 f"({zones[hottest]['type']}) at {zones[hottest]['last']:g} C")
@@ -5942,7 +5975,7 @@ def command_final(arguments: argparse.Namespace) -> int:
         token = token_file.get("token")
         client = otactl.OtaClient(str(config["host"]), token if isinstance(token, str) else "",
                                   int(token_file.get("port", 8791)))
-    except (RuntimeError, ValueError, OSError, TypeError, KeyError) as error:
+    except (RuntimeError, ValueError, OSError, TypeError, KeyError, AttributeError) as error:
         print(f"Could not start: {error}", file=sys.stderr)
         return 1
     tools = identify.Tools(identify.find_tool("adb"), identify.find_tool("fastboot"), runner=owner_runner)

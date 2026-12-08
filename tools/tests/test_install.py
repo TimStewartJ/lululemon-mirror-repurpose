@@ -4736,6 +4736,67 @@ class Final(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(1, install.main(["final", "--mirror", str(mirror), "--ota-token", str(token)]))
 
+    def test_slow_headers_over_wifi_end_at_the_deadline(self):
+        import http.server
+        import threading
+
+        class Silent(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(3)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            fetch = install.deadline_fetcher({"host": "127.0.0.1", "port": server.server_address[1], "token": "t"},
+                                             seconds=0.3)
+            began = time.monotonic()
+            with self.assertRaises((RuntimeError, OSError)):
+                fetch("/api/v1/device/inventory")
+            self.assertLess(time.monotonic() - began, 1.5)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_a_film_check_that_hangs_does_not_hold_back_the_next_reading(self):
+        self.restart_at = None
+        unit = install.FinalUsb(identify.Tools("adb", "fastboot", runner=self.run_tool), SERIAL)
+        self.clock = FinalClock(self)
+        def slow():
+            self.clock.time += 7  # each reading takes 7 s, so the film has 2 s before the next is due
+            return unit.zones()
+        began = time.monotonic()
+        heat = install.watch_heat(slow, 7, self.clock, self.said.append, film=lambda: time.sleep(10) or True)
+        self.assertLess(time.monotonic() - began, 4)
+        self.assertEqual(1, heat["filmStopped"])
+
+    def test_the_command_reads_heat_with_the_short_timeouts(self):
+        seen = {}
+
+        def stage(usb, note, fetch, supervisor, restart, minutes, film, say, heat_fetch):
+            seen.update(usb=usb, heat_fetch=heat_fetch)
+            return {"verdict": install.INCOMPLETE}, 4
+        with tempfile.TemporaryDirectory() as folder:
+            mirror, token = pathlib.Path(folder, "mirror.json"), pathlib.Path(folder, "ota.json")
+            mirror.write_text(json.dumps({"host": "10.0.0.5", "token": "t"}))
+            token.write_text(json.dumps({"token": "x", "port": 8791}))
+            with unittest.mock.patch.object(install, "final_stage", stage), \
+                    unittest.mock.patch.object(install, "find_one_unit", return_value=("android", SERIAL)), \
+                    unittest.mock.patch.object(install, "deadline_fetcher", return_value="deadline") as made:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(4, install.main(["final", "--mirror", str(mirror), "--ota-token", str(token),
+                                                      "--json"]))
+            self.assertEqual("deadline", seen["heat_fetch"])
+            self.assertEqual(install.HEAT_TIMEOUT, made.call_args.kwargs.get("seconds", install.HEAT_TIMEOUT))
+            self.assertIs(install.heat_runner, seen["usb"].heat_tools.runner)
+            mirror.write_text("[]")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(1, install.main(["final", "--mirror", str(mirror), "--ota-token", str(token)]))
+
     def test_zone_readings(self):
         self.assertEqual({"thermal_zone0": ("tsens_tz_sensor0", 42.0), "thermal_zone6": ("battery", None),
                           "thermal_zone7": ("?", -2.5)},
