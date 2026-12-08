@@ -160,7 +160,9 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               (Mirror Home's ambient video), it reads every thermal zone every
               ten seconds for ten minutes (over USB, or through Mirror Home's
               inventory without a cable) and stops at once when a zone passes
-              90 C or a reading cannot be taken twice running. Sleep and wake,
+              90 C or a reading cannot be taken twice running (each reading
+              has eight seconds). The film is checked every minute; one that
+              stopped makes the answer review. Sleep and wake,
               audio and an OTA update with a rollback stay by hand.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
@@ -5503,6 +5505,11 @@ BOOT_WAIT = 600  # seconds for a person to power the unit off and on, and for it
 SETTLE_WAIT = 300  # seconds for Mirror Home, its Wi-Fi and the supervisor to answer as they should
 FILM_WAIT = 180  # seconds for a person to start a film and wake the display
 FINAL_POLL = 5
+HEAT_TIMEOUT = 8  # seconds a reading of the zones may take before it counts as not taken
+MILLIDEGREE_ZONES = ("pm8916_tz", "battery")
+# What reading Mirror Home or the unit may raise: a refusal or no answer, a reply cut short, or one not as
+# expected. Each is a reading not taken, never a crash.
+READ_ERRORS = (RuntimeError, ValueError, OSError, http.client.HTTPException, KeyError, TypeError, AttributeError)
 SUPERVISOR_FAILED = ("failed", "recovery_required")
 BOOT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Every zone in one answer: its folder's name, type and temperature, an empty field for one that cannot be read.
@@ -5523,12 +5530,17 @@ class Clock:
         time.sleep(seconds)
 
 
-def zone_celsius(value) -> float | None:
-    """A zone's reading in degrees: the kernel gives degrees (tsens) or thousandths of one (PMIC, battery)."""
+def zone_celsius(value, kind: str | None = None) -> float | None:
+    """A zone's reading in degrees. msm8916's tsens sensors give degrees, its PMIC and battery zones
+    thousandths of one; a zone of another type counts as thousandths from 1000 up."""
     text = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
     if not re.fullmatch(r"-?\d{1,7}", text):
         return None
     number = int(text)
+    if kind in MILLIDEGREE_ZONES:
+        return number / 1000
+    if kind and kind.startswith("tsens_tz_sensor"):
+        return float(number)
     return number / 1000 if abs(number) >= 1000 else float(number)
 
 
@@ -5540,15 +5552,16 @@ def zone_lines(text: str) -> dict[str, tuple[str, float | None]]:
         if zone_number(name) < 0:
             continue
         kind, _, temp = rest.rpartition(" ")
-        zones[name] = (safe(kind) if kind else "?", zone_celsius(temp))
+        zones[name] = (safe(kind) if kind else "?", zone_celsius(temp, kind))
     return zones
 
 
 class FinalUsb:
-    """The unit over USB, as this stage reads it; every answer must end with its exit status."""
+    """The unit over USB, as this stage reads it; every answer must end with its exit status. HEAT_TOOLS
+    give up on a reading within HEAT_TIMEOUT, so that a stalled one cannot hold back a stop."""
 
-    def __init__(self, tools: identify.Tools, serial: str):
-        self.tools, self.serial = tools, serial
+    def __init__(self, tools: identify.Tools, serial: str, heat_tools: identify.Tools | None = None):
+        self.tools, self.serial, self.heat_tools = tools, serial, heat_tools or tools
 
     def boot_id(self) -> str:
         text = checked_read(self.tools, self.serial, "cat /proc/sys/kernel/random/boot_id").strip()
@@ -5560,18 +5573,28 @@ class FinalUsb:
         return checked_read(self.tools, self.serial, f"getprop {name}").strip()
 
     def zones(self) -> dict[str, tuple[str, float | None]]:
-        return zone_lines(checked_read(self.tools, self.serial, ZONES_COMMAND))
+        return zone_lines(checked_read(self.heat_tools, self.serial, ZONES_COMMAND))
+
+
+def heat_runner(arguments: list[str]) -> identify.Result:
+    try:
+        completed = subprocess.run(arguments, capture_output=True, timeout=HEAT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", str(error)
+    return (completed.returncode, completed.stdout.decode("utf-8", "replace"),
+            completed.stderr.decode("utf-8", "replace"))
 
 
 def wifi_zones(fetch) -> dict[str, tuple[str, float | None]]:
     """Every zone as Mirror Home's inventory lists it (its thermal section, mirror-thermal/1)."""
-    thermal = as_dict(json.loads(fetch("/api/v1/device/inventory")).get("thermal"))
+    thermal = as_dict(read_json(fetch, "/api/v1/device/inventory").get("thermal"))
     zones = {}
     for zone in as_list(thermal.get("zones")):
         zone = as_dict(zone)
-        name = zone.get("name")
+        name, kind = zone.get("name"), zone.get("type")
         if isinstance(name, str) and zone_number(name) >= 0:
-            zones[name] = (safe(zone.get("type")) if zone.get("type") else "?", zone_celsius(zone.get("temp")))
+            kind = kind if isinstance(kind, str) and kind else None
+            zones[name] = (safe(kind) if kind else "?", zone_celsius(zone.get("temp"), kind))
     return zones
 
 
@@ -5602,13 +5625,13 @@ def settle_reading(usb: FinalUsb | None, fetch, supervisor, boot: str | None) ->
             else:
                 problems["adb"] = None
             boot = seen
-        except (RuntimeError, ValueError) as error:
+        except READ_ERRORS as error:
             problems["adb"] = f"ADB did not answer: {shown_text(str(error).replace(usb.serial, '<unit>'), 200)}"
     try:
         health = read_json(fetch, "/api/v1/health")
         device, activity, wifi = (as_dict(health.get(name)) for name in ("device", "activity", "wifi"))
         problems["pairedClient"] = None
-    except (RuntimeError, ValueError) as error:
+    except READ_ERRORS as error:
         problems["pairedClient"] = (f"Mirror Home did not answer the paired client over Wi-Fi: "
                                     f"{shown_text(str(error), 200)}")
         for name in ("mirrorHome", "wifi", "supervisor"):
@@ -5629,7 +5652,7 @@ def settle_reading(usb: FinalUsb | None, fetch, supervisor, boot: str | None) ->
         status = supervisor()
         if not isinstance(status, dict):
             raise ValueError("the supervisor's status is not an object")
-    except (RuntimeError, ValueError, OSError) as error:
+    except READ_ERRORS as error:
         problems["supervisor"] = f"the OTA supervisor did not answer over Wi-Fi: {shown_text(str(error), 200)}"
         return problems, values
     fingerprint = status.get("deviceFingerprint")
@@ -5663,24 +5686,36 @@ def film_state(fetch) -> tuple[bool, int | None]:
     return video.get("playing") is True, frames if isinstance(frames, int) else None
 
 
-def watch_heat(read_zones, samples: int, clock, say) -> dict:
-    """SAMPLES readings of every zone, HEAT_INTERVAL apart. Ends at once with a stop when a zone passes
-    HEAT_LIMIT, or when a reading cannot be taken twice running (an error, a zone unread, or the zones not
-    the ones the first reading listed)."""
+def watch_heat(read_zones, samples: int, clock, say, film=None) -> dict:
+    """SAMPLES readings of every zone, HEAT_INTERVAL apart. Ends at once with a stop when any zone read passes
+    HEAT_LIMIT (even in a reading that is otherwise incomplete), or when a reading cannot be taken twice
+    running (an error, a zone unread, or the zones not the ones the first reading listed). FILM, called once a
+    minute, says whether the film still plays; the first minute it does not is kept as filmStopped."""
     zones: dict[str, dict] = {}
     names = None
+    film_stopped = None
     for index in range(samples):
         if index:
             clock.sleep(HEAT_INTERVAL)
-        problem, reading = None, None
+        problem = None
         for attempt in range(2):
             if attempt:
                 clock.sleep(HEAT_RETRY)
             try:
                 reading = read_zones()
-            except (RuntimeError, ValueError, OSError) as error:
+            except READ_ERRORS as error:
                 problem = f"a reading could not be taken: {shown_text(str(error), 200)}"
                 continue
+            over = sorted(name for name, (_, degrees) in reading.items()
+                          if degrees is not None and degrees > HEAT_LIMIT)
+            if over:
+                for name in over:
+                    zone = zones.setdefault(name, {"type": reading[name][0], "max": reading[name][1]})
+                    zone["last"] = reading[name][1]
+                    zone["max"] = max(zone["max"], reading[name][1])
+                hot = ", ".join(f"{name} ({reading[name][0]}) at {reading[name][1]:g} C" for name in over)
+                return {"samples": index, "zones": zones, "filmStopped": film_stopped,
+                        "problem": f"{hot} passed {HEAT_LIMIT:g} C"}
             unread = sorted(name for name, (_, degrees) in reading.items() if degrees is None)
             if not reading:
                 problem = "the unit lists no thermal zone"
@@ -5691,29 +5726,26 @@ def watch_heat(read_zones, samples: int, clock, say) -> dict:
             else:
                 problem = None
                 break
-        accepted = problem is None
-        if accepted:
-            names = set(reading)
-            for name, (kind, degrees) in reading.items():
-                zone = zones.setdefault(name, {"type": kind, "max": degrees})
-                zone["last"] = degrees
-                zone["max"] = max(zone["max"], degrees)
-            over = sorted(name for name, (_, degrees) in reading.items() if degrees > HEAT_LIMIT)
-            if over:
-                problem = (f"{', '.join(f'{name} ({reading[name][0]}) at {reading[name][1]:g} C' for name in over)}"
-                           f" passed {HEAT_LIMIT:g} C")
         if problem is not None:
-            return {"samples": index + accepted, "zones": zones, "problem": problem}
-        if (index + 1) % 6 == 0 or index + 1 == samples:
+            return {"samples": index, "zones": zones, "filmStopped": film_stopped, "problem": problem}
+        names = set(reading)
+        for name, (kind, degrees) in reading.items():
+            zone = zones.setdefault(name, {"type": kind, "max": degrees})
+            zone["last"] = degrees
+            zone["max"] = max(zone["max"], degrees)
+        if index and index % 6 == 0:
+            if film is not None and film_stopped is None and not film():
+                film_stopped = index * HEAT_INTERVAL // 60
             hottest = max(zones, key=lambda name: zones[name]["last"])
-            say(f"  Heat, minute {(index + 1) * HEAT_INTERVAL / 60:g}: hottest {hottest} "
+            say(f"  Heat, minute {index * HEAT_INTERVAL // 60}: hottest {hottest} "
                 f"({zones[hottest]['type']}) at {zones[hottest]['last']:g} C")
-    return {"samples": samples, "zones": zones, "problem": None}
+    return {"samples": samples, "zones": zones, "filmStopped": film_stopped, "problem": None}
 
 
 def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, restart: bool, minutes: int,
-                film: bool, clock=None, say=say) -> tuple[dict, int]:
-    """The whole stage; the result and the exit code. USB_NOTE says why there is no unit over USB."""
+                film: bool, clock=None, say=say, heat_fetch=None) -> tuple[dict, int]:
+    """The whole stage; the result and the exit code. USB_NOTE says why there is no unit over USB; HEAT_FETCH
+    reads the zones through Mirror Home without a cable (default FETCH), within HEAT_TIMEOUT."""
     clock = clock or Clock()
     checks = {name: NOT_CHECKED for name in FINAL_CHECKS}
     result: dict = {"checks": checks, "stops": [], "notChecked": [], "review": [], "values": {},
@@ -5733,7 +5765,7 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
     if restart:
         try:
             before = boot_now()
-        except (RuntimeError, ValueError) as error:
+        except READ_ERRORS as error:
             text = str(error) if usb is None else str(error).replace(usb.serial, "<unit>")
             return {**result, "verdict": "unverified",
                     "error": f"the unit's boot could not be read before the restart: {shown_text(text, 300)}"}, 1
@@ -5744,7 +5776,7 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
             clock.sleep(FINAL_POLL)
             try:
                 seen = boot_now()
-            except (RuntimeError, ValueError):
+            except READ_ERRORS:
                 continue  # off, or still starting
             if seen != before:
                 boot = seen
@@ -5775,7 +5807,7 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
     if minutes <= 0:
         result["notChecked"].append("the heat (--minutes 0)")
     else:
-        read_zones = usb.zones if usb is not None else lambda: wifi_zones(fetch)
+        read_zones = usb.zones if usb is not None else lambda: wifi_zones(heat_fetch or fetch)
         frames = None
         if film:
             deadline = clock.now() + FILM_WAIT
@@ -5783,7 +5815,7 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
             while True:
                 try:
                     playing, frames = film_state(fetch)
-                except (RuntimeError, ValueError):
+                except READ_ERRORS:
                     playing = False
                 if playing or clock.now() >= deadline:
                     break
@@ -5800,24 +5832,31 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
             result["review"].append("the heat was watched without a film (--no-film): not the load the guide asks")
         say(f"  Watching the heat for {minutes} minute{'s' if minutes != 1 else ''}, every {HEAT_INTERVAL} "
             f"seconds; it stops at {HEAT_LIMIT:g} C.")
-        heat = watch_heat(read_zones, minutes * 60 // HEAT_INTERVAL, clock, say)
+        seen = {"frames": frames}
+
+        def still_playing() -> bool:
+            """The film plays and has rendered frames since it was last asked."""
+            try:
+                playing, now = film_state(fetch)
+            except READ_ERRORS:
+                return False
+            moved = playing and now is not None and seen["frames"] is not None and now > seen["frames"]
+            seen["frames"] = now
+            return moved
+
+        heat = watch_heat(read_zones, minutes * 60 // HEAT_INTERVAL + 1, clock, say, still_playing if film else None)
         result["heat"] = heat
         if heat["problem"]:
             checks["heat"] = STOP
             result["stops"].append(f"heat: {heat['problem']}. Power the unit off now.")
             return {**result, "verdict": STOP}, EXIT_CODES[STOP]
         checks["heat"] = PASSED
-        if film:
-            try:
-                playing, after = film_state(fetch)
-            except (RuntimeError, ValueError):
-                playing, after = False, None
-            if not playing or frames is None or after is None or after <= frames:
-                checks["heat"] = REVIEW
-                result["review"].append("the film was not playing at the end of the heat watch: the heat may "
-                                        "read low")
-        elif checks["heat"] == PASSED:
+        if not film:
             checks["heat"] = REVIEW
+        elif heat["filmStopped"] is not None:
+            checks["heat"] = REVIEW
+            result["review"].append(f"the film was not playing by minute {heat['filmStopped']} of the heat watch: "
+                                    f"the heat may read low")
     if result["notChecked"]:
         return {**result, "verdict": INCOMPLETE}, EXIT_CODES[INCOMPLETE]
     if result["review"]:
@@ -5857,6 +5896,7 @@ def command_final(arguments: argparse.Namespace) -> int:
     try:
         config = identify.load_mirror_config(pathlib.Path(arguments.mirror))
         fetch = identify.http_fetcher(config)
+        heat_fetch = identify.http_fetcher(config, timeout=HEAT_TIMEOUT)
         token_file = json.loads(pathlib.Path(arguments.ota_token).read_text(encoding="utf-8"))
         if not isinstance(token_file, dict):
             raise ValueError(f"{arguments.ota_token} is not an OTA token file")
@@ -5871,7 +5911,7 @@ def command_final(arguments: argparse.Namespace) -> int:
     try:
         state, found = find_one_unit(tools, arguments.serial)
         if state == "android" and found:
-            usb = FinalUsb(tools, found)
+            usb = FinalUsb(tools, found, identify.Tools(tools.adb_path, None, runner=heat_runner))
         else:
             note = {"none": "no unit over USB", "fastboot": "the unit is in fastboot",
                     "android-unauthorized": "the unit does not accept this computer's ADB key"}.get(state, state)
@@ -5879,7 +5919,7 @@ def command_final(arguments: argparse.Namespace) -> int:
         note = str(error)
     talk = (lambda text: say(text, error=True)) if arguments.json else say
     result, code = final_stage(usb, note, fetch, client.status, not arguments.no_restart, arguments.minutes,
-                               not arguments.no_film, say=talk)
+                               not arguments.no_film, say=talk, heat_fetch=heat_fetch)
     if arguments.json:
         print(json.dumps({"schema": "mirror-install-final/1", **result}, indent=1))
     elif code == 1:
