@@ -162,7 +162,8 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               inventory without a cable) and stops at once when a zone passes
               90 C or a reading cannot be taken twice running (each reading
               has eight seconds). The film is checked every minute; one that
-              stopped makes the answer review. Sleep and wake,
+              rendered less than half the frames of a minute makes the answer
+              review. Sleep and wake,
               audio and an OTA update with a rollback stay by hand.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
@@ -5507,6 +5508,8 @@ FILM_WAIT = 180  # seconds for a person to start a film and wake the display
 FINAL_POLL = 5
 HEAT_TIMEOUT = 8  # seconds a reading of the zones may take before it counts as not taken
 MILLIDEGREE_ZONES = ("pm8916_tz", "battery")
+FILM_RATE = 24.0  # frames a second, for a film whose rate Mirror Home does not name
+FILM_SHARE = 0.5  # of the frames a minute should render, below which the film counts as stopped
 # What reading Mirror Home or the unit may raise: a refusal or no answer, a reply cut short, or one not as
 # expected. Each is a reading not taken, never a crash.
 READ_ERRORS = (RuntimeError, ValueError, OSError, http.client.HTTPException, KeyError, TypeError, AttributeError)
@@ -5679,11 +5682,42 @@ def settle_reading(usb: FinalUsb | None, fetch, supervisor, boot: str | None) ->
     return problems, values
 
 
-def film_state(fetch) -> tuple[bool, int | None]:
-    """Whether Mirror Home's background film is playing, and how many frames it has rendered."""
+def film_state(fetch) -> tuple[bool, int | None, float]:
+    """Whether Mirror Home's background film is playing, how many frames its decoder has rendered (ExoPlayer's
+    count, which runs on across loops of one film), and its frame rate (FILM_RATE when it names none)."""
     video = as_dict(read_json(fetch, "/api/v1/dashboard/ambient-video").get("video"))
-    frames = video.get("renderedFrames")
-    return video.get("playing") is True, frames if isinstance(frames, int) else None
+    frames, rate = video.get("renderedFrames"), video.get("frameRate")
+    rate = float(rate) if isinstance(rate, (int, float)) and not isinstance(rate, bool) and 1 <= rate <= 120 \
+        else FILM_RATE
+    return video.get("playing") is True, frames if isinstance(frames, int) else None, rate
+
+
+def deadline_fetcher(config: dict, seconds: float = HEAT_TIMEOUT, limit: int = 1 << 20):
+    """A paired client's GET that ends within SECONDS in all (urllib's timeout bounds each wait, not the
+    whole answer) and refuses an answer over LIMIT bytes. Straight to the unit: no proxy, no redirect."""
+    import urllib.request
+
+    class Unredirected(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *arguments, **keywords):
+            return None  # the 3xx answer is then raised as an HTTPError (an OSError: a reading not taken)
+
+    base = f"http://{config['host']}:{config.get('port', 8787)}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Unredirected())
+
+    def fetch(path: str) -> bytes:
+        deadline = time.monotonic() + seconds
+        request = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {config['token']}"})
+        with opener.open(request, timeout=seconds) as response:
+            body = b""
+            while chunk := response.read1(16384):  # what has arrived, not a full chunk
+                body += chunk
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"Mirror Home took more than {seconds:g} s to answer {path}")
+                if len(body) > limit:
+                    raise RuntimeError(f"Mirror Home's answer to {path} is too long")
+            return body
+
+    return fetch
 
 
 def watch_heat(read_zones, samples: int, clock, say, film=None) -> dict:
@@ -5694,9 +5728,11 @@ def watch_heat(read_zones, samples: int, clock, say, film=None) -> dict:
     zones: dict[str, dict] = {}
     names = None
     film_stopped = None
+    start = clock.now()
     for index in range(samples):
+        # Each reading is due at its own time from the start, so slow answers do not stretch the gaps.
         if index:
-            clock.sleep(HEAT_INTERVAL)
+            clock.sleep(max(0.0, start + index * HEAT_INTERVAL - clock.now()))
         problem = None
         for attempt in range(2):
             if attempt:
@@ -5814,7 +5850,7 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
             asked = False
             while True:
                 try:
-                    playing, frames = film_state(fetch)
+                    playing, frames, _ = film_state(fetch)
                 except READ_ERRORS:
                     playing = False
                 if playing or clock.now() >= deadline:
@@ -5832,16 +5868,19 @@ def final_stage(usb: FinalUsb | None, usb_note: str | None, fetch, supervisor, r
             result["review"].append("the heat was watched without a film (--no-film): not the load the guide asks")
         say(f"  Watching the heat for {minutes} minute{'s' if minutes != 1 else ''}, every {HEAT_INTERVAL} "
             f"seconds; it stops at {HEAT_LIMIT:g} C.")
-        seen = {"frames": frames}
+        seen = {"frames": frames, "at": clock.now()}
 
         def still_playing() -> bool:
-            """The film plays and has rendered frames since it was last asked."""
+            """The film plays, and since it was last asked has rendered at least FILM_SHARE of the frames its
+            rate gives for that time: a film that played only part of the minute does not count."""
             try:
-                playing, now = film_state(fetch)
+                playing, now, rate = film_state(heat_fetch or fetch)
             except READ_ERRORS:
-                return False
-            moved = playing and now is not None and seen["frames"] is not None and now > seen["frames"]
-            seen["frames"] = now
+                playing, now, rate = False, None, FILM_RATE
+            elapsed = clock.now() - seen["at"]
+            moved = playing and now is not None and seen["frames"] is not None \
+                and now - seen["frames"] >= FILM_SHARE * rate * elapsed
+            seen.update(frames=now, at=clock.now())
             return moved
 
         heat = watch_heat(read_zones, minutes * 60 // HEAT_INTERVAL + 1, clock, say, still_playing if film else None)
@@ -5896,14 +5935,14 @@ def command_final(arguments: argparse.Namespace) -> int:
     try:
         config = identify.load_mirror_config(pathlib.Path(arguments.mirror))
         fetch = identify.http_fetcher(config)
-        heat_fetch = identify.http_fetcher(config, timeout=HEAT_TIMEOUT)
+        heat_fetch = deadline_fetcher(config)
         token_file = json.loads(pathlib.Path(arguments.ota_token).read_text(encoding="utf-8"))
         if not isinstance(token_file, dict):
             raise ValueError(f"{arguments.ota_token} is not an OTA token file")
         token = token_file.get("token")
         client = otactl.OtaClient(str(config["host"]), token if isinstance(token, str) else "",
                                   int(token_file.get("port", 8791)))
-    except (RuntimeError, ValueError, OSError) as error:
+    except (RuntimeError, ValueError, OSError, TypeError, KeyError) as error:
         print(f"Could not start: {error}", file=sys.stderr)
         return 1
     tools = identify.Tools(identify.find_tool("adb"), identify.find_tool("fastboot"), runner=owner_runner)
