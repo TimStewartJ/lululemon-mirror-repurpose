@@ -384,10 +384,13 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    dev.mirror.repurpose android.permission.ACCESS_FINE_LOCATION`, each only if
    still to do and each read back with `dumpsys`. Exit 0 means both are in
    place; 3 is a Stop (do not reset the unit to force it).
-8. **Pair and Wi-Fi.** Pair a client through
-   `adb -s <serial> forward` to Mirror Home, give it the Wi-Fi network through
-   its setup, and confirm the unit's LAN address. Only then `ota.ps1
-   provision` (OTA updates step 5) and `ota.ps1 status` over the LAN.
+8. **Pair, Wi-Fi and OTA:** `python tools\install.py pair --serial <serial>
+   --ssid <network>`, in a terminal, pairs the installer through an adb
+   forward with the code read off the glass, gives Mirror Home the network
+   (WPA password at a prompt), checks that the Wi-Fi address answers from the
+   boot ADB reads, provisions the supervisor (OTA updates step 5) and reads
+   its signed status over the LAN, then prints a pairing code for a browser.
+   Exit 0 means all of it was read back; 3 is a Stop.
 9. **Checks** before the cable comes out: `python tools\install.py final
    --mirror <paired client> --serial <serial>` waits for a power cycle (off at
    the wall), then checks ADB, Mirror Home in front on Wi-Fi from that boot,

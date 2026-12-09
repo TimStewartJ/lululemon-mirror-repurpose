@@ -558,36 +558,37 @@ reads and says what is left.
 | 4 | No unit runs Android with ADB authorized (or, with `--check`, something is still to do). | Check the cable; without `--check`, run it again. |
 | 1 | An answer could not be read. | Run it again: it sends nothing already done. |
 
-Pair a browser through USB:
+Then pair the installer, put the Mirror on Wi-Fi and set up OTA updates, in a
+terminal (it asks for the code and the password):
 
 ```powershell
-.\tools\mirror.ps1 --serial $serial forward
+python tools\install.py pair --serial $serial --ssid "NETWORK NAME"
 ```
 
-It forwards only once the unit reads as the factory image or as Silvering
-built for this board; here `.\tools\mirror.ps1 --serial $serial status` must
-say `"firmware": "silvering"`.
+It runs only on Silvering built for this board. Through the USB cable it
+pairs this computer with the six-digit code you read off the glass (the
+pairing from stage 1 lived in the factory `userdata`, which stage 10
+replaced), then gives Mirror Home the network and asks for its WPA password
+(never shown or saved here). Once the Mirror has a Wi-Fi address, Mirror
+Home must answer there from the same boot ADB reads. Then it sets up OTA
+updates with `.secrets\mirror-ota-bootstrap.txt` (the secret your image's
+supervisor was built with; stage 5), and the supervisor must answer its
+signed status over Wi-Fi as device owner, on firmware it supports. Last it
+prints the Mirror's address and a code for your browser: open
+`http://MIRROR_IP:8787/` on the same network and enter it.
 
-Open `http://127.0.0.1:18787`, enter the six-digit code on the glass, then
-in **Settings > Wi-Fi** give the network name and password. Wait for a Wi-Fi
-address and open `http://MIRROR_IP:8787/` from the same network
-([Getting started stage 5](getting-started.md#5-pair-a-browser-and-configure-wi-fi)
-has the details). Pair the installer again over Wi-Fi, as in stage 1: the
-pairing it made then lived in the factory `userdata`, which stage 10 replaced.
-Press **Show code** in the paired browser:
+It saves `.secrets\mirror-background-video.json` and `.secrets\mirror-ota.json`;
+an earlier copy the Mirror no longer accepts is kept beside each as
+`*.replaced-DATE`. Each step runs only when a reading shows it still to do,
+so running it again is safe; `--check` only reads.
 
-```powershell
-.\tools\background-video.ps1 --host MIRROR_IP pair --code PAIRING_CODE --name "Installer"
-```
-
-Then set up OTA updates and check them over Wi-Fi:
-
-```powershell
-.\tools\ota.ps1 --host MIRROR_IP provision --serial $serial
-.\tools\ota.ps1 status
-```
-
-**Expected:** `provisioned: true`, then a status answer over Wi-Fi.
+| Exit | What it means | What to do |
+|---|---|---|
+| 0 | Paired, on Wi-Fi, OTA answering over Wi-Fi, each read back. | Open the browser code it printed, then stage 13. |
+| 3 | Not Silvering, no room for another paired device, the Wi-Fi address answers as another unit, or the supervisor refused the secret, holds a token this computer lacks or does not answer as it should. | **Stop** and do what it says. Never reset the unit to force it. |
+| 4 | No unit over USB, a wrong or missing code, no Wi-Fi address yet (check the password), or this computer cannot reach that address. | Do what it names and run it again. |
+| 5 | Done at `--address` (a unit on Ethernet): Wi-Fi was not checked. | Go on only if the unit is meant to be on Ethernet. |
+| 1 | An answer could not be read. | Run it again: it repeats nothing done. |
 
 ## 13. Checks before the cable comes out
 
@@ -655,5 +656,4 @@ hand, and the installer will take them over:
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
 - Preparing the build host (stage 5) is commands you run yourself.
-- The pairing, Wi-Fi and OTA part of stage 12, and stage 13's sleep and wake,
-  audio, and OTA update with a rollback.
+- Stage 13's sleep and wake, audio, and OTA update with a rollback.

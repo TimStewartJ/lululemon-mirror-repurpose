@@ -165,6 +165,21 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               rendered less than half the frames of a minute makes the answer
               review. Sleep and wake,
               audio and an OTA update with a rollback stay by hand.
+    pair      CHANGES THE UNIT: guide stage 12 after `owner`, Silvering only
+              (mirrorctl's firmware check). Through an ADB forward, where
+              Mirror Home sees it on its own loopback, it pairs this computer
+              with the six-digit code a person reads off the glass (the
+              installer never reads the code itself), then, when Mirror Home
+              reports no Wi-Fi, gives it the network (the password only ever
+              at a prompt) and waits for an address. Over that address Mirror
+              Home must answer the paired client from the boot ADB reads. Then
+              it provisions the OTA supervisor (otactl's provision, over USB)
+              unless it already holds a token, and the supervisor's signed
+              status over the network must name a device owner, supported
+              firmware and ADB's fingerprint. Last it opens a pairing code for
+              the person's browser and prints it with the address. Each change
+              is made only when a reading shows it still to do; a secrets file
+              the unit no longer accepts is kept beside the new one.
 
 The thermal stage never answers a plain pass yet: which kernel messages prove
 that the limits were registered is not known for this board, so its best
@@ -210,6 +225,15 @@ for heat, power the unit off now; 4 incomplete: something was not checked (no
 unit over USB, no new boot seen, no film playing, ``--no-restart`` or
 ``--minutes 0``); 5 review: heat watched without a film, or the film stopped
 during the watch; 1 the unit could not be read before the restart.
+
+For pair: 0 paired, on Wi-Fi, provisioned and answering over Wi-Fi, each read
+back; 3 Stop: not Silvering, Mirror Home has no room for another client, the
+address answers as another unit, the supervisor is not the device owner, holds
+a token this computer lacks or does not answer as it should, or a secrets file
+cannot be used; 4 incomplete: no unit over USB, no or a wrong pairing code, no
+Wi-Fi address yet, the address cannot be reached, or with ``--check``
+something is still to do; 5 review: done at ``--address``, Wi-Fi unchecked; 1
+an answer could not be read (run it again: it repeats nothing done).
 
 For copy: 0 both copies whole and listed in SHA256SUMS; 1 run again: Mirror
 Home could not be reached or refused, a copy was cut off or is not as Mirror
@@ -6001,6 +6025,498 @@ def command_final(arguments: argparse.Namespace) -> int:
     return code
 
 
+# ---------------------------------------------------------------------------
+# Pair: guide stage 12 after `owner`: the installer paired through the USB forward, Wi-Fi, the same unit over
+# Wi-Fi, OTA updates provisioned and answering over Wi-Fi, and a code for the person's browser.
+# ---------------------------------------------------------------------------
+
+HOME_PORT, OTA_PORT = 8787, 8791
+PAIR_TIMEOUT = 15  # seconds for one answer from Mirror Home or the supervisor
+WIFI_WAIT = 90  # seconds for Mirror Home to report a Wi-Fi address once it was given a network
+WIFI_POLL = 3
+PAIR_STEPS = ("pairing", "wifi", "sameUnit", "ota", "otaStatus", "browserCode")
+PAIR_CODE = re.compile(r"\d{6}")
+MAX_ANSWER = 1 << 20
+# Mirror Home's refusals of a pairing code (ControlServer.pair) a person can act on by trying again.
+PAIRING_RETRY = {401: "That code is not right: check the six digits on the glass and run this stage again.",
+                 403: "The glass is not showing a code. Wake the display (Mirror Home shows the code until a "
+                      "device pairs) and run this stage again.",
+                 429: "Too many wrong codes: Mirror Home locked pairing for a while. Wait, then run this stage "
+                      "again."}
+
+
+class PairUsb:
+    """The unit over USB, as this stage reads it, with forwards to its local ports."""
+
+    def __init__(self, tools: identify.Tools, serial: str):
+        self.tools, self.serial = tools, serial
+
+    def boot_id(self) -> str:
+        text = checked_read(self.tools, self.serial, "cat /proc/sys/kernel/random/boot_id").strip()
+        if not BOOT_ID.fullmatch(text):
+            raise ValueError("the unit's boot id is not one")
+        return text
+
+    def prop(self, name: str) -> str:
+        return checked_read(self.tools, self.serial, f"getprop {name}").strip()
+
+    def firmware(self) -> str:
+        """mirrorctl's judgement, which the OTA supervisor shares: "silvering" for Silvering built for the
+        board, "factory" for the factory image, otherwise why it is neither. Raises only when ADB fails."""
+        import mirrorctl
+
+        names = ("ro.product.name", "ro.product.device", "ro.board.platform", "ro.build.version.release",
+                 "ro.build.id", "ro.build.fingerprint")
+        read = {name: self.prop(name) for name in names}
+
+        class Properties:
+            property = staticmethod(read.__getitem__)
+
+        try:
+            return mirrorctl.verify_device(Properties(), mirrorctl.load_profile(mirrorctl.DEFAULT_PROFILE))
+        except RuntimeError as error:
+            return shown_text(str(error), 300) or "neither the factory image nor Silvering"
+
+    def forward(self, remote: int) -> int:
+        code, out, err = self.tools.adb("-s", self.serial, "forward", "tcp:0", f"tcp:{remote}")
+        if code != 0 or not re.fullmatch(r"\d{1,5}", out.strip()):
+            raise RuntimeError(f"adb could not forward to the unit's port {remote}: "
+                               f"{shown_text((err or out).strip().replace(self.serial, '<unit>')) or 'no answer'}")
+        return int(out.strip())
+
+    def unforward(self, local: int) -> None:
+        self.tools.adb("-s", self.serial, "forward", "--remove", f"tcp:{local}")
+
+
+def unit_call(host: str, port: int, method: str, path: str, token: str | None = None,
+              payload: dict | None = None, timeout: float = PAIR_TIMEOUT) -> tuple[int, dict]:
+    """One request straight to the unit (no proxy, no redirect): its status and JSON object ({} when the answer
+    is empty or not an object). Raises OSError or HTTPException when there is no answer."""
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    connection = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        data = response.read(MAX_ANSWER + 1)
+    finally:
+        connection.close()
+    if len(data) > MAX_ANSWER:
+        raise ValueError(f"the answer to {path} is too long")
+    try:
+        value = json.loads(data.decode("utf-8")) if data else {}
+    except (UnicodeDecodeError, ValueError):
+        value = {}
+    return response.status, value if isinstance(value, dict) else {}
+
+
+def network_address(text) -> str | None:
+    """TEXT when it is an IPv4 address a unit may have on a home network (private) or through a forward
+    (loopback); otherwise None."""
+    import ipaddress
+
+    try:
+        address = ipaddress.ip_address(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    if address is None or address.version != 4 or not (address.is_private or address.is_loopback):
+        return None
+    return str(address)
+
+
+def read_secret_json(path: pathlib.Path) -> dict | None:
+    """The JSON object in PATH, or None when there is no file; raises ValueError for one that cannot be used."""
+    if not path.exists():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise ValueError(f"{path} cannot be read: {error}") from None
+    if not isinstance(value, dict) or not isinstance(value.get("token"), str) or not value["token"]:
+        raise ValueError(f"{path} holds no token")
+    return value
+
+
+def keep_aside(path: pathlib.Path, stamp: str) -> str | None:
+    """Moves a secrets file this unit no longer accepts beside itself, so that nothing is lost; its new name."""
+    if not path.exists():
+        return None
+    target = path.with_name(f"{path.name}.replaced-{stamp}")
+    path.replace(target)
+    return str(target)
+
+
+class PairOta:
+    """The OTA supervisor, through otactl: provisioning over USB, and the signed status over the network."""
+
+    def __init__(self, serial: str, token_file: pathlib.Path, bootstrap_file: pathlib.Path):
+        self.serial, self.token_file, self.bootstrap_file = serial, token_file, bootstrap_file
+
+    def provision(self, host: str) -> dict:
+        import otactl
+
+        return otactl.provision(self.serial, self.token_file, self.bootstrap_file, host)
+
+    def status(self, host: str, port: int, token: str) -> dict:
+        import otactl
+
+        return otactl.OtaClient(host, token, port).status()
+
+    @staticmethod
+    def refused(error: Exception) -> bool:
+        """Whether the supervisor answered and turned the token down, as against not answering."""
+        import otactl
+
+        return isinstance(error, otactl.OtaClientError) and not isinstance(error, otactl.OtaUnreachableError)
+
+
+def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = None, ask_code=None,
+               network: tuple[str, str, bool] | None = None, ask_network=None, address: str | None = None,
+               check: bool = False, browser_code: bool = True, name: str = "Installer", clock=None,
+               say=say, stamp: str | None = None) -> tuple[dict, int]:
+    """The whole stage; the result and the exit code. CALL is unit_call; OTA is a PairOta. ASK_CODE and
+    ASK_NETWORK ask a person (None when nobody can answer); NETWORK is (name, passphrase, hidden). ADDRESS
+    replaces the Wi-Fi Mirror Home reports (a unit on Ethernet or reached through forwards): Wi-Fi then stays
+    unchecked. Each change is made only when a reading shows it still to do, and counts once read back."""
+    clock = clock or Clock()
+    stamp = stamp or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    steps = {step: NOT_CHECKED for step in PAIR_STEPS}
+    result: dict = {"steps": steps, "changes": [], "keptAside": [], "advice": [], "values": {}}
+
+    def end(verdict: str, advice: str | None = None) -> tuple[dict, int]:
+        if advice:
+            result["advice"].append(advice)
+        return {**result, "verdict": verdict}, EXIT_CODES[verdict]
+
+    def unread(error: Exception) -> tuple[dict, int]:
+        return {**result, "verdict": "unverified",
+                "error": shown_text(str(error).replace(usb.serial, "<unit>"), 400)}, 1
+
+    try:
+        firmware = usb.firmware()
+        boot = usb.boot_id()
+        fingerprint = usb.prop("ro.build.fingerprint")
+    except READ_ERRORS as error:
+        return unread(error)
+    result["values"].update(firmware=firmware, bootId=boot, fingerprint=shown_text(fingerprint))
+    if firmware != "silvering":
+        what = "the unit runs the factory image" if firmware == "factory" else firmware.rstrip(".")
+        return end(STOP, f"Stop: this stage is for Silvering ({what}). Nothing was changed.")
+    if address is not None and network_address(address) is None:
+        return end(STOP, f"Stop: --address {shown_text(address)} is not a private or loopback IPv4 address.")
+    try:
+        client = read_secret_json(mirror_file)
+    except ValueError as error:
+        return end(STOP, f"Stop: {error}. Move it away, or name another file with --mirror.")
+
+    local = None
+    try:
+        local = usb.forward(HOME_PORT)
+        # Pairing, through the USB forward: Mirror Home sees the installer on its own loopback.
+        token = None
+        if client is not None:
+            status, _ = call("127.0.0.1", local, "GET", "/api/v1/clients", client["token"])
+            if status == 200:
+                token = client["token"]
+            elif status != 401:
+                raise RuntimeError(f"Mirror Home answered {status} to the paired client's token")
+        if token is not None:
+            steps["pairing"] = DONE
+        elif check:
+            steps["pairing"] = TO_DO
+        else:
+            entered = code if code is not None else (ask_code() if ask_code else None)
+            if not entered:
+                return end(INCOMPLETE, "Nothing was paired: give the six-digit code the glass shows (--code, or "
+                                       "at the prompt).")
+            entered = re.sub(r"\s", "", entered)
+            if not PAIR_CODE.fullmatch(entered):
+                return end(INCOMPLETE, "Nothing was paired: the code on the glass is six digits.")
+            status, answer = call("127.0.0.1", local, "POST", "/api/v1/pair", None,
+                                  {"code": entered, "name": name})
+            if status in PAIRING_RETRY:
+                return end(INCOMPLETE, f"Nothing was paired: {PAIRING_RETRY[status]}")
+            if status == 409:
+                return end(STOP, "Stop: Mirror Home has as many paired devices as it allows. Revoke one from a "
+                                 "paired browser (Settings > Paired devices) and run this stage again.")
+            if status != 200 or not isinstance(answer.get("token"), str) or not answer["token"]:
+                raise RuntimeError(f"Mirror Home answered {status} to the pairing code, without a token")
+            token = answer["token"]
+            kept = keep_aside(mirror_file, stamp) if client is not None else None
+            if kept:
+                result["keptAside"].append(kept)
+            client = {"host": "127.0.0.1", "port": HOME_PORT, "token": token,
+                      "clientId": answer.get("clientId"), "clientName": answer.get("clientName")}
+            import background_video
+
+            background_video.save_config(mirror_file, client)
+            result["changes"].append(f"paired as {shown_text(name)}, saved to {mirror_file}")
+            steps["pairing"] = DONE
+
+        # Wi-Fi, through the same forward.
+        if steps["pairing"] == TO_DO:
+            return end(INCOMPLETE, "Read only (--check): run this stage without --check to pair; the rest is read "
+                                   "once it is paired.")
+        status, home = call("127.0.0.1", local, "GET", "/api/v1/status", token)
+        if status != 200:
+            raise RuntimeError(f"Mirror Home answered {status} to its status")
+        wifi = as_dict(home.get("wifi"))
+        host = network_address(wifi.get("ipAddress")) if wifi.get("connected") is True else None
+        if address is not None:
+            host = network_address(address)
+            result["values"]["address"] = host
+            result["advice"].append(f"Wi-Fi was not checked: --address {host} stands for it.")
+        elif host is not None:
+            steps["wifi"] = DONE
+        elif check:
+            steps["wifi"] = TO_DO
+            return end(INCOMPLETE, "Read only (--check): Mirror Home reports no Wi-Fi. Run this stage without "
+                                   "--check to give it a network.")
+        else:
+            chosen = network or (ask_network() if ask_network else None)
+            if not chosen or not chosen[0]:
+                return end(INCOMPLETE, "Mirror Home reports no Wi-Fi: give the network's name (--ssid) and its "
+                                       "WPA password at the prompt (run this stage in a terminal).")
+            ssid, passphrase, hidden = chosen
+            status, answer = call("127.0.0.1", local, "POST", "/api/v1/wifi/configure", token,
+                                  {"ssid": ssid, "passphrase": passphrase, "hidden": bool(hidden)})
+            if status != 202 or answer.get("accepted") is not True:
+                return end(INCOMPLETE, f"Mirror Home did not take the network {shown_text(ssid)}: "
+                                       f"{shown_text(answer.get('message')) or f'it answered {status}'}. Run this "
+                                       f"stage again once that is put right.")
+            result["changes"].append(f"gave Mirror Home the Wi-Fi network {shown_text(ssid)}")
+            say(f"Waiting up to {WIFI_WAIT} s for Mirror Home to join {shown_text(ssid)}...")
+            deadline = clock.now() + WIFI_WAIT
+            while True:
+                status, home = call("127.0.0.1", local, "GET", "/api/v1/status", token)
+                wifi = as_dict(home.get("wifi")) if status == 200 else {}
+                host = network_address(wifi.get("ipAddress")) if wifi.get("connected") is True else None
+                if host is not None or clock.now() >= deadline:
+                    break
+                clock.sleep(WIFI_POLL)
+            if host is None:
+                steps["wifi"] = TO_DO
+                return end(INCOMPLETE, f"Mirror Home took the network but has no Wi-Fi address after {WIFI_WAIT} "
+                                       f"s. Check the password (the glass's Wi-Fi status says more) and run this "
+                                       f"stage again.")
+            steps["wifi"] = DONE
+            result["values"]["ssid"] = shown_text(wifi.get("ssid"))
+        result["values"]["host"] = host
+
+        # The same unit over the network: the address answers from the boot the cable reads.
+        try:
+            status, health = call(host, HOME_PORT, "GET", "/api/v1/health", token)
+        except (OSError, http.client.HTTPException) as error:
+            steps["sameUnit"] = TO_DO
+            return end(INCOMPLETE, f"This computer cannot reach Mirror Home at {host}: {shown_text(str(error))}. "
+                                   f"Put it on the unit's network and run this stage again.")
+        if status != 200 or as_dict(health.get("device")).get("bootId") != boot:
+            steps["sameUnit"] = STOP
+            return end(STOP, f"Stop: {host} does not answer as this unit (another boot, or the paired client "
+                             f"refused: {status}). Another device may hold the address; nothing more was changed.")
+        steps["sameUnit"] = DONE
+        if client.get("host") != host or client.get("port") != HOME_PORT:
+            import background_video
+
+            client = {**client, "host": host, "port": HOME_PORT}
+            background_video.save_config(mirror_file, client)
+            result["changes"].append(f"saved the paired client's address {host} to {mirror_file}")
+
+        # OTA updates: provisioned over USB, then the signed status over the network.
+        ota_local = usb.forward(OTA_PORT)
+        try:
+            status, bootstrap = call("127.0.0.1", ota_local, "GET", "/api/v1/bootstrap")
+        finally:
+            usb.unforward(ota_local)
+        if status != 200:
+            raise RuntimeError(f"the supervisor answered {status} to its bootstrap status")
+        if bootstrap.get("deviceOwner") is not True:
+            steps["ota"] = STOP
+            return end(STOP, "Stop: the supervisor is not the device owner. Run `install.py owner` first.")
+        try:
+            saved = read_secret_json(ota.token_file)
+        except ValueError as error:
+            return end(STOP, f"Stop: {error}. Move it away, or name another file with --ota-token.")
+        if bootstrap.get("provisioned") is True:
+            problem = None
+            if saved is None:
+                problem = f"{ota.token_file} does not exist"
+            else:
+                try:
+                    ota.status(host, int(saved.get("port", OTA_PORT)), saved["token"])
+                except Exception as error:  # noqa: BLE001 - judged by PairOta.refused
+                    if not ota.refused(error):
+                        steps["ota"] = TO_DO
+                        return end(INCOMPLETE, f"The supervisor did not answer at {host}: "
+                                               f"{shown_text(str(error))}. Run this stage again.")
+                    problem = f"the supervisor refuses the token in {ota.token_file}"
+            if problem:
+                steps["ota"] = STOP
+                return end(STOP, f"Stop: the supervisor already holds an update token, and {problem}. To give it "
+                                 f"a new one (any other copy of the old one stops working): "
+                                 f"`.\\tools\\ota.ps1 --host {host} recover-token --serial SERIAL`, then run this "
+                                 f"stage again.")
+            steps["ota"] = DONE
+        elif check:
+            steps["ota"] = TO_DO
+            return end(INCOMPLETE, "Read only (--check): OTA updates are not provisioned yet.")
+        else:
+            if not ota.bootstrap_file.is_file():
+                steps["ota"] = STOP
+                return end(STOP, f"Stop: {ota.bootstrap_file} does not exist. It holds the secret the image's "
+                                 f"supervisor was built with (`ota.ps1 build-supervisor`); name it with "
+                                 f"--bootstrap-file.")
+            kept = keep_aside(ota.token_file, stamp) if saved is not None else None
+            if kept:
+                result["keptAside"].append(kept)
+            provisioned = None
+            try:
+                provisioned = ota.provision(host)
+            except Exception as error:  # noqa: BLE001 - judged by PairOta.refused
+                if not (ota.refused(error) and "(401)" in str(error)):
+                    raise RuntimeError(f"provisioning OTA updates: {error}") from None
+                steps["ota"] = STOP
+                return end(STOP, f"Stop: the supervisor refused the secret in {ota.bootstrap_file} "
+                                 f"({shown_text(str(error))}): the image's supervisor was built with another "
+                                 f"one. Name that file with --bootstrap-file; running again with this one cannot "
+                                 f"help.")
+            if provisioned.get("provisioned") is not True:
+                raise RuntimeError("the supervisor did not confirm provisioning")
+            result["changes"].append(f"provisioned OTA updates, saved to {ota.token_file}")
+            steps["ota"] = DONE
+            saved = read_secret_json(ota.token_file)
+        try:
+            supervisor = ota.status(host, int(saved.get("port", OTA_PORT)), saved["token"])
+        except Exception as error:  # noqa: BLE001 - judged by PairOta.refused
+            steps["otaStatus"] = STOP if ota.refused(error) else TO_DO
+            return end(STOP if ota.refused(error) else INCOMPLETE,
+                       f"The supervisor's status over the network: {shown_text(str(error))}.")
+        supervisor = as_dict(supervisor)
+        supported = supervisor.get("firmwareSupported")
+        if supported is None:  # before 1.4.0 the supervisor knew only the factory firmware
+            supported = supervisor.get("deviceFingerprint") == supervisor.get("supportedFingerprint")
+        problem = None
+        if supervisor.get("deviceOwner") is not True:
+            problem = "the supervisor is not the device owner"
+        elif supported is not True:
+            problem = f"the supervisor does not support this firmware ({shown_text(supervisor.get('deviceFingerprint'))})"
+        elif supervisor.get("deviceFingerprint") != fingerprint:
+            problem = "the supervisor names another fingerprint than ADB reads"
+        elif as_dict(as_dict(supervisor.get("health")).get("device")).get("bootId") not in (None, boot):
+            problem = "the supervisor answers from another boot"
+        result["values"]["supervisor"] = {"version": shown_text(supervisor.get("updaterVersion")),
+                                          "state": shown_text(supervisor.get("state"))}
+        if problem:
+            steps["otaStatus"] = STOP
+            return end(STOP, f"Stop: {problem}. Keep the cable in and this output.")
+        steps["otaStatus"] = DONE
+
+        # A code for the person's browser, which pairs on the network as the installer did through USB.
+        if browser_code and not check:
+            status, window = call(host, HOME_PORT, "POST", "/api/v1/pair/window", token)
+            shown = window.get("code") if status == 200 else None
+            if isinstance(shown, str) and PAIR_CODE.fullmatch(shown):
+                minutes = max(1, int(window.get("expiresInSeconds", 0) or 0) // 60)
+                steps["browserCode"] = DONE
+                result["browser"] = {"url": f"http://{host}:{HOME_PORT}/", "code": shown, "minutes": minutes}
+            else:
+                result["advice"].append(f"No code for a browser (Mirror Home answered {status}): press Show code "
+                                        f"in a paired browser instead.")
+    except READ_ERRORS as error:
+        return unread(error)
+    finally:
+        if local is not None:
+            try:
+                usb.unforward(local)
+            except READ_ERRORS:
+                pass
+    if address is not None:
+        return end(REVIEW, "Paired and provisioned, read back at the given address; Wi-Fi itself was not checked.")
+    return end(VERIFIED, "Paired, on Wi-Fi, and OTA updates answer over Wi-Fi, each read back from the unit. Go "
+                         "on with stage 13.")
+
+
+def print_pair(result: dict) -> None:
+    print(f"Pairing, Wi-Fi and OTA: {result['verdict'].upper()}")
+    names = {"pairing": "Installer paired", "wifi": "Wi-Fi", "sameUnit": "Same unit over the network",
+             "ota": "OTA provisioned", "otaStatus": "OTA status over the network", "browserCode": "Browser code"}
+    values = result.get("values", {})
+    if values.get("fingerprint"):
+        print(f"  The unit reports {values['fingerprint']}")
+    for step in PAIR_STEPS:
+        print(f"  {names[step]}: {result['steps'][step]}")
+    if values.get("host"):
+        print(f"  Address: {values['host']}{' (' + values['ssid'] + ')' if values.get('ssid') else ''}")
+    for change in result.get("changes", []):
+        print(f"  Done: {change}")
+    for kept in result.get("keptAside", []):
+        print(f"  Kept the file the unit no longer accepts as {kept}")
+    browser = result.get("browser")
+    if browser:
+        print(f"  Open {browser['url']} in a browser on the same network and enter {browser['code']} "
+              f"(within {browser['minutes']} min).")
+    for line in result.get("advice", []):
+        print(f"  {line}")
+
+
+def ask_pairing_code() -> str | None:
+    if not sys.stdin.isatty():
+        return None
+    return input("The six-digit code on the glass: ").strip() or None
+
+
+def network_asker(ssid: str | None, hidden: bool):
+    """Asks for the network's name (unless given) and its WPA password, the only kind Mirror Home joins."""
+    import getpass
+
+    def ask() -> tuple[str, str, bool] | None:
+        if not sys.stdin.isatty():
+            return None
+        name = ssid or input("Wi-Fi network name: ").strip()
+        if not name:
+            return None
+        return name, getpass.getpass(f"WPA password for {name} (not shown): "), hidden
+
+    return ask
+
+
+def command_pair(arguments: argparse.Namespace) -> int:
+    tools = identify.Tools(identify.find_tool("adb"), identify.find_tool("fastboot"), runner=owner_runner)
+    try:
+        state, found = find_one_unit(tools, arguments.serial)
+    except RuntimeError as error:
+        print(f"Could not start: {error}", file=sys.stderr)
+        return 1
+    if state != "android" or not found:
+        advice = {"fastboot": "the unit is in fastboot",
+                  "android-unauthorized": "the unit does not accept this computer's ADB key"}.get(
+            state, "no unit runs Android with ADB")
+        print(f"Pairing, Wi-Fi and OTA: INCOMPLETE\n  Nothing was read: {advice}. Connect the cable and wait for "
+              f"it to start.")
+        return EXIT_CODES[INCOMPLETE]
+    ota = PairOta(found, pathlib.Path(arguments.ota_token), pathlib.Path(arguments.bootstrap_file))
+    talk = (lambda text: say(text, error=True)) if arguments.json else say
+    result, code = pair_stage(PairUsb(tools, found), unit_call, ota, pathlib.Path(arguments.mirror),
+                              code=arguments.code, ask_code=ask_pairing_code,
+                              ask_network=network_asker(arguments.ssid, arguments.hidden),
+                              address=arguments.address, check=arguments.check,
+                              browser_code=not arguments.no_browser_code, name=arguments.name, say=talk)
+    if arguments.json:
+        print(json.dumps({"schema": "mirror-install-pair/1", **result}, indent=1))
+    elif code == 1:
+        print(f"Could not finish: {result['error']}", file=sys.stderr)
+        for change in result.get("changes", []):
+            print(f"  Done before that: {change}", file=sys.stderr)
+    else:
+        print_pair(result)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     stages = parser.add_subparsers(dest="stage", required=True)
@@ -6132,6 +6648,31 @@ def main(argv: list[str] | None = None) -> int:
                        help="watch the heat without waiting for a film (its answer is then review at best)")
     final.add_argument("--json", action="store_true", help="print the result as JSON")
     final.set_defaults(run=command_final)
+    secrets_folder = pathlib.Path(__file__).resolve().parents[1] / ".secrets"
+    pair = stages.add_parser("pair", help="CHANGES THE UNIT: pairs this computer through the USB forward with "
+                                          "the code on the glass, gives Mirror Home a Wi-Fi network, provisions "
+                                          "OTA updates, and reads each back over Wi-Fi")
+    pair.add_argument("--serial", help="the unit, when more than one is connected")
+    pair.add_argument("--code", help="the six-digit code the glass shows (asked for when left out)")
+    pair.add_argument("--ssid", help="the Wi-Fi network's name (asked for when Mirror Home has no Wi-Fi); its "
+                                     "WPA password is only ever asked for, never given on the command line")
+    pair.add_argument("--hidden", action="store_true", help="the network does not announce its name")
+    pair.add_argument("--address", metavar="IPV4",
+                      help="the unit's address when it reaches this computer otherwise than over the Wi-Fi Mirror "
+                           "Home reports (Ethernet, or forwards to ports 8787 and 8791): Wi-Fi stays unchecked")
+    pair.add_argument("--mirror", metavar="CONFIG", default=str(secrets_folder / "mirror-background-video.json"),
+                      help="where the paired client is kept (default .secrets/mirror-background-video.json)")
+    pair.add_argument("--ota-token", metavar="FILE", default=str(secrets_folder / "mirror-ota.json"),
+                      help="where the OTA token is kept (default .secrets/mirror-ota.json)")
+    pair.add_argument("--bootstrap-file", metavar="FILE", default=str(secrets_folder / "mirror-ota-bootstrap.txt"),
+                      help="the secret the image's supervisor was built with (default "
+                           ".secrets/mirror-ota-bootstrap.txt)")
+    pair.add_argument("--name", default="Installer", help="the name Mirror Home lists this computer by")
+    pair.add_argument("--no-browser-code", action="store_true",
+                      help="do not open a code for a browser at the end")
+    pair.add_argument("--check", action="store_true", help="reads only: says what is in place and what is to do")
+    pair.add_argument("--json", action="store_true", help="print the result as JSON")
+    pair.set_defaults(run=command_pair)
     arguments = parser.parse_args(argv)
     return arguments.run(arguments)
 
