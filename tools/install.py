@@ -6211,6 +6211,7 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
     steps = {step: NOT_CHECKED for step in PAIR_STEPS}
     result: dict = {"steps": steps, "changes": [], "keptAside": [], "advice": [], "values": {}}
     forwards: list[int] = []
+    held: list = []  # each secrets file's lock, held from before it is read until after the last write
 
     def end(verdict: str, advice: str | None = None) -> tuple[dict, int]:
         if advice:
@@ -6288,6 +6289,14 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
             return end(STOP, "Stop: --mirror, --ota-token and --bootstrap-file must name three different files, "
                              "none another's name with .tmp added.")
         try:
+            for path in files[:2]:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                handle = open(path.with_name(path.name + ".lock"), "a+")
+                held.append(handle)
+                try:
+                    lock(handle)
+                except OSError:
+                    return end(STOP, f"Stop: another installer is using {path}; let it finish first.")
             for path in files[:2]:
                 seen[path] = snapshot(path)
             client = read_secret_json(mirror_file)
@@ -6544,6 +6553,12 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
             except READ_ERRORS as error:
                 result["advice"].append(f"{shown_text(str(error).replace(usb.serial, '<unit>'))}; remove it with "
                                         f"`adb forward --remove tcp:{local}`.")
+        for handle in held:
+            try:
+                lock(handle, release=True)
+            except OSError:
+                pass  # not held: the lock was refused
+            handle.close()
     outcome[0]["advice"] = result["advice"]
     return outcome
 

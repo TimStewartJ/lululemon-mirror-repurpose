@@ -5156,6 +5156,17 @@ class Pair(unittest.TestCase):
         self.assertEqual(1, code, result)
         self.assertIn("theirs", self.mirror.read_text(encoding="utf-8"))
 
+    def test_a_secrets_file_another_installer_holds_stops_before_anything_is_sent(self):
+        with open(self.unit.token_file.with_name("ota.json.lock"), "a+") as handle:
+            install.lock(handle)
+            try:
+                result, code = self.run_stage()
+            finally:
+                install.lock(handle, release=True)
+        self.assertEqual(3, code, result)
+        self.assertEqual([], self.unit.calls)
+        self.assertEqual(0, self.run_stage()[1])
+
     def test_firmware_is_judged_as_mirrorctl_does(self):
         properties = {"ro.product.name": "silvering", "ro.product.device": "msm8916_64",
                       "ro.board.platform": "msm8916", "ro.build.version.release": "6.0.1", "ro.build.id": "MMB29M",
