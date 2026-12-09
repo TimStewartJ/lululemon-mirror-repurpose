@@ -4840,6 +4840,7 @@ class PairUnit:
         self.bootstrap_file.write_text("b" * 43 + "\n", encoding="utf-8")
         self.provisions = 0
         self.ota_boot, self.status_error, self.window_status, self.configure_lost = FIRST_BOOT, None, 200, False
+        self.paired_elsewhere, self.network_ota_refuses = False, False
 
     # USB
     def firmware(self):
@@ -4869,6 +4870,10 @@ class PairUnit:
             remote, loopback = port, False
         else:
             raise ConnectionRefusedError(f"nothing answers at {host}:{port}")
+        if remote == install.HOME_PORT and (method, path) == ("GET", "/api/v1/bootstrap"):
+            assert loopback
+            paired = bool(self.tokens) or self.paired_elsewhere
+            return 200, {"paired": paired, "pairingOpen": not paired}
         if remote == install.OTA_PORT:
             assert loopback and (method, path) == ("GET", "/api/v1/bootstrap")
             return 200, {"deviceOwner": self.owner, "provisioned": self.provisioned}
@@ -4915,8 +4920,8 @@ class PairUnit:
     def status(self, host, port, token):
         if host != self.ip and host != "127.0.0.1":
             raise ConnectionRefusedError(host)
-        if token != self.ota_token:
-            raise PairRefused("OTA request failed (401): bad signature")
+        if token != self.ota_token or (host == self.ip and self.network_ota_refuses):
+            raise PairRefused("OTA request failed (401): Invalid OTA request signature")
         if self.status_error:
             raise self.status_error
         return {"deviceOwner": True, "firmwareSupported": True, "updaterVersion": "1.4.1", "state": "idle",
@@ -4925,7 +4930,11 @@ class PairUnit:
 
     @staticmethod
     def refused(error):
-        return isinstance(error, PairRefused)
+        return isinstance(error, PairRefused) and "signature" in str(error)
+
+    @staticmethod
+    def secret_refused(error):
+        return isinstance(error, PairRefused) and "bootstrap" in str(error)
 
 
 class Pair(unittest.TestCase):
@@ -5110,6 +5119,42 @@ class Pair(unittest.TestCase):
             install.keep_aside(self.mirror, "20261209-090000")
         kept = sorted(path.read_text(encoding="utf-8") for path in self.folder.glob("mirror.json.replaced-*"))
         self.assertEqual(["first", "second"], kept)
+
+    def test_no_code_while_paired_elsewhere_stops_with_recovery_for_this_unit(self):
+        self.unit.paired_elsewhere = True
+        result, code = self.run_stage(code=None, ask_code=lambda: None)
+        self.assertEqual(3, code, result)
+        self.assertIn(f"adb -s {SERIAL} shell pm clear", " ".join(result["advice"]))
+
+    def test_a_counter_refusal_is_no_reason_to_recover_a_token(self):
+        self.run_stage()
+        self.unit.status_error = PairRefused("OTA request failed (401): OTA request counter is too old")
+        result, code = self.run_stage(code=None, network=None)
+        self.assertEqual(1, code, result)
+        self.assertNotIn("recover-token", json.dumps(result))
+
+    def test_the_ota_address_is_saved_only_once_the_supervisor_there_passes(self):
+        self.run_stage()
+        token_file = self.unit.token_file.read_bytes()
+        self.unit.ip, self.unit.network_ota_refuses = "192.168.1.77", True
+        result, code = self.run_stage(code=None, network=None)
+        self.assertEqual(3, code, result)
+        self.assertEqual(token_file, self.unit.token_file.read_bytes())
+
+    def test_no_secrets_file_may_be_another_ones_temporary_file(self):
+        self.unit.bootstrap_file = self.folder / "mirror.json.tmp"
+        self.unit.bootstrap_file.write_text("b" * 43, encoding="utf-8")
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual([], self.unit.calls)
+
+    def test_a_file_another_installer_wrote_meanwhile_is_left_as_it_is(self):
+        def other_installer():
+            self.mirror.write_text('{"host": "192.168.1.9", "token": "theirs"}', encoding="utf-8")
+            return self.unit.code
+        result, code = self.run_stage(code=None, ask_code=other_installer)
+        self.assertEqual(1, code, result)
+        self.assertIn("theirs", self.mirror.read_text(encoding="utf-8"))
 
     def test_firmware_is_judged_as_mirrorctl_does(self):
         properties = {"ro.product.name": "silvering", "ro.product.device": "msm8916_64",
