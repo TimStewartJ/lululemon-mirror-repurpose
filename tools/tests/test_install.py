@@ -4839,6 +4839,7 @@ class PairUnit:
         self.bootstrap_file = folder / "bootstrap.txt"
         self.bootstrap_file.write_text("b" * 43 + "\n", encoding="utf-8")
         self.provisions = 0
+        self.ota_boot, self.status_error, self.window_status, self.configure_lost = FIRST_BOOT, None, 200, False
 
     # USB
     def firmware(self):
@@ -4860,7 +4861,7 @@ class PairUnit:
         del self.forwards[local]
 
     # The network and the forwards
-    def call(self, host, port, method, path, token=None, payload=None):
+    def call(self, host, port, method, path, token=None, payload=None, timeout=None):
         self.calls.append((host, port, method, path, payload))
         if host == "127.0.0.1" and port in self.forwards:
             remote, loopback = self.forwards[port], True
@@ -4890,12 +4891,15 @@ class PairUnit:
             wifi = {"connected": True, "ipAddress": self.ip, "ssid": "Home"} if self.connected else {"connected": False}
             return 200, {"wifi": wifi}
         if (method, path) == ("POST", "/api/v1/wifi/configure"):
+            assert timeout and timeout > 15
             self.joining = self.join_after
+            if self.configure_lost:
+                raise TimeoutError("timed out")
             return 202, {"accepted": True, "message": "Saved", "ipAddress": None}
         if (method, path) == ("GET", "/api/v1/health"):
             return 200, {"device": {"bootId": self.network_boot or self.boot}}
         if (method, path) == ("POST", "/api/v1/pair/window"):
-            return 200, {"code": "654321", "expiresInSeconds": 300}
+            return (200, {"code": "654321", "expiresInSeconds": 300}) if self.window_status == 200 else (503, {})
         raise AssertionError(f"unexpected {method} {path}")
 
     # The supervisor, as PairOta reaches it
@@ -4913,9 +4917,11 @@ class PairUnit:
             raise ConnectionRefusedError(host)
         if token != self.ota_token:
             raise PairRefused("OTA request failed (401): bad signature")
+        if self.status_error:
+            raise self.status_error
         return {"deviceOwner": True, "firmwareSupported": True, "updaterVersion": "1.4.1", "state": "idle",
                 "deviceFingerprint": self.ota_fingerprint or self.fingerprint,
-                "health": {"device": {"bootId": self.boot}}}
+                "health": {"device": {"bootId": self.ota_boot}}}
 
     @staticmethod
     def refused(error):
@@ -5051,6 +5057,59 @@ class Pair(unittest.TestCase):
         self.assertEqual(install.DONE, result["steps"]["otaStatus"])
         self.assertEqual([], self.sent("POST", "/api/v1/wifi/configure"))
         self.assertEqual(3, self.run_stage(address="8.8.8.8")[1])
+
+    def test_check_reports_a_new_address_and_a_normal_run_saves_it_in_both_files(self):
+        self.run_stage()
+        self.unit.ip = "192.168.1.77"
+        before = (self.mirror.read_bytes(), self.unit.token_file.read_bytes())
+        result, code = self.run_stage(code=None, network=None, check=True)
+        self.assertEqual(0, code, result)
+        self.assertEqual(before, (self.mirror.read_bytes(), self.unit.token_file.read_bytes()))
+        self.assertIn("run without --check", " ".join(result["advice"]))
+        result, code = self.run_stage(code=None, network=None)
+        self.assertEqual(0, code, result)
+        for path in (self.mirror, self.unit.token_file):
+            self.assertEqual("192.168.1.77", json.loads(path.read_text(encoding="utf-8"))["host"])
+
+    def test_a_supervisor_naming_no_boot_stops(self):
+        self.unit.ota_boot = None
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual(install.STOP, result["steps"]["otaStatus"])
+
+    def test_an_unreadable_status_for_a_saved_token_is_no_reason_to_replace_it(self):
+        self.run_stage()
+        token = self.unit.token_file.read_bytes()
+        self.unit.status_error = ValueError("OTA supervisor returned invalid JSON")
+        result, code = self.run_stage(code=None, network=None)
+        self.assertEqual(1, code, result)
+        self.assertNotIn("recover-token", json.dumps(result))
+        self.assertEqual(token, self.unit.token_file.read_bytes())
+
+    def test_secrets_files_must_be_three_different_files(self):
+        self.unit.token_file = self.mirror
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual([], self.unit.calls)
+
+    def test_no_browser_code_is_incomplete(self):
+        self.unit.window_status = 503
+        result, code = self.run_stage()
+        self.assertEqual(4, code, result)
+        self.assertEqual(install.DONE, result["steps"]["otaStatus"])
+
+    def test_a_lost_answer_to_the_network_is_settled_by_the_status(self):
+        self.unit.configure_lost = True
+        result, code = self.run_stage()
+        self.assertEqual(0, code, result)
+        self.assertIn("its answer was lost", " ".join(result["changes"]))
+
+    def test_kept_files_never_replace_each_other(self):
+        for content in ("first", "second"):
+            self.mirror.write_text(content, encoding="utf-8")
+            install.keep_aside(self.mirror, "20261209-090000")
+        kept = sorted(path.read_text(encoding="utf-8") for path in self.folder.glob("mirror.json.replaced-*"))
+        self.assertEqual(["first", "second"], kept)
 
     def test_firmware_is_judged_as_mirrorctl_does(self):
         properties = {"ro.product.name": "silvering", "ro.product.device": "msm8916_64",
