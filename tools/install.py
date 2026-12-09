@@ -6183,11 +6183,18 @@ class PairOta:
 
     @staticmethod
     def refused(error: Exception) -> bool:
-        """Whether the supervisor answered and turned the token or secret down (401 or 403), as against not
-        answering, failing otherwise, or answering something unreadable."""
+        """Whether the supervisor answered that the token's signature is wrong, as against not answering, a
+        request counter it would not take (a clock moved back) or any other failure."""
         import otactl
 
-        return isinstance(error, otactl.OtaClientError) and re.search(r"\((401|403)\)", str(error)) is not None
+        return isinstance(error, otactl.OtaClientError) and "Invalid OTA request signature" in str(error)
+
+    @staticmethod
+    def secret_refused(error: Exception) -> bool:
+        """Whether provisioning failed because the supervisor does not take the bootstrap secret."""
+        import otactl
+
+        return isinstance(error, otactl.OtaClientError) and "(401)" in str(error) and "bootstrap" in str(error)
 
 
 def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = None, ask_code=None,
@@ -6220,8 +6227,40 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
         return local
 
     def unforward(local: int) -> None:
-        forwards.remove(local)
         usb.unforward(local)
+        forwards.remove(local)
+
+    seen: dict[pathlib.Path, bytes | None] = {}
+
+    def snapshot(path: pathlib.Path) -> bytes | None:
+        return path.read_bytes() if path.exists() else None
+
+    def unchanged(path: pathlib.Path) -> None:
+        if snapshot(path) != seen[path]:
+            raise RuntimeError(f"{path} changed while this stage ran (another installer?); it was left as it is")
+
+    def save(path: pathlib.Path, value: dict) -> None:
+        unchanged(path)
+        save_secret_json(path, value)
+        seen[path] = snapshot(path)
+
+    def set_aside(path: pathlib.Path) -> None:
+        unchanged(path)
+        kept = keep_aside(path, stamp)
+        seen[path] = None
+        if kept:
+            result["keptAside"].append(kept)
+
+    def paired_elsewhere(local: int) -> tuple[dict, int] | None:
+        """A Stop when Mirror Home is paired with a device whose token this computer lacks and shows no code."""
+        status, opened = call("127.0.0.1", local, "GET", "/api/v1/bootstrap")
+        if status != 200 or opened.get("paired") is not True or opened.get("pairingOpen") is not False:
+            return None
+        return end(STOP, f"Stop: Mirror Home is paired with a device whose token this computer lacks, and shows no "
+                         f"code. Press Show code on that device and run this stage with that code. On a fresh "
+                         f"installation with nothing to keep, `adb -s {usb.serial} shell pm clear "
+                         f"dev.mirror.repurpose` forgets every pairing (and Mirror Home's settings), and the glass "
+                         f"shows a code again.")
 
     def status_wifi(answer: dict) -> dict:
         wifi = answer.get("wifi")
@@ -6243,12 +6282,17 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
         if address is not None and network_address(address) is None:
             return end(STOP, f"Stop: --address {shown_text(address)} is not a private or loopback IPv4 address.")
         files = [mirror_file, ota.token_file, ota.bootstrap_file]
-        if len({os.path.normcase(str(path.resolve())) for path in files}) != len(files):
-            return end(STOP, "Stop: --mirror, --ota-token and --bootstrap-file must name three different files.")
+        names = [os.path.normcase(str(path.resolve())) for path in files]
+        # A writer's temporary file is its target's name with .tmp: it must not be another of the three.
+        if len(set(names)) != len(names) or set(name + ".tmp" for name in names) & set(names):
+            return end(STOP, "Stop: --mirror, --ota-token and --bootstrap-file must name three different files, "
+                             "none another's name with .tmp added.")
         try:
+            for path in files[:2]:
+                seen[path] = snapshot(path)
             client = read_secret_json(mirror_file)
             saved = read_secret_json(ota.token_file)
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             return end(STOP, f"Stop: {error}. Move it away, or name another file.")
         try:
             return with_forward(boot, fingerprint, client, saved)
@@ -6274,21 +6318,18 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
         else:
             entered = code if code is not None else (ask_code() if ask_code else None)
             if not entered:
-                return end(INCOMPLETE, "Nothing was paired: give the six-digit code the glass shows (--code, or "
-                                       "at the prompt).")
+                return paired_elsewhere(local) or end(
+                    INCOMPLETE, "Nothing was paired: give the six-digit code the glass shows (--code, or at the "
+                                "prompt).")
             entered = re.sub(r"\s", "", entered)
             if not PAIR_CODE.fullmatch(entered):
                 return end(INCOMPLETE, "Nothing was paired: the code on the glass is six digits.")
             status, answer = call("127.0.0.1", local, "POST", "/api/v1/pair", None,
                                   {"code": entered, "name": name})
             if status == 403:
-                _, opened = call("127.0.0.1", local, "GET", "/api/v1/bootstrap")
-                if opened.get("paired") is True:
-                    return end(STOP, "Stop: Mirror Home is paired with a device whose token this computer lacks, "
-                                     "and shows no code. Press Show code on that device and run this stage with "
-                                     "that code. On a fresh installation with nothing to keep, `adb shell pm "
-                                     "clear dev.mirror.repurpose` forgets every pairing (and Mirror Home's "
-                                     "settings), and the glass shows a code again.")
+                stop = paired_elsewhere(local)
+                if stop:
+                    return stop
             if status in PAIRING_RETRY:
                 return end(INCOMPLETE, f"Nothing was paired: {PAIRING_RETRY[status]}")
             if status == 409:
@@ -6297,12 +6338,11 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
             if status != 200 or not isinstance(answer.get("token"), str) or not answer["token"]:
                 raise RuntimeError(f"Mirror Home answered {status} to the pairing code, without a token")
             token = answer["token"]
-            kept = keep_aside(mirror_file, stamp) if client is not None else None
-            if kept:
-                result["keptAside"].append(kept)
+            if client is not None:
+                set_aside(mirror_file)
             client = {"host": "127.0.0.1", "port": HOME_PORT, "token": token,
                       "clientId": answer.get("clientId"), "clientName": answer.get("clientName")}
-            save_secret_json(mirror_file, client)
+            save(mirror_file, client)
             result["changes"].append(f"paired as {shown_text(name)}, saved to {mirror_file}")
             steps["pairing"] = DONE
 
@@ -6376,7 +6416,7 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
                                         f"--check to save {host}.")
             else:
                 client = {**client, "host": host, "port": HOME_PORT}
-                save_secret_json(mirror_file, client)
+                save(mirror_file, client)
                 result["changes"].append(f"saved the paired client's address {host} to {mirror_file}")
 
         # OTA updates: the token checked over USB, provisioned there when the supervisor has none.
@@ -6388,8 +6428,9 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
         if not bootstrap["deviceOwner"]:
             steps["ota"] = STOP
             return end(STOP, "Stop: the supervisor is not the device owner. Run `install.py owner` first.")
-        recover = (f"`.\\tools\\ota.ps1 --token-file \"{ota.token_file}\" --bootstrap-file "
-                   f"\"{ota.bootstrap_file}\" --host {host} recover-token --serial SERIAL`")
+        recover = (f"keep a copy of {ota.token_file} (it may belong to another Mirror), then "
+                   f"`.\\tools\\ota.ps1 --token-file \"{ota.token_file}\" --bootstrap-file "
+                   f"\"{ota.bootstrap_file}\" --host {host} recover-token --serial {usb.serial}`")
         if bootstrap["provisioned"]:
             if saved is None:
                 steps["ota"] = STOP
@@ -6406,14 +6447,6 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
                                  f"({shown_text(str(error))}). To give it a new one (any other copy of the old one "
                                  f"stops working; the file is replaced): {recover}, then run this stage again.")
             steps["ota"] = DONE
-            if saved.get("host") != host:
-                if check:
-                    result["advice"].append(f"{ota.token_file} names {shown_text(saved.get('host'))}; run without "
-                                            f"--check to save {host}.")
-                else:
-                    saved = {**saved, "host": host}
-                    save_secret_json(ota.token_file, saved)
-                    result["changes"].append(f"saved the supervisor's address {host} to {ota.token_file}")
         elif check:
             steps["ota"] = TO_DO
             return end(INCOMPLETE, "Read only (--check): OTA updates are not provisioned yet.")
@@ -6423,13 +6456,13 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
                 return end(STOP, f"Stop: {ota.bootstrap_file} does not exist. It holds the secret the image's "
                                  f"supervisor was built with (`ota.ps1 build-supervisor`); name it with "
                                  f"--bootstrap-file.")
-            kept = keep_aside(ota.token_file, stamp) if saved is not None else None
-            if kept:
-                result["keptAside"].append(kept)
+            if saved is not None:
+                set_aside(ota.token_file)
+            unchanged(ota.token_file)
             try:
                 provisioned = ota.provision(host)
-            except Exception as error:  # noqa: BLE001 - judged by PairOta.refused
-                if not ota.refused(error):
+            except Exception as error:  # noqa: BLE001 - judged by PairOta.secret_refused
+                if not ota.secret_refused(error):
                     raise RuntimeError(f"provisioning OTA updates: {error}") from None
                 steps["ota"] = STOP
                 return end(STOP, f"Stop: the supervisor refused the secret in {ota.bootstrap_file} "
@@ -6440,6 +6473,7 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
                 raise RuntimeError("the supervisor did not confirm provisioning")
             result["changes"].append(f"provisioned OTA updates, saved to {ota.token_file}")
             steps["ota"] = DONE
+            seen[ota.token_file] = snapshot(ota.token_file)
             saved = read_secret_json(ota.token_file)
             if saved is None:
                 raise RuntimeError(f"{ota.token_file} is missing after provisioning")
@@ -6475,6 +6509,13 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
             steps["otaStatus"] = STOP
             return end(STOP, f"Stop: {problem}. Keep the cable in and this output.")
         steps["otaStatus"] = DONE
+        if saved.get("host") != host:
+            if check:
+                result["advice"].append(f"{ota.token_file} names {shown_text(saved.get('host'))}; run without "
+                                        f"--check to save {host}.")
+            else:
+                save(ota.token_file, {**saved, "host": host})
+                result["changes"].append(f"saved the supervisor's address {host} to {ota.token_file}")
 
         # A code for the person's browser, which pairs on the network as the installer did through USB.
         if browser_code and not check:
