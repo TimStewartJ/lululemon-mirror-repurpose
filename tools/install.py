@@ -6284,12 +6284,14 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
             return end(STOP, f"Stop: --address {shown_text(address)} is not a private or loopback IPv4 address.")
         files = [mirror_file, ota.token_file, ota.bootstrap_file]
         names = [os.path.normcase(str(path.resolve())) for path in files]
-        # A writer's temporary file is its target's name with .tmp: it must not be another of the three.
-        if len(set(names)) != len(names) or set(name + ".tmp" for name in names) & set(names):
+        # A writer's temporary file is its target's name with .tmp, and its lock .lock: neither may be another
+        # of the three.
+        sidecars = {name + suffix for name in names for suffix in (".tmp", ".lock")}
+        if len(set(names)) != len(names) or sidecars & set(names):
             return end(STOP, "Stop: --mirror, --ota-token and --bootstrap-file must name three different files, "
-                             "none another's name with .tmp added.")
+                             "none another's name with .tmp or .lock added.")
         try:
-            for path in files[:2]:
+            for path in files[:2] if not check else ():  # --check writes nothing, not even a lock
                 path.parent.mkdir(parents=True, exist_ok=True)
                 handle = open(path.with_name(path.name + ".lock"), "a+")
                 held.append(handle)
