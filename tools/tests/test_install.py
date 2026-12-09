@@ -5147,6 +5147,17 @@ class Pair(unittest.TestCase):
         result, code = self.run_stage()
         self.assertEqual(3, code)
         self.assertEqual([], self.unit.calls)
+        self.unit.bootstrap_file = self.folder / "bootstrap.txt"
+        self.unit.token_file = self.folder / "mirror.json.lock"
+        self.assertEqual(3, self.run_stage()[1])
+        self.assertFalse(self.unit.token_file.exists())
+
+    def test_check_creates_no_lock(self):
+        self.run_stage()
+        for lock_file in self.folder.glob("*.lock"):
+            lock_file.unlink()
+        self.assertEqual(0, self.run_stage(code=None, network=None, check=True)[1])
+        self.assertEqual([], list(self.folder.glob("*.lock")))
 
     def test_a_file_another_installer_wrote_meanwhile_is_left_as_it_is(self):
         def other_installer():
