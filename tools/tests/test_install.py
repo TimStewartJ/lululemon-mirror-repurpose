@@ -4840,7 +4840,7 @@ class PairUnit:
         self.bootstrap_file.write_text("b" * 43 + "\n", encoding="utf-8")
         self.provisions = 0
         self.ota_boot, self.status_error, self.window_status, self.configure_lost = FIRST_BOOT, None, 200, False
-        self.paired_elsewhere, self.network_ota_refuses = False, False
+        self.paired_elsewhere, self.network_ota_refuses, self.on_ota_bootstrap = False, False, None
 
     # USB
     def firmware(self):
@@ -4876,6 +4876,8 @@ class PairUnit:
             return 200, {"paired": paired, "pairingOpen": not paired}
         if remote == install.OTA_PORT:
             assert loopback and (method, path) == ("GET", "/api/v1/bootstrap")
+            if self.on_ota_bootstrap:
+                self.on_ota_bootstrap()
             return 200, {"deviceOwner": self.owner, "provisioned": self.provisioned}
         if (method, path) == ("POST", "/api/v1/pair"):
             if payload["code"] != self.code:
@@ -5151,6 +5153,29 @@ class Pair(unittest.TestCase):
         self.unit.token_file = self.folder / "mirror.json.lock"
         self.assertEqual(3, self.run_stage()[1])
         self.assertFalse(self.unit.token_file.exists())
+
+    def test_a_token_saved_meanwhile_gets_no_advice_to_replace_it(self):
+        self.run_stage()
+        token = self.unit.token_file.read_bytes()
+        self.unit.token_file.unlink()
+        self.unit.on_ota_bootstrap = lambda: self.unit.token_file.write_bytes(token)
+        result, code = self.run_stage(code=None, network=None, check=True)
+        self.assertEqual(1, code, result)
+        self.assertNotIn("recover-token", json.dumps(result))
+
+    def test_sidecars_are_named_beside_the_paths_as_given(self):
+        vault = self.folder / "vault"
+        vault.mkdir()
+        (vault / "client.json").write_text("{}", encoding="utf-8")
+        try:
+            (self.folder / "client.json").symlink_to(vault / "client.json")
+        except OSError:
+            self.skipTest("this account cannot make symbolic links")
+        self.mirror = self.folder / "client.json"
+        self.unit.bootstrap_file = self.folder / "client.json.tmp"
+        self.unit.bootstrap_file.write_text("b" * 43, encoding="utf-8")
+        self.assertEqual(3, self.run_stage()[1])
+        self.assertEqual([], self.unit.calls)
 
     def test_check_creates_no_lock(self):
         self.run_stage()
