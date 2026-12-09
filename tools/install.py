@@ -6283,10 +6283,14 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
         if address is not None and network_address(address) is None:
             return end(STOP, f"Stop: --address {shown_text(address)} is not a private or loopback IPv4 address.")
         files = [mirror_file, ota.token_file, ota.bootstrap_file]
-        names = [os.path.normcase(str(path.resolve())) for path in files]
-        # A writer's temporary file is its target's name with .tmp, and its lock .lock: neither may be another
-        # of the three.
-        sidecars = {name + suffix for name in names for suffix in (".tmp", ".lock")}
+
+        def real(path: pathlib.Path) -> str:
+            return os.path.normcase(str(path.resolve()))
+
+        names = [real(path) for path in files]
+        # A writer's temporary file is its target's name with .tmp, and its lock .lock, both beside the name as
+        # given: neither may be another of the three.
+        sidecars = {real(path.with_name(path.name + suffix)) for path in files for suffix in (".tmp", ".lock")}
         if len(set(names)) != len(names) or sidecars & set(names):
             return end(STOP, "Stop: --mirror, --ota-token and --bootstrap-file must name three different files, "
                              "none another's name with .tmp or .lock added.")
@@ -6444,6 +6448,7 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
                    f"\"{ota.bootstrap_file}\" --host {host} recover-token --serial {usb.serial}`")
         if bootstrap["provisioned"]:
             if saved is None:
+                unchanged(ota.token_file)  # written meanwhile (provisioning elsewhere): no advice, run again
                 steps["ota"] = STOP
                 return end(STOP, f"Stop: the supervisor already holds an update token, and {ota.token_file} does "
                                  f"not exist. To give it a new one (any other copy of the old one stops working): "
@@ -6453,6 +6458,7 @@ def pair_stage(usb, call, ota, mirror_file: pathlib.Path, *, code: str | None = 
             except Exception as error:  # noqa: BLE001 - judged by PairOta.refused
                 if not ota.refused(error):
                     raise RuntimeError(f"the supervisor's status over USB: {error}") from None
+                unchanged(ota.token_file)
                 steps["ota"] = STOP
                 return end(STOP, f"Stop: the supervisor refuses the token in {ota.token_file} "
                                  f"({shown_text(str(error))}). To give it a new one (any other copy of the old one "
