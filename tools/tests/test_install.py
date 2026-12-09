@@ -4817,5 +4817,251 @@ class Final(unittest.TestCase):
         self.assertEqual(1200.0, install.zone_celsius("1200", "tsens_tz_sensor3"))
 
 
+class PairRefused(Exception):
+    pass
+
+
+class PairUnit:
+    """A Silvering unit for the pair stage: adb forwards to Mirror Home (8787) and the supervisor (8791), each
+    answering as ControlServer and OtaServer do, and the network at self.ip."""
+
+    serial = SERIAL
+
+    def __init__(self, folder: pathlib.Path):
+        self.firmware_kind, self.boot, self.network_boot = "silvering", FIRST_BOOT, None
+        self.code, self.tokens = "123456", set()
+        self.ip, self.connected, self.wired, self.join_after, self.joining = "192.168.1.40", False, False, 2, None
+        self.owner, self.provisioned, self.ota_token = True, False, None
+        self.fingerprint, self.ota_fingerprint = SILVERING_PRINT, None
+        self.forwards: dict[int, int] = {}
+        self.calls: list[tuple] = []
+        self.token_file = folder / "ota.json"
+        self.bootstrap_file = folder / "bootstrap.txt"
+        self.bootstrap_file.write_text("b" * 43 + "\n", encoding="utf-8")
+        self.provisions = 0
+
+    # USB
+    def firmware(self):
+        return self.firmware_kind
+
+    def boot_id(self):
+        return self.boot
+
+    def prop(self, name):
+        assert name == "ro.build.fingerprint"
+        return self.fingerprint
+
+    def forward(self, remote):
+        local = 40000 + remote
+        self.forwards[local] = remote
+        return local
+
+    def unforward(self, local):
+        del self.forwards[local]
+
+    # The network and the forwards
+    def call(self, host, port, method, path, token=None, payload=None):
+        self.calls.append((host, port, method, path, payload))
+        if host == "127.0.0.1" and port in self.forwards:
+            remote, loopback = self.forwards[port], True
+        elif host == self.ip and (self.connected or self.wired):
+            remote, loopback = port, False
+        else:
+            raise ConnectionRefusedError(f"nothing answers at {host}:{port}")
+        if remote == install.OTA_PORT:
+            assert loopback and (method, path) == ("GET", "/api/v1/bootstrap")
+            return 200, {"deviceOwner": self.owner, "provisioned": self.provisioned}
+        if (method, path) == ("POST", "/api/v1/pair"):
+            if payload["code"] != self.code:
+                return 401, {"reason": "wrong-code"}
+            token = f"token{len(self.tokens)}" + "x" * 38
+            self.tokens.add(token)
+            return 200, {"token": token, "clientId": "c1", "clientName": payload["name"]}
+        if (method, path) in {("GET", "/api/v1/status"), ("GET", "/api/v1/health")} and loopback:
+            pass
+        elif token not in self.tokens:
+            return 401, {"error": "Authentication required"}
+        if (method, path) == ("GET", "/api/v1/clients"):
+            return 200, {"clients": []}
+        if (method, path) == ("GET", "/api/v1/status"):
+            if self.joining is not None and not self.connected:
+                self.joining -= 1
+                self.connected = self.joining <= 0
+            wifi = {"connected": True, "ipAddress": self.ip, "ssid": "Home"} if self.connected else {"connected": False}
+            return 200, {"wifi": wifi}
+        if (method, path) == ("POST", "/api/v1/wifi/configure"):
+            self.joining = self.join_after
+            return 202, {"accepted": True, "message": "Saved", "ipAddress": None}
+        if (method, path) == ("GET", "/api/v1/health"):
+            return 200, {"device": {"bootId": self.network_boot or self.boot}}
+        if (method, path) == ("POST", "/api/v1/pair/window"):
+            return 200, {"code": "654321", "expiresInSeconds": 300}
+        raise AssertionError(f"unexpected {method} {path}")
+
+    # The supervisor, as PairOta reaches it
+    def provision(self, host):
+        assert self.owner and not self.provisioned
+        if self.bootstrap_file.read_text(encoding="utf-8").strip() != "b" * 43:
+            raise PairRefused('OTA provisioning failed (401): {"error":"OTA bootstrap authentication is unavailable"}')
+        self.provisions += 1
+        self.provisioned, self.ota_token = True, "o" * 43
+        self.token_file.write_text(json.dumps({"host": host, "port": 8791, "token": self.ota_token}), encoding="utf-8")
+        return {"provisioned": True, "host": host}
+
+    def status(self, host, port, token):
+        if host != self.ip and host != "127.0.0.1":
+            raise ConnectionRefusedError(host)
+        if token != self.ota_token:
+            raise PairRefused("OTA request failed (401): bad signature")
+        return {"deviceOwner": True, "firmwareSupported": True, "updaterVersion": "1.4.1", "state": "idle",
+                "deviceFingerprint": self.ota_fingerprint or self.fingerprint,
+                "health": {"device": {"bootId": self.boot}}}
+
+    @staticmethod
+    def refused(error):
+        return isinstance(error, PairRefused)
+
+
+class Pair(unittest.TestCase):
+    """Guide stage 12 after `owner`, against PairUnit."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        self.unit = PairUnit(self.folder)
+        self.mirror = self.folder / "mirror.json"
+        self.said: list[str] = []
+        self.clock = FinalClock(self)
+
+    def tick(self, now, seconds=0):
+        pass
+
+    def run_stage(self, **options):
+        options.setdefault("code", self.unit.code)
+        options.setdefault("network", ("Home", "secret passphrase", False))
+        result, code = install.pair_stage(self.unit, self.unit.call, self.unit, self.mirror, clock=self.clock,
+                                          say=self.said.append, stamp="20261209-090000", **options)
+        self.assertEqual({}, self.unit.forwards, "every forward is removed")
+        return result, code
+
+    def sent(self, method, path):
+        return [call for call in self.unit.calls if call[2:4] == (method, path)]
+
+    def test_fresh_unit_is_paired_joined_and_provisioned_and_each_read_back(self):
+        result, code = self.run_stage()
+        self.assertEqual(0, code, result)
+        self.assertEqual({step: install.DONE for step in install.PAIR_STEPS}, result["steps"])
+        saved = json.loads(self.mirror.read_text(encoding="utf-8"))
+        self.assertEqual(("192.168.1.40", 8787), (saved["host"], saved["port"]))
+        self.assertIn(saved["token"], self.unit.tokens)
+        self.assertEqual(1, self.unit.provisions)
+        self.assertEqual({"url": "http://192.168.1.40:8787/", "code": "654321", "minutes": 5}, result["browser"])
+        # The pairing and the network went through the USB forward; the checks after them over the network.
+        self.assertEqual("127.0.0.1", self.sent("POST", "/api/v1/pair")[0][0])
+        self.assertEqual("127.0.0.1", self.sent("POST", "/api/v1/wifi/configure")[0][0])
+        self.assertEqual("192.168.1.40", self.sent("GET", "/api/v1/health")[0][0])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            install.print_pair(result)
+        self.assertNotIn("secret passphrase", output.getvalue() + json.dumps(result) + "".join(self.said))
+
+    def test_a_second_run_changes_nothing_and_check_only_reads(self):
+        self.run_stage()
+        self.unit.calls.clear()
+        result, code = self.run_stage(code=None, network=None)
+        self.assertEqual(0, code, result)
+        self.assertEqual([], result["changes"])
+        self.assertEqual([], self.sent("POST", "/api/v1/pair") + self.sent("POST", "/api/v1/wifi/configure"))
+        self.assertEqual(1, self.unit.provisions)
+        self.unit.calls.clear()
+        result, code = self.run_stage(code=None, network=None, check=True)
+        self.assertEqual(0, code, result)
+        self.assertEqual([], [call for call in self.unit.calls if call[2] != "GET"])
+
+    def test_a_client_file_the_unit_refuses_is_kept_aside_and_replaced(self):
+        self.mirror.write_text(json.dumps({"host": "10.0.0.196", "port": 8787, "token": "old" * 15}), encoding="utf-8")
+        result, code = self.run_stage()
+        self.assertEqual(0, code, result)
+        kept = self.folder / "mirror.json.replaced-20261209-090000"
+        self.assertEqual([str(kept)], result["keptAside"])
+        self.assertEqual("old" * 15, json.loads(kept.read_text(encoding="utf-8"))["token"])
+        self.assertIn(json.loads(self.mirror.read_text(encoding="utf-8"))["token"], self.unit.tokens)
+
+    def test_a_wrong_code_pairs_nothing_and_asks_again(self):
+        result, code = self.run_stage(code="999999")
+        self.assertEqual(4, code)
+        self.assertFalse(self.mirror.exists())
+        self.assertIn("not right", " ".join(result["advice"]))
+        self.assertEqual(4, self.run_stage(code=None, ask_code=lambda: None)[1])
+
+    def test_no_wifi_address_in_time_is_incomplete(self):
+        self.unit.join_after = 10 ** 6
+        result, code = self.run_stage()
+        self.assertEqual(4, code)
+        self.assertEqual(install.TO_DO, result["steps"]["wifi"])
+        self.assertGreaterEqual(self.clock.time, install.WIFI_WAIT)
+        self.assertEqual(0, self.unit.provisions)
+
+    def test_an_address_answering_from_another_boot_stops_before_ota(self):
+        self.unit.network_boot = SECOND_BOOT
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual(install.STOP, result["steps"]["sameUnit"])
+        self.assertEqual(0, self.unit.provisions)
+
+    def test_a_supervisor_holding_a_token_this_computer_lacks_is_not_reprovisioned(self):
+        self.unit.provisioned, self.unit.ota_token = True, "z" * 43
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertIn("recover-token", " ".join(result["advice"]))
+        self.assertEqual(0, self.unit.provisions)
+        self.assertFalse(self.unit.token_file.exists())
+
+    def test_without_the_bootstrap_secret_nothing_is_provisioned(self):
+        self.unit.bootstrap_file.unlink()
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual(0, self.unit.provisions)
+
+    def test_a_secret_the_supervisor_was_not_built_with_stops_rather_than_asking_to_run_again(self):
+        self.unit.bootstrap_file.write_text("c" * 43, encoding="utf-8")
+        result, code = self.run_stage()
+        self.assertEqual(3, code, result)
+        self.assertEqual(install.STOP, result["steps"]["ota"])
+        self.assertIn("--bootstrap-file", " ".join(result["advice"]))
+
+    def test_a_supervisor_naming_another_fingerprint_stops(self):
+        self.unit.ota_fingerprint = SILVERING_PRINT.replace("0123456789ab", "ba9876543210")
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual(install.STOP, result["steps"]["otaStatus"])
+
+    def test_the_factory_image_is_refused_before_anything_is_sent(self):
+        self.unit.firmware_kind = "factory"
+        result, code = self.run_stage()
+        self.assertEqual(3, code)
+        self.assertEqual([], self.unit.calls)
+
+    def test_a_given_address_leaves_wifi_unchecked(self):
+        self.unit.wired = True  # reachable at its address, but Mirror Home reports no Wi-Fi
+        result, code = self.run_stage(address=self.unit.ip, network=None)
+        self.assertEqual(5, code, result)
+        self.assertEqual(install.NOT_CHECKED, result["steps"]["wifi"])
+        self.assertEqual(install.DONE, result["steps"]["otaStatus"])
+        self.assertEqual([], self.sent("POST", "/api/v1/wifi/configure"))
+        self.assertEqual(3, self.run_stage(address="8.8.8.8")[1])
+
+    def test_firmware_is_judged_as_mirrorctl_does(self):
+        properties = {"ro.product.name": "silvering", "ro.product.device": "msm8916_64",
+                      "ro.board.platform": "msm8916", "ro.build.version.release": "6.0.1", "ro.build.id": "MMB29M",
+                      "ro.build.fingerprint": SILVERING_PRINT}
+        usb = install.PairUsb(None, SERIAL)
+        usb.prop = properties.__getitem__
+        self.assertEqual("silvering", usb.firmware())
+        properties["ro.board.platform"] = "imx8mm"
+        self.assertIn("imx8mm", usb.firmware())
+
+
 if __name__ == "__main__":
     unittest.main()
