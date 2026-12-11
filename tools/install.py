@@ -522,6 +522,10 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
         if not isinstance(node, dict) or not isinstance(node.get("properties"), dict):
             stops.append(f"{label(name)} has no readable record, so it cannot be told whose it is")
             continue
+        if node.get("listed") is not True and not node["properties"]:
+            # Wholly unreadable: no evidence either way.
+            notes.append(f"{label(name)} could not be read")
+            continue
         candidates[name] = node
     # A node that could not be listed is recorded as such; that one entry is what "listed" already says.
     unlisted_folders = {f"{root}/{name}" for name, node in candidates.items() if node.get("listed") is not True
@@ -5484,6 +5488,7 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
     if not HARDWARE.fullmatch(hardware):
         return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, [], False
     path = f"/fstab.{hardware}"
+    init_mounts: list[dict] = []
     try:
         found, init_mounts, files, unreadable = init_fstabs(tools, serial)
         fstabs = sorted({fstab for fstab, _ in found})
@@ -5517,7 +5522,8 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
             check_init_mounts(tools, serial, init_mounts)
             body = read_ramdisk_file(tools, serial, path, optional=False)
     except RamdiskUnreadable as error:
-        return None, str(error), properties, mounts, [], True
+        # The rc files' mounts were judged (check_init_mounts) and are judged against the live mounts.
+        return None, str(error), properties, mounts, init_mounts, True
     except StorageStop as stop:
         return None, str(stop), properties, mounts, [], False
     if len(body.encode("utf-8", "surrogateescape")) > MAX_FSTAB:
