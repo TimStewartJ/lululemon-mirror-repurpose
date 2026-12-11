@@ -233,6 +233,12 @@ class ThermalGate(unittest.TestCase):
             self.assertNotIn(secret, shown)
         self.assertEqual(install.exported(old)["msmThermalParameters"], {"enabled": "Y"})
 
+    def test_a_node_reported_wholly_unreadable_is_absent_evidence(self):
+        section = thermal(listed=False, nodes={"soc/qcom,msm-thermal": {"properties": {}, "listed": False}},
+                          unreadable=[{"path": "/proc/device-tree/soc/qcom,msm-thermal",
+                                       "reason": "folder cannot be listed; known properties read by name"}])
+        self.assertEqual(verdict(section, None), install.VERIFIED)
+
     def test_absent_evidence_outside_any_node_read_is_no_stop(self):
         refused = [{"path": "/proc/device-tree/soc", "reason": "Permission denied"},
                    {"path": "/sys/devices/system/cpu/possible", "reason": "Permission denied"}]
@@ -4307,6 +4313,12 @@ class Storage(unittest.TestCase):
         self.refused = {"/init.target.rc"}
         self.assert_stop("/system writable")
         self.files["/init.qcom.rc"] = "import init.qcom.usb.rc\nimport init.target.rc\n"
+        # Every rc file readable, only the fstab not.
+        self.refused = {"/fstab.qcom"}
+        self.files["/init.target.rc"] += "    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n"
+        self.assert_stop("/system writable")
+        self.files["/init.target.rc"] = self.files["/init.target.rc"].replace(
+            "    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n", "")
         # A readable rc file after an unreadable one, and a mount_all read before it.
         self.refused = {"/init.environ.rc"}
         self.files["/init.zygote64_32.rc"] += "on fs\n    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n"
