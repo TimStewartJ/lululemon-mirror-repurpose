@@ -398,8 +398,10 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    every thermal zone for ten minutes with a film playing (stop and power off
    above 90 °C). By hand: sleep and wake, audio, an OTA update of Mirror Home
    and a forced rollback (`ota.ps1 push` of a health-failure build).
-   `adb tcpip 5555` gives Wi-Fi ADB only until the next restart; a lasting way
-   in is still to be chosen.
+10. **Optional private Wi-Fi debugging.** With the owner's consent enroll the
+    trusted computer over USB, then prove a new session after a power cycle
+    with the cable out ([owner guide](../docs/getting-started-silvering.md#private-wi-fi-debugging)).
+    Do not turn on raw TCP ADB. Retain USB as the recovery path.
 
 ## If it does not start
 

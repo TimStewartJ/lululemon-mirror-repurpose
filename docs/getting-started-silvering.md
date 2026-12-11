@@ -631,9 +631,63 @@ By hand, from the paired browser:
   [failure-injection build](ota-updates.md#failure-injection-build) and see
   the supervisor restore the release before it.
 
-`adb tcpip 5555` gives ADB over Wi-Fi until the next restart; Silvering has
-no lasting way in over Wi-Fi yet. Keep stage 11's boot logs with what you
-saw if anything misbehaves.
+Keep stage 11's boot logs with what you saw if anything misbehaves.
+
+### Private Wi-Fi debugging
+
+Optional and **off by default**. This needs a Silvering build with
+`SilveringDebug` and `silvering-session` in `/system`; it cannot be installed
+on factory firmware by updating Mirror Home. Enrollment lasts across boots,
+not the session. It gives one trusted computer Android shell access, including
+reading logs, transferring files and installing apps. It does not give root,
+bootloader access, JDWP, or the ability to recover a unit that cannot boot or
+join Wi-Fi. It does not use `adb tcpip` or change USB debugging.
+
+1. Finish the USB checks above. Use the **same computer and OS account** you
+   plan to debug from (you can remote into it later). It needs Python 3.11+,
+   current platform-tools, and OpenSSL for enrollment (Git for Windows includes
+   it). Android must already trust this computer's `~/.android/adbkey.pub` as
+   a saved user key, not a one-time approval. Connect only this Mirror.
+2. With the owner's consent, enroll over USB. Replace `DEVICE_SERIAL` with
+   the USB serial from `adb devices -l` and `MIRROR_IP` with the unit's
+   current private Wi-Fi IPv4 address:
+
+   ```powershell
+   python tools\wifi_adb.py enroll --serial DEVICE_SERIAL
+   python tools\wifi_adb.py connect MIRROR_IP
+   ```
+
+3. Keep `connect` running. In a second terminal use the printed
+   `adb -s 127.0.0.1:PORT shell` command. Check `id` (shell, not root),
+   `getenforce` (Enforcing) and `getprop ro.build.fingerprint` (your build).
+   Exit the shell and press Ctrl-C in the first terminal. The unit caps each
+   session at 15 minutes; request less with `--seconds 60`. One session at a
+   time. Closing the connection does not undo commands already run.
+4. **Prove it before leaving.** Power off, disconnect USB and power on. Wait
+   for Android and Wi-Fi. Run only `connect` again; check the same build, a
+   fresh boot (`cat /proc/sys/kernel/random/boot_id`), and access to logs.
+   Check that raw port 5555 is closed (`Test-NetConnection MIRROR_IP -Port
+   5555` on Windows should report `TcpTestSucceeded: False`). If any check
+   fails, keep USB available. Do not fall back to exposing raw ADB.
+
+While enrolled, a separate system app accepts mutual TLS on the private
+Wi-Fi address, TCP 8792. Only after authentication does it start a shell-UID
+CAF ADB worker with a private socket pair. Android must still have debugging
+enabled and trust the enrolled ADB key, and the host must prove possession
+of that key. Home, the browser, MCP and the updater cannot open a session.
+The PC listens on loopback only; other users of the same computer can use
+its ADB server during a session. Use a trusted LAN and computer, **never
+port-forward** this service, and keep `~/.android/silvering-wifi` and your
+ADB key private and backed up. A DHCP address change needs only the new IP.
+
+To revoke from an open Wi-Fi shell use
+`content call --uri content://dev.mirror.silvering.debug --method revoke`.
+The connection may close before the reply. Verify a new session is refused.
+Or use `python tools\wifi_adb.py revoke --serial DEVICE_SERIAL` over USB.
+To change computers or replace a lost key, revoke and enroll over USB again.
+After a wipe or revocation move the old `silvering-wifi` folder aside; never
+accept a changed device certificate over the network. If Android cannot read
+its saved keys, or the build lacks this component, access fails closed.
 
 ## If it does not start
 

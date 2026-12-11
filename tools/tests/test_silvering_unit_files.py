@@ -457,6 +457,15 @@ class CheckSignersTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("does not map the host's platform key to seinfo platform", err)
 
+    def test_debug_broker_needs_the_platform_identity(self):
+        name = "app/SilveringDebug/SilveringDebug.apk"
+        self.apk(name, self.HOST_RELEASE)
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("SilveringDebug is not signed", err)
+        self.apk(name, self.HOST_PLATFORM)
+        self.assertEqual(self.check()[0], 0)
+
     def test_policy_certificates_in_cert_children_and_package_labels(self):
         host, public = self.HOST_PLATFORM.hex(), self.PUBLIC_TESTKEY.hex()
         # A label for one package does not map the key for every app.

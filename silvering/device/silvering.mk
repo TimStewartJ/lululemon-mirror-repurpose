@@ -9,7 +9,7 @@ PRODUCT_BRAND := mirror
 PRODUCT_MODEL := MIRROR
 PRODUCT_MANUFACTURER := Silvering
 
-PRODUCT_PACKAGES += MirrorHome MirrorUpdater
+PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug
 
 # Platform, shared, media and default apps are signed with the build host's
 # own keys (build.sh makes them once and passes their folder), never AOSP's
