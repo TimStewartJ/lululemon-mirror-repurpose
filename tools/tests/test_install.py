@@ -238,6 +238,9 @@ class ThermalGate(unittest.TestCase):
                           unreadable=[{"path": "/proc/device-tree/soc/qcom,msm-thermal",
                                        "reason": "folder cannot be listed; known properties read by name"}])
         self.assertEqual(verdict(section, None), install.VERIFIED)
+        section["unreadable"].append({"path": "/proc/device-tree/soc/qcom,msm-thermal/compatible",
+                                      "reason": "value not valid; left out"})
+        self.assertEqual(verdict(section, None), install.STOP)
 
     def test_absent_evidence_outside_any_node_read_is_no_stop(self):
         refused = [{"path": "/proc/device-tree/soc", "reason": "Permission denied"},

@@ -522,8 +522,12 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
         if not isinstance(node, dict) or not isinstance(node.get("properties"), dict):
             stops.append(f"{label(name)} has no readable record, so it cannot be told whose it is")
             continue
-        if node.get("listed") is not True and not node["properties"]:
-            # Wholly unreadable: no evidence either way.
+        if node.get("listed") is not True and not node["properties"] and not any(
+                isinstance(entry, dict) and isinstance(entry.get("path"), str)
+                and any(entry["path"].startswith(f"{root}/{name}/") for root in DEVICE_TREES)
+                and "not valid" in str(entry.get("reason", ""))
+                for entry in as_list(thermal.get("unreadable"))):
+            # Wholly unreadable: no evidence either way. A property read but not valid is evidence.
             notes.append(f"{label(name)} could not be read")
             continue
         candidates[name] = node
