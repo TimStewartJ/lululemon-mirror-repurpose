@@ -233,6 +233,18 @@ class ThermalGate(unittest.TestCase):
             self.assertNotIn(secret, shown)
         self.assertEqual(install.exported(old)["msmThermalParameters"], {"enabled": "Y"})
 
+    def test_absent_evidence_outside_any_node_read_is_no_stop(self):
+        refused = [{"path": "/proc/device-tree/soc", "reason": "Permission denied"},
+                   {"path": "/sys/devices/system/cpu/possible", "reason": "Permission denied"}]
+        self.assertEqual(verdict(thermal(nodes={}, unreadable=refused, cpus=None)), install.VERIFIED)
+        self.assertEqual(verdict(thermal(THROTTLING, cpus=None)), install.STOP)
+
+    def test_a_failure_line_that_may_identify_the_unit_still_stops(self):
+        result = install.evaluate_thermal(thermal(THROTTLING), LOG + [
+            "[ 1.4] msm_thermal: failed to register limits for serial=UNIT-7K4M"])
+        self.assertEqual(result["verdict"], install.STOP)
+        self.assertNotIn("UNIT-7K4M", repr(result))
+
     def test_cpu_lists(self):
         self.assertEqual(install.parse_cpu_list("0-3"), {0, 1, 2, 3})
         self.assertEqual(install.parse_cpu_list("0,2-3\n"), {0, 2, 3})
@@ -381,11 +393,15 @@ class OverAdb(unittest.TestCase):
         self.assertEqual(verdict(numbers), install.STOP)
         install.exported(numbers)
 
-    def test_a_kernel_log_without_its_status_is_refused_without_repeating_it(self):
-        tools, _ = self.unit({"dmesg": (0, "[ 0.0] androidboot.serialno=UNIT-7K4M\n", "")})
-        with self.assertRaises(RuntimeError) as raised:
-            install.read_thermal_over_adb(tools, SERIAL)
-        self.assertNotIn("UNIT-7K4M", str(raised.exception))
+    def test_a_kernel_log_that_cannot_be_read_is_absent_evidence_and_not_repeated(self):
+        for answer in ((0, "[ 0.0] androidboot.serialno=UNIT-7K4M\n", ""),
+                       (0, f"dmesg: klogctl: Permission denied\n{install.STATUS_MARKER}1\n", "")):
+            with self.subTest(answer=answer):
+                tools, _ = self.unit({"dmesg": answer})
+                read, log = install.read_thermal_over_adb(tools, SERIAL)
+                self.assertIsNone(log)
+                self.assertNotIn("UNIT-7K4M", repr(read))
+                self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.VERIFIED)
 
     def test_od_output_that_is_not_byte_pairs_is_refused(self):
         for dump in (" 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n*\n", " 0 0000078\n"):
@@ -4270,9 +4286,25 @@ class Storage(unittest.TestCase):
                 self.refused = refused
                 result, code = self.stage()
                 self.assertEqual(0, code, result)
-                self.assertIn("could not be read", result["values"]["fstab"])
+                if "/fstab.qcom" in refused:
+                    self.assertIn("could not be read", result["values"]["fstab"])
         self.mounts = UNIT_MOUNTS.replace("/dev/block/bootdevice/by-name/system /system", "/dev/block/dm-0 /system")
         self.assert_stop("dm-")
+
+    def test_what_can_be_read_is_still_judged_when_a_ramdisk_file_cannot_be(self):
+        # A bad mount in an rc file read before an unreadable one.
+        self.files["/init.qcom.rc"] += "on fs\n    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n"
+        self.refused = {"/init.target.rc"}
+        self.assert_stop("/system writable")
+        self.files["/init.qcom.rc"] = "import init.qcom.usb.rc\nimport init.target.rc\n"
+        # The fstab vold reads, readable although /init.rc is not.
+        self.refused = {"/init.rc"}
+        self.fstab = CAF_FSTAB.replace("ro,barrier=1,discard                                wait",
+                                       "ro,barrier=1,discard                                wait,verify")
+        self.assert_stop("verify")
+        self.fstab = CAF_FSTAB
+        result, code = self.stage()
+        self.assertEqual(0, code, result)
 
     def test_the_fstab_is_the_one_init_mounts_and_vold_reads(self):
         target = self.files["/init.target.rc"]
