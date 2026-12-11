@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.mirror.silvering.debug" android:sharedUserId="android.uid.shell">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="23" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_LOGS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <application android:label="Silvering Wi-Fi debugging" android:allowBackup="false">
+        <provider android:name=".Enrollment" android:authorities="dev.mirror.silvering.debug"
+            android:exported="false" />
+        <receiver android:name=".Broker$Boot" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".Broker" android:exported="false" />
+    </application>
+</manifest>

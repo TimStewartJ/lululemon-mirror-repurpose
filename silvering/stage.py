@@ -265,6 +265,9 @@ def check_signers(system, public_dir, platform_pem, signers_in):
         fail("apps refused:\n  " + "\n  ".join(sorted(refused)))
     if signers.get("framework/framework-res.apk") != set([platform_sha]):
         fail("framework/framework-res.apk is not signed with the host's platform key")
+    debug = signers.get("app/SilveringDebug/SilveringDebug.apk")
+    if debug is not None and debug != set([platform_sha]):
+        fail("SilveringDebug is not signed with the host's platform key")
     # The OTA supervisor updates only a Mirror Home signed exactly as it is
     # (android/ota-updater ApkInspector): as Android 6 verifies them, here.
     home = signers.get("app/MirrorHome/MirrorHome.apk")

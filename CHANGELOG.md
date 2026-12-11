@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Silvering: optional [private Wi-Fi debugging](docs/getting-started-silvering.md#private-wi-fi-debugging).
+  Enroll one Android-authorized computer over USB with `tools/wifi_adb.py`;
+  it can open encrypted, time-limited ADB sessions again after boot. Off by
+  default, independent of Mirror Home and OTA. No factory firmware support.
+
 - The installer's `copy` stage (`tools/install.py copy --mirror CONFIG --to
   <folder>`) copies the board's own files for the Silvering build over Wi-Fi
   through Mirror Home, reading only and going straight to the unit (no
