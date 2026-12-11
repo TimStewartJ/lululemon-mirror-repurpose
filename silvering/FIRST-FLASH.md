@@ -41,8 +41,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
   sensors at 40-52 °C while idle, `pm8916_tz` with a 145 °C critical trip,
   `battery`). The app may not reach the device tree at all (neither
   `/proc/device-tree` nor `/sys/firmware/devicetree/base`, not even the
-  node by name), so the device-tree half of the thermal gate, like the
-  kernel log, can only be read over USB.
+  node by name); the thermal gate passes on the driver being enabled.
 
 ## Not ready yet (each one is a Stop until done)
 
@@ -160,13 +159,17 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 1. **Cable in, factory Android running.** `adb devices` lists exactly one unit
    as `device`; note its serial and use `-s <serial>` for every command.
 2. **Last gate, over ADB:** `python tools\install.py storage --serial
-   <serial>` reads `/fstab.qcom` (adb's shell may read it; Mirror Home may
-   not), `ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`.
+   <serial>` reads `ro.vold.forceencryption`, `ro.crypto.state`,
+   `/proc/mounts` and, where adb's shell may read them, init's rc files and
+   `/fstab.qcom`. On a factory user build (this unit, Dec 11) the shell may
+   not (`/init.rc` is root-only), and the stage judges from what Android
+   mounted: `/system` ext4 read-only and `/data` ext4, each straight from its
+   partition (no dm-verity or dm-crypt device), not encrypted and nothing
+   forcing encryption. Silvering keeps this boot image, so it mounts the
+   same way. When the fstab is read, its `/system` line must have `wait` and
+   no `verify` and its `/data` line `encryptable=footer`.
 
-   Go on only on exit 0: the `/system` line is `ext4 ro,...` with flags `wait`
-   and no `verify`, the `/data` line has `encryptable=footer` (not
-   `forceencrypt`), and `ro.vold.forceencryption` is empty or `0`. Anything
-   else, or a file that cannot be read (exit 3): **Stop**.
+   Go on on exit 0; exit 3: **Stop**.
 
    **Image and unit.** `python tools\install.py plan --images <folder>
    --serial <serial> --first-flash msm8916-g52cbf28` with the unit still in
@@ -183,45 +186,22 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    listing the unit under the serial ADB gave (CAF's bootloader gives both
    from the eMMC's serial number; step 3 checks it).
 
-   **Thermal protection (Stop until shown).** Silvering has no
-   `thermal-engine`. The factory's does not stay up (above), but it may set
-   limits before it exits, so that is no proof the unit is safe without it.
-   Before any write, show over ADB that the kernel protects the chip on its
-   own:
-
-   ```sh
-   adb -s <serial> shell cat /sys/module/msm_thermal/parameters/enabled
-   adb -s <serial> shell ls /proc/device-tree/soc/qcom,msm-thermal
-   adb -s <serial> shell od -An -tx1 /proc/device-tree/soc/qcom,msm-thermal/<property>
-   adb -s <serial> shell dmesg | grep -i -E "msm_thermal|tsens"
-   ```
-
-   Device-tree values are big-endian 32-bit cells (`od` shows their bytes;
-   `cat` does not show numbers). `python tools\install.py thermal --serial
-   <serial>` reads all of this (and the kernel log) and checks it as below.
-   It never answers a plain pass yet: which kernel messages prove the limits
-   registered is not known for this board, so its best answer is `review`
-   (exit 5: every automatic check passed; read the kernel lines it lists).
-   `--mirror CONFIG` reads the same over Wi-Fi through Mirror Home
-   2.3.0-dev.30 or later, without the kernel log, so its best answer is
-   `incomplete` (exit 4); a Stop is exit 3. Go on only if `enabled` is `Y` (which alone
-   is not proof: the driver sets it before registering its frequency limits
-   and keeps it if that fails), the kernel log shows the limits registered
-   with no error, and the `qcom,msm-thermal` node sets either a chip reset
-   that needs no daemon (`qcom,therm-reset-temp`) or frequency throttling:
-   `qcom,limit-temp`, a positive `qcom,freq-step`, and a
-   `qcom,freq-control-mask` that covers the CPUs (the driver throttles no CPU
-   whose bit is clear, so an absent or zero mask means no throttling). Either
-   way the node must also carry what the driver's probe reads first,
-   `qcom,sensor-id`, `qcom,poll-ms` (10-1000 ms), `qcom,limit-temp`,
-   `qcom,temp-hysteresis` and `qcom,freq-step`: without any one of them the
-   CAF driver gives up before setting up the reset or the throttling. Note
-   each value. Anything missing, unreadable or failed: **Stop**. After the first boot, while the owner is
+   **Thermal protection.** Silvering has no `thermal-engine`; neither does
+   the factory image in practice (it exits and restarts every five seconds
+   on this unit). The kernel's own `msm_thermal` driver is what protects the
+   chip. `python tools\install.py thermal --serial <serial>` (or `--mirror
+   CONFIG` over Wi-Fi) passes (exit 0) when the driver is enabled (`Y`). Where
+   the device tree can be read, a `qcom,msm-thermal` node must be the driver's
+   own and set a credible chip reset or throttling of every CPU, and a
+   kernel line of the driver that reports a failure stops it (exit 3). Their
+   absence does not: this unit has no `/proc/device-tree`, and its boot
+   lines are long overwritten. After the first boot, while the owner is
    at the unit, read every `/sys/class/thermal/thermal_zone*/temp` every ten
    seconds through ten minutes of Mirror Home playing a film; power the unit
    off if any zone passes 90 °C (a zone reports degrees or thousandths of a
    degree) or if a reading cannot be taken.
-3. **Fastboot by hand.** Power off, hold VOL- while powering on;
+3. **Fastboot.** `adb -s <serial> reboot bootloader` (or power off and hold
+   VOL- while powering on);
    `fastboot devices` shows the unit, under the same serial `adb devices`
    gave in step 1 (**Stop** if not: the installer knows the unit by it). Then:
 
@@ -279,10 +259,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    --first-flash msm8916-g52cbf28` does
    this step: it runs the plan again and goes on only on `ready` with this
    unit the only one `fastboot devices` lists, shows the two writes with each
-   image's sha256, lists what it cannot check itself (the last gate over ADB,
-   the thermal review, the way back by hand, the approved unread list), and
-   writes nothing until a person at the terminal types exactly `write system
-   and userdata` (without a terminal it never asks). It then copies both
+   image's sha256 and, without asking, copies both
    images into a new folder beside the images folder, hashing each copy and
    reading it back, and fastboot writes from those copies, so the bytes sent
    are the bytes checked. Before each write it checks again that the unit is

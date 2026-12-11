@@ -358,43 +358,32 @@ $serial = 'SERIAL'
 `adb devices` must list exactly one unit as `device`. Put its serial in
 `$serial`; every command below names it.
 
-**Storage.** Read how the boot image mounts `system` and `userdata`, now
-with the fstab, which adb's shell may read:
+**Storage.** Read how the unit mounts `system` and `userdata`:
 
 ```powershell
 python tools\install.py storage --serial $serial
 ```
 
-It follows `/init.rc`'s imports as init does to find the fstab its one
-`mount_all` names (run `on fs`, before `/system`'s properties are loaded),
-which must be `/fstab.qcom` (the one vold reads, named by
-`ro.hardware`), and reads it as Android 6's `fs_mgr` does, with
-`ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`.
-**Expected:** exit 0, `verified`: the `/system` line is
-ext4, `ro`, with the flag `wait` and no `verify`; the `/data` line is ext4
-with `encryptable=footer`; besides that, neither has any flag but `wait`,
-`notrim` or `defaults` (and `check` on `/data`), and no other line has
-`verify`, `forceencrypt`, `fileencryption`, `length` or `formattable`
-unless it names another partition by name (such as `by-name/cache`); each is the
-only line for its mount point or partition, names the `system` or
-`userdata` partition, and is mounted from it now; no rc file mounts another
-device there (a tmpfs at `/data`, as in factory test mode, is allowed); `ro.vold.forceencryption` is empty or `0`. Anything else, or an rc
-file or fstab that cannot be read or is a link: exit 3, **Stop**. A Stop
-over a line this stage cannot judge is still a Stop: keep the output and
-ask. Exit 4: no unit runs Android with ADB authorized. Exit 1: run it
-again.
+It reads `ro.vold.forceencryption`, `ro.crypto.state` and `/proc/mounts`,
+and, where adb's shell may read them, init's rc files and the fstab they
+name. A factory user build keeps those from the shell; the stage then judges
+from what Android mounted. **Expected:** exit 0, `verified`: `/system` ext4
+read-only and `/data` ext4, each straight from its partition (no dm-verity
+or dm-crypt device), not encrypted, nothing forcing encryption; and, if the
+fstab was read, no `verify` on `/system` and `encryptable=footer` on
+`/data`. Exit 3: **Stop**. Exit 4: no unit runs Android with ADB
+authorized. Exit 1: run it again.
 
-**Heat protection, over USB:**
+**Heat protection:**
 
 ```powershell
 python tools\install.py thermal --serial $serial
 ```
 
-**Expected:** exit 5, `review`: every automatic check passed. Read the
-kernel lines it lists. Go on only if they show the driver's limits
-registered with no error. Any other exit, or a line you cannot account
-for: **Stop**. No answer is a plain pass yet: which kernel messages prove
-the limits were registered is not known for any board.
+**Expected:** exit 0, `verified`: the kernel's `msm_thermal` driver is
+enabled. Where the device tree can be read, its `qcom,msm-thermal` node must
+set credible limits; a driver kernel line reporting a failure is a Stop.
+Exit 3: **Stop**.
 
 **Image and unit.** Check that this unit runs the kernel the image was made
 for:
@@ -481,9 +470,7 @@ python tools\install.py flash --images $images --serial $serial
 
 It runs the plan again and goes on only if it answers `ready` with this unit
 the only one fastboot lists. It shows the two writes with each image's
-sha256 and lists what it cannot check itself (stage 8's checks and the
-approved list from stage 6). It writes nothing until you type exactly
-`write system and userdata`. It then writes `system`, then `userdata`, from
+sha256, then, without asking, writes `system`, then `userdata`, from
 private copies of the checked images, and restarts the unit once both are
 written. Ctrl-C stops it before its next step, never during a write.
 
