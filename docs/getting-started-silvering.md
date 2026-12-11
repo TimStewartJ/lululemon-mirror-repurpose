@@ -220,7 +220,13 @@ later builds reuse it. Back it up privately: setting up OTA after the flash
 (stage 12) needs the one your image's supervisor was built with. The
 supervisor must be 1.4.1 or later; older ones refuse updates on Silvering.
 The build stage takes both apps from where these commands leave them
-(`--mirror-home` and `--updater` name others).
+(`--mirror-home` and `--updater` name others). **Run `build-supervisor`
+after `tools/check.py`**: the tests leave a release APK built with a
+placeholder instead of your setup secret.
+
+If you keep the secret elsewhere, use `.\tools\ota.ps1 --bootstrap-file FILE build-supervisor`
+and give the same `--bootstrap-file FILE` to both `install.py build` commands
+and to `install.py pair` in stage 12. `FILE` is a path, not the secret.
 
 ## 6. Build the image
 
@@ -235,7 +241,14 @@ the unit's Wi-Fi module (`/system/lib/modules/wlan.ko`) was built for, which
 names the board profile (`PROFILE`); a kernel no profile names is a Stop.
 It checks that the apps are Mirror Home and the OTA supervisor 1.4.1 or
 later, both signed with the same key, with the Android SDK's `aapt` and
-`apksigner`. On the build host it checks the checkout (at this commit, with
+`apksigner`. Before contacting the build host, it uses the SDK's `dexdump`
+to check that the supervisor accepts the setup secret in your local file.
+A missing file, wrong secret or unrecognized check is a Stop (exit 3) for
+both builds. Restore the right file or rebuild the supervisor with it;
+do not delete or replace the secret to fix an APK. The secret file is
+neither changed nor uploaded. Only its hash is in the APK.
+
+On the build host it checks the checkout (at this commit, with
 its manifest, `sync.sh` and `userdata.sh` as committed) and makes the
 private folder
 `~/silvering/units/PROFILE`, which, like `~/silvering`, only you may read,

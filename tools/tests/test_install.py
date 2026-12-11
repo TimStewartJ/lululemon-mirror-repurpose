@@ -2770,10 +2770,21 @@ class Copy(unittest.TestCase):
                     self.assertEqual(install.main(["copy", "--mirror", str(config), "--to", str(self.folder)]), code)
 
 
+BUILD_TOKEN = b"x" * 43
+BUILD_DIGEST = hashlib.sha256(BUILD_TOKEN).hexdigest()
+BOOTSTRAP_CHECK = f"""\
+0078a8:                      |[0078a8] dev.mirror.repurpose.updater.OtaAuthenticator.requireBootstrapToken:(Ljava/lang/String;)V
+0078b8: 1a00 3e00            |0000: const-string v0, "{BUILD_DIGEST}" // string@003e
+0078bc: 7120 a800 0100       |0002: invoke-static {{v1, v0}}, Ldev/mirror/repurpose/updater/OtaAuthenticator;.bootstrapTokenMatches:(Ljava/lang/String;Ljava/lang/String;)Z // method@00a8
+"""
+
+
 def apk(name="app") -> bytes:
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr(zipfile.ZipInfo("AndroidManifest.xml", date_time=(2026, 1, 1, 0, 0, 0)), name)
+        if name == "MirrorUpdater.apk":
+            archive.writestr(zipfile.ZipInfo("classes.dex"), b"test code")
     return stream.getvalue()
 
 
@@ -2808,6 +2819,9 @@ def use_apps(test: unittest.TestCase) -> dict:
                                           side_effect=lambda path: APP_IDENTITIES[pathlib.Path(path).read_bytes()])
     identity.start()
     test.addCleanup(identity.stop)
+    test.bootstrap = base / "bootstrap.txt"
+    test.bootstrap.write_bytes(BUILD_TOKEN + b"\r\n")
+    test.disassemble = test.enterContext(unittest.mock.patch("dex_guard.disassemble", return_value=BOOTSTRAP_CHECK))
     return apps
 
 
@@ -2839,7 +2853,53 @@ class Build(unittest.TestCase):
 
     def build(self, approved=None):
         return install.build_image(self.folder, self.run_script, self.send, "~/silvering", "~/mirror-repurpose",
-                                   self.apps, approved, lambda line: None)
+                                   self.apps, self.bootstrap, approved, lambda line: None)
+
+    def test_only_the_digests_use_in_the_staged_supervisor_counts(self):
+        approved = self.folder / install.APPROVED
+        approved.write_text("/system/bin/qseecomd\n/system/etc/wifi/macaddr.conf\n")
+        placeholder = BOOTSTRAP_CHECK.replace(BUILD_DIGEST, "a" * 64) + BUILD_DIGEST
+        for mode in (None, approved):
+            for code in (placeholder, BOOTSTRAP_CHECK.replace("requireBootstrapToken", "unused"),
+                         BOOTSTRAP_CHECK.replace("{v1, v0}", "{v0, v1}"), BOOTSTRAP_CHECK * 2, ""):
+                with self.subTest(approved=bool(mode), code=code):
+                    self.disassemble.return_value = code
+                    result = self.build(mode)
+                    self.assertEqual((result["verdict"], self.runs, self.sent), (install.STOP, [], []))
+                    self.assertIn("build-supervisor", result["problem"])
+                    self.assertNotIn(BUILD_DIGEST, json.dumps(result))
+                    self.assertNotIn(BUILD_TOKEN.decode(), json.dumps(result))
+        path, = self.disassemble.call_args.args
+        self.assertEqual((path.parent.parent, path.name), (self.folder, "MirrorUpdater.apk"))
+        self.disassemble.side_effect = RuntimeError(BUILD_DIGEST)
+        problem = self.build()["problem"]
+        self.assertIn("dexdump", problem)
+        self.assertNotIn(BUILD_DIGEST, problem)
+        self.assertEqual(self.runs, [])
+
+    def test_secret_must_already_exist_and_be_usable_by_pair(self):
+        self.bootstrap.unlink()
+        self.assertEqual(self.build()["verdict"], install.STOP)
+        self.assertFalse(self.bootstrap.exists())
+        for data in (b"", b"?" * 39, b"?" * 129, b"\xff", BUILD_TOKEN + b"\nsecond", b"y" * 43):
+            with self.subTest(data=data):
+                self.bootstrap.write_bytes(data)
+                self.assertEqual(self.build()["verdict"], install.STOP)
+                self.assertEqual(self.bootstrap.read_bytes(), data)
+        self.bootstrap = self.folder / install.PROPOSED
+        self.bootstrap.write_bytes(BUILD_TOKEN)
+        self.assertEqual(self.build()["verdict"], install.STOP)
+        self.assertEqual((self.runs, self.sent), ([], []))
+
+    def test_a_changed_bootstrap_file_stops_the_build_before_naming_an_image(self):
+        def send(paths, target):
+            self.bootstrap.write_bytes(b"y" * 43)
+            return 0
+
+        with unittest.mock.patch.object(self, "send", side_effect=send):
+            result = self.build()
+        self.assertEqual((result["verdict"], result["image"]), (install.STOP, None))
+        self.assertIn("changed during", result["problem"])
 
     def test_a_test_build_sends_everything_under_the_names_the_build_takes_and_names_its_image(self):
         result = self.build()
@@ -3009,6 +3069,7 @@ class Build(unittest.TestCase):
         self.assertIn("not an absolute path", result["problem"])
 
     def test_the_stage_saves_the_test_builds_list_and_answers_with_its_exit_codes(self):
+        self.enterContext(unittest.mock.patch.object(install, "DEFAULT_BOOTSTRAP", self.bootstrap))
         arguments = ["build", "--host", "builder", "--unit", str(self.folder),
                      "--mirror-home", str(self.apps["MirrorHome.apk"]), "--updater", str(self.apps["MirrorUpdater.apk"])]
         with unittest.mock.patch.object(install, "ssh_runner", return_value=self.run_script), \
@@ -3036,6 +3097,7 @@ class Build(unittest.TestCase):
         approved = self.folder / install.APPROVED
         approved.write_text("/system/bin/qseecomd\n/system/etc/wifi/macaddr.conf\n")
         arguments = ["build", "--host", "builder", "--unit", str(self.folder),
+                     "--bootstrap-file", str(self.bootstrap),
                      "--mirror-home", str(self.apps["MirrorHome.apk"]), "--updater", str(self.apps["MirrorUpdater.apk"])]
         with unittest.mock.patch.object(install, "ssh_runner", return_value=self.run_script), \
                 unittest.mock.patch.object(install, "scp_sender", return_value=self.send), \
@@ -3124,7 +3186,7 @@ class BuildHost(unittest.TestCase):
     def build(self, approved=None, send=None):
         return install.build_image(self.unit, install.ssh_runner("ssh", "host", self.shown.append),
                                    send or install.scp_sender("scp", "host"), str(self.root), str(self.checkout),
-                                   self.apps, approved, lambda line: None)
+                                   self.apps, self.bootstrap, approved, lambda line: None)
 
     def seen(self):
         return dict(line.split("=", 1) for line in (self.root / "seen").read_text().splitlines()

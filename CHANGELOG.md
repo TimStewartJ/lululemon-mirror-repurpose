@@ -26,6 +26,11 @@
   4 of the Silvering guide the copy is now one command; moving it to the
   build host is still `scp`, `sha256sum -c` and `tar`.
 
+- `tools/install.py build` now stops before SSH if the OTA supervisor does
+  not match the local setup secret needed by `pair`. This catches the
+  placeholder APK left by `tools/check.py`. Test and approved builds both
+  take `--bootstrap-file FILE`; the file stays on the flashing computer.
+
 - The installer's `verify` stage (`tools/install.py verify --images <folder>
   --serial <serial>`) checks, after the first boot and over ADB only, that
   the unit's `/system` is `system.img` as written: every entry's inode,

@@ -74,6 +74,12 @@ def main() -> None:
             "--no-daemon",
         ]
     )
+    # Keep the installer's bootstrap check in step with the compiled supervisor and SDK disassembler.
+    import install
+    supervisors = list(install.DEFAULT_APPS["MirrorUpdater.apk"].parent.glob("*.apk"))
+    if len(supervisors) != 1 or install.supervisor_bootstrap_hash(supervisors[0]) != DUMMY_CERTIFICATE:
+        raise SystemExit("Could not verify the placeholder bootstrap hash in the release supervisor")
+    print("Verified placeholder bootstrap hash. Run build-supervisor again before building a Silvering image.")
     # What R8 wrote for the release build, which no emulator run of the debug build would show.
     releases = sorted((REPO / "android" / "mirror-home" / "build" / "outputs" / "apk" / "release").glob("*.apk"))
     if not releases:

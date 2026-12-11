@@ -34,7 +34,9 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               an image from the unit's copies (``--unit FOLDER``, the folder
               `copy` wrote, checked against its SHA256SUMS again) and the apps
               (guide stage 6). The board profile is the one naming the kernel
-              the copy's own Wi-Fi module was built for. The build host's
+              the copy's own Wi-Fi module was built for. The supervisor must
+              match the local OTA bootstrap secret (``--bootstrap-file FILE``)
+              before the build host is contacted. The build host's
               checkout must be at this checkout's commit with silvering/ as
               committed. Only files the build host lacks are sent (scp), into
               the unit's private folder there; each must arrive with this
@@ -287,6 +289,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -1186,6 +1189,7 @@ def command_copy(arguments: argparse.Namespace) -> int:
 BUILT = "built"
 BUILD_EXIT = {BUILT: 0, AGAIN: 1, STOP: 3}
 REPOSITORY = SILVERING.parent
+DEFAULT_BOOTSTRAP = REPOSITORY / ".secrets" / "mirror-ota-bootstrap.txt"
 # The apps the image carries, by the names silvering/build.sh takes them under, as stage 5 builds them, with
 # the package each must be and the oldest version that works on Silvering (None: any).
 DEFAULT_APPS = {
@@ -1552,6 +1556,54 @@ def checked_app(name: str, path: pathlib.Path, shown: pathlib.Path) -> tuple[str
     return signers
 
 
+def local_bootstrap_hash(path: pathlib.Path) -> str:
+    """Hash the same trimmed token as otactl, but never make a new one if it is missing."""
+    try:
+        if not path.is_file():
+            raise BuildStop("missing OTA bootstrap file: restore the secret from stage 5 or name it with "
+                            "--bootstrap-file")
+        with path.open("rb") as stream:
+            data = stream.read(4097)
+        token = data.decode("utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        raise BuildStop("cannot read the OTA bootstrap file: check --bootstrap-file (stage 5)") from None
+    # otactl sends it as an HTTP header; OtaAuthenticator accepts at most 128 characters.
+    if len(data) > 4096 or not re.fullmatch(r"[ -~]{40,128}", token):
+        raise BuildStop("invalid OTA bootstrap file: use the secret from build-supervisor (stage 5)")
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def supervisor_bootstrap_hash(apk: pathlib.Path) -> str:
+    """Read the digest actually passed to bootstrapTokenMatches, not just a string elsewhere in the APK.
+
+    The supervisor is not minified. javac inlines BuildConfig.BOOTSTRAP_TOKEN_SHA256. Accept only the
+    known call shape; tools/check.py checks it against a fresh release without needing the owner's secret.
+    """
+    import dex_guard
+
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            dex = [e for e in archive.infolist() if re.fullmatch(r"classes\d*\.dex", e.filename)]
+            if len(dex) != 1 or dex[0].filename != "classes.dex" or dex[0].file_size > 4 << 20:
+                raise BuildStop("unexpected OTA supervisor code: rebuild with build-supervisor (stage 5)")
+        lines = dex_guard.disassemble(apk).splitlines()
+    except (RuntimeError, OSError, zipfile.BadZipFile, zlib.error, EOFError):
+        # Do not include tool output: even a failed disassembly can contain the digest.
+        raise BuildStop("cannot inspect the OTA bootstrap check: verify the supervisor APK and the Android "
+                        "SDK's dexdump (stage 5)") from None
+
+    method = "] dev.mirror.repurpose.updater.OtaAuthenticator.requireBootstrapToken:(Ljava/lang/String;)V"
+    starts = [i for i, line in enumerate(lines) if line.rstrip().endswith(method)]
+    if len(starts) == 1 and starts[0] + 2 < len(lines):
+        load = re.search(r'\|0000: const-string (v\d+), "([0-9a-f]{64})" //', lines[starts[0] + 1])
+        call = re.search(r"\|0002: invoke-static \{(v\d+), (v\d+)\}, Ldev/mirror/repurpose/updater/"
+                         r"OtaAuthenticator;\.bootstrapTokenMatches:\(Ljava/lang/String;Ljava/lang/String;\)Z //",
+                         lines[starts[0] + 2])
+        if load and call and call[1] != call[2] and call[2] == load[1]:
+            return load[2]
+    raise BuildStop("unrecognized OTA bootstrap check: rebuild with build-supervisor from this checkout (stage 5)")
+
+
 def read_list(path: pathlib.Path) -> list[str]:
     """The paths of an approved list (one per line; blank lines and lines starting with # are left out), as
     silvering/unit-files.py reads one."""
@@ -1596,7 +1648,7 @@ def host_answer(code: int, marks: list[tuple[str, str]], what: str) -> None:
 
 
 def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, checkout: str,
-                apps: dict[str, pathlib.Path], approved: pathlib.Path | None,
+                apps: dict[str, pathlib.Path], bootstrap: pathlib.Path, approved: pathlib.Path | None,
                 progress: Callable[[str], None]) -> dict:
     """Sends the unit's copies, the apps and any approved list to the build host (only what it does not
     hold already), and builds an image there: a test image (every unread file allowed, never to be written)
@@ -1617,6 +1669,10 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
         if os.name != "nt" and folder.stat().st_mode & 0o077:
             raise BuildStop(f"others may read {folder}; make it private (chmod 700) and copy the board's files "
                             "again, since others may have read them")
+        outputs = [folder / name for name in (COPY_LOCK, PROPOSED, IMAGE_RECORD, IMAGE_RECORD + ".part")]
+        if bootstrap.resolve() in {path.resolve() for path in outputs} or (
+                approved is not None and approved.is_file() and bootstrap.is_file() and approved.samefile(bootstrap)):
+            raise BuildStop("--bootstrap-file must be separate from the build's outputs and --approved list")
         holder = (folder / COPY_LOCK).open("a+b")
         try:
             lock(holder)
@@ -1660,6 +1716,11 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
                 raise BuildStop("Mirror Home and the OTA supervisor are signed with different keys, and the "
                                 "supervisor updates only a Mirror Home signed as it is: build both with your "
                                 "release key (stage 5)")
+            expected = local_bootstrap_hash(bootstrap)
+            if supervisor_bootstrap_hash(files["MirrorUpdater.apk"]) != expected:
+                raise BuildStop("the OTA supervisor does not match the local bootstrap secret. Check "
+                                "--bootstrap-file and --updater, or rerun build-supervisor (stage 5) after "
+                                "tools/check.py, which builds with a placeholder")
             progress(f"Checking the build host (checkout {checkout} at {commit[:12]}, folder {root})")
             code, marks = run(BUILD_PREPARE, [root, checkout, profile, commit])
             host_answer(code, marks, "be checked")
@@ -1706,6 +1767,8 @@ def build_image(folder: pathlib.Path, run: Runner, send: Sender, root: str, chec
                 raise ValueError
         except (IndexError, ValueError, KeyError, TypeError):
             raise RuntimeError("the build host built an image but did not say which: run again") from None
+        if local_bootstrap_hash(bootstrap) != expected:
+            raise BuildStop("the OTA bootstrap secret changed during the build: do not write this image")
         result.update(image=image, folder=built["folder"], sha256=line[0], unread=sorted(set(unread)))
         if listed is not None and result["unread"] != listed:
             raise BuildStop(f"the image lacks other files than {approved} lists: do not write it")
@@ -1811,7 +1874,8 @@ def command_build(arguments: argparse.Namespace) -> int:
             else DEFAULT_APPS["MirrorUpdater.apk"]}
     approved = pathlib.Path(arguments.approved).expanduser() if arguments.approved else None
     result = build_image(folder, ssh_runner(ssh, host, lambda line: say(line, error=True)), scp_sender(scp, host),
-                         arguments.root, arguments.checkout, apps, approved, lambda line: say(line, error=True))
+                         arguments.root, arguments.checkout, apps, pathlib.Path(arguments.bootstrap_file),
+                         approved, lambda line: say(line, error=True))
     if result["verdict"] == BUILT and result["mode"] == "test":
         try:
             with create_private(folder / PROPOSED) as stream:
@@ -6691,6 +6755,9 @@ def main(argv: list[str] | None = None) -> int:
     build_stage.add_argument("--updater", metavar="APK",
                              help="the OTA supervisor, 1.4.1 or later (default: the release build of this "
                                   "checkout)")
+    build_stage.add_argument("--bootstrap-file", metavar="FILE", default=str(DEFAULT_BOOTSTRAP),
+                             help="local OTA setup secret to check against the supervisor, also needed by pair "
+                                  "(default .secrets/mirror-ota-bootstrap.txt); never sent to the build host")
     build_stage.add_argument("--root", default="~/silvering",
                              help="the build host's Silvering folder: sources, keys, units and images "
                                   "(default ~/silvering)")
@@ -6806,7 +6873,7 @@ def main(argv: list[str] | None = None) -> int:
                       help="where the paired client is kept (default .secrets/mirror-background-video.json)")
     pair.add_argument("--ota-token", metavar="FILE", default=str(secrets_folder / "mirror-ota.json"),
                       help="where the OTA token is kept (default .secrets/mirror-ota.json)")
-    pair.add_argument("--bootstrap-file", metavar="FILE", default=str(secrets_folder / "mirror-ota-bootstrap.txt"),
+    pair.add_argument("--bootstrap-file", metavar="FILE", default=str(DEFAULT_BOOTSTRAP),
                       help="the secret the image's supervisor was built with (default "
                            ".secrets/mirror-ota-bootstrap.txt)")
     pair.add_argument("--name", default="Installer", help="the name Mirror Home lists this computer by")
