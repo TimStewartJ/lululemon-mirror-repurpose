@@ -12,6 +12,12 @@ int service_to_fd(const char* name) {
     return -1;
 }
 
+// sockets.cpp dispatches these before service_to_fd. Keep CAF's JDWP module
+// out of this worker: only the USB daemon owns the VM tracking socket.
+asocket* create_jdwp_service_socket() { return nullptr; }
+asocket* create_jdwp_tracker_service_socket() { return nullptr; }
+int create_jdwp_connection_fd(int) { return -1; }
+
 void framebuffer_service(int, void*) { abort(); }
 void remount_service(int, void*) { abort(); }
 void set_verity_enabled_state_service(int, void*) { abort(); }
