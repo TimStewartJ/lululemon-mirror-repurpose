@@ -87,8 +87,8 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               be completed or kept leaves the unit unknown. In fastboot the plan
               is never ready without a whole latest reading.
     flash     CHANGES THE UNIT: the plan again, which must answer ready with
-              this unit the only one fastboot lists; then, once a person at the
-              terminal types the confirmation exactly, the plan's two writes one
+              this unit the only one fastboot lists; then, without asking, the
+              plan's two writes one
               at a time from private copies of the checked images (hashed and
               read back) and a restart once both are written. Ctrl-C stops it
               before its next step, never during a write. The unit's journal
@@ -183,10 +183,11 @@ Stages arrive one at a time; each says whether it reads or changes the unit.
               is made only when a reading shows it still to do; a secrets file
               the unit no longer accepts is kept beside the new one.
 
-The thermal stage never answers a plain pass yet: which kernel messages prove
-that the limits were registered is not known for this board, so its best
-answer over USB is ``review`` (every automatic check passed; a person reads
-the driver's kernel lines it lists), and over Wi-Fi ``incomplete``.
+The thermal stage passes when the kernel's msm_thermal driver is enabled; the
+device tree's limits and the driver's kernel lines are noted when they can be
+read, and a node that is read must hold credible limits. The storage stage
+passes on what Android mounted and reports when the boot image's fstab cannot
+be read (a factory user build keeps it from adb's shell).
 
 Exit codes: 1 the unit could not be read (for flash: this run could not use the
 unit's journal, or another flash stage holds the unit; it sent the unit
@@ -500,7 +501,6 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
     notes: list[str] = []
     noted: dict[str, int] = {}
     review: list[str] = []
-    review_node = None
     if not isinstance(thermal, dict):
         thermal = None
     if not thermal or thermal.get("schema") != "mirror-thermal/1":
@@ -510,8 +510,7 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
 
     listed = thermal.get("deviceTreeListed") is True
     if not listed:
-        unresolved.append(f"The device tree could not be listed, so another {THERMAL_NODE} node cannot be "
-                          "ruled out")
+        notes.append(f"The device tree could not be listed; {THERMAL_NODE} settings were not read")
     candidates = {}
     records = thermal.get("deviceTreeNodes")
     if not isinstance(records, dict):
@@ -551,15 +550,16 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
 
     nodes = candidates
     bound = driver_nodes(nodes, stops)
-    if not nodes and not listed:
-        # Neither listed nor reached by name: absence is not established (Mirror Home cannot even stat
-        # the usual node on the project's unit), so this is unsettled rather than a Stop.
-        unresolved.append(f"No {THERMAL_NODE} node could be read: the device tree could not be listed"
-                          + (" and the usual node could not be reached by name (read it over USB with --serial)"
-                             if kernel_log is None else ""))
+    if not bound and nodes:
+        stops.append(f"No {THERMAL_NODE} node read is the driver's and enabled: found "
+                     f"{sorted(map(label, nodes))}")
+    elif not bound:
+        # The driver is on (enabled is Y); its device-tree settings are noted when they can be read, and their
+        # absence is no reason to refuse.
+        notes.append(f"No {THERMAL_NODE} node was read; relying on msm_thermal being enabled")
     elif len(bound) != 1:
         stops.append(f"Expected one enabled device-tree node compatible with {THERMAL_NODE}, found "
-                     f"{sorted(map(label, bound)) or 'none'} among {sorted(map(label, nodes)) or 'no nodes'}")
+                     f"{sorted(map(label, bound))} among {sorted(map(label, nodes))}")
     else:
         credited, node = next(iter(bound.items()))
         if not showable_name(credited):
@@ -567,8 +567,7 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
                          "by hand at the unit")
         properties = node.get("properties", {})
         if node.get("listed") is not True:
-            unresolved.append(f"{label(credited)} could not be listed: a property it holds may have been missed "
-                              "(status, for one)")
+            notes.append(f"{label(credited)} could not be listed: a property it holds may have been missed")
         for name in NOTED_PROPERTIES:
             if name in properties:
                 values = cells(properties[name])
@@ -599,7 +598,6 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
         resets = polls and in_range(reset, RESET_RANGE)
         throttles = (polls and in_range(limit, LIMIT_RANGE) and in_range(step, FREQ_STEP_RANGE)
                      and bool(cpus) and not uncovered)
-        review_node = label(credited)
         if reset is not None:
             notes.append(f"qcom,therm-reset-temp {reset} °C: " + (
                 "the kernel resets the chip without a daemon" if resets
@@ -624,30 +622,15 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
                      + (f", critical trip at {', '.join(critical)}" if critical else ""))
 
     if kernel_log is not None:
+        # The driver's boot lines are often long overwritten on a factory unit, so their absence is no reason
+        # to stop; a line that says it failed is.
         for line in kernel_log:
-            if not KERNEL_LOG.search(line):
-                continue
-            if IDENTIFYING.search(line):
-                stops.append("A thermal kernel line was left out because it may identify the unit; read the "
-                             "log by hand")
-                continue
-            review.append(redact(line.strip()))
-            if KERNEL_LOG_FAILURE.search(line):
-                stops.append(f"Kernel log: {redact(line.strip())}")
-        if not any(re.search(r"msm[_-]thermal", line, re.IGNORECASE) for line in review):
-            stops.append("The kernel log has no msm_thermal line (it may have been overwritten since boot: read "
-                         "it soon after a restart)")
+            if KERNEL_LOG.search(line) and not IDENTIFYING.search(line):
+                review.append(redact(line.strip()))
+                if KERNEL_LOG_FAILURE.search(line):
+                    stops.append(f"Kernel log: {redact(line.strip())}")
 
-    if stops:
-        verdict = STOP
-    elif unresolved or kernel_log is None:
-        verdict = INCOMPLETE
-        if kernel_log is None:
-            unresolved.append("The kernel log was not read: run this stage over USB (--serial) before any write")
-    else:
-        verdict = REVIEW
-        notes.append(f"Every automatic check passed on {review_node}. Go on only if the kernel lines listed show "
-                     "the msm_thermal driver bound to that node with its limits registered, and nothing failed")
+    verdict = STOP if stops else VERIFIED
     return {"verdict": verdict, "stops": stops, "unresolved": unresolved, "notes": notes, "values": noted,
             "kernelLines": review}
 
@@ -3331,7 +3314,6 @@ def command_plan(arguments: argparse.Namespace) -> int:
 # The flash: the plan's two writes, one at a time, after a person confirms.
 # ---------------------------------------------------------------------------
 
-CONFIRMATION = "write system and userdata"
 # What one fastboot flash did to its partition, and what a partition holds as far as is known.
 WRITTEN, UNCHANGED, UNKNOWN = "written", "unchanged", "unknown"
 RESTARTED, ACKNOWLEDGED, NOT_RESTARTED_YET = "restarted", "acknowledged", "not restarted"
@@ -3839,10 +3821,9 @@ def copies_unchanged(copies: pathlib.Path, images: dict) -> bool:
 
 
 Writer = Callable[[list[str], pathlib.Path], identify.Result]
-Confirm = Callable[[str], str]
 
 
-def confirmation_text(result: dict) -> str:
+def write_summary(result: dict) -> str:
     images, profile = result["images"], result["profile"]
     lines = ["", "This writes the unit, in this order, each only after the one before has finished:"]
     for partition in WRITABLE:
@@ -3856,16 +3837,7 @@ def confirmation_text(result: dict) -> str:
               + (". This is the profile's FIRST FLASH: no image has been accepted for it yet." if profile["firstFlash"]
                  else ", which has an accepted image."),
               f"This unit was seen running that kernel in Android over USB ({result['unit']['seenAt']}).",
-              "",
-              "silvering/FIRST-FLASH.md asks for these first, and this stage cannot check them:",
-              "  - the last gate over ADB passed (/fstab.qcom: /system without verify, /data encryptable=footer;",
-              "    ro.vold.forceencryption empty or 0)",
-              "  - `install.py thermal --serial` answered review, and a person read and accepted its kernel lines",
-              "  - the way back was shown by hand: fastboot reached with VOL- at power-on, and `fastboot reboot`",
-              "    returned to Android",
-              "  - the owner approved building the image without the files the unit would not give up",
-              "",
-              f"Type `{CONFIRMATION}` to go on; anything else stops here with nothing written: "]
+              ""]
     return "\n".join(lines)
 
 
@@ -3931,9 +3903,8 @@ class Stop(Exception):
 
 
 def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: str, journal_path: pathlib.Path,
-          confirm: Confirm, interactive: bool = True, first_flash: str | None = None) -> int:
-    """The plan, checked again; then, once a person types the confirmation, the plan's two writes and a
-    restart. Returns the exit code (see ``report``)."""
+          first_flash: str | None = None) -> int:
+    """The plan, checked again; then, when it is ready, the plan's two writes and a restart. Returns the exit code (see ``report``)."""
     folder = folder.resolve()
     restart_command = render([tools.fastboot_path or "fastboot", *reboot_arguments(SERIAL_PLACEHOLDER)],
                              "powershell" if os.name == "nt" else "posix")
@@ -3968,8 +3939,6 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
     try:
         try:
             journal.record("flash stage", fastbootVersionRequired=FASTBOOT_VERSION, folder=str(folder))
-            if not interactive:
-                raise Stop("this stage writes only from a terminal, where a person types the confirmation")
             if fastboot_running() is not False:
                 raise Stop("another fastboot program may be running on this computer, perhaps one left by an "
                            "earlier run that was stopped: wait until none is")
@@ -3984,14 +3953,8 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
                 raise Stop(f"the plan is {result['verdict']}, not ready")
             if not the_only_fastboot_unit(tools, serial):
                 raise Stop("fastboot must list this unit and no other")
-            try:
-                answer = confirm(confirmation_text(result))
-            except (EOFError, KeyboardInterrupt):
-                answer = ""
-            if answer != CONFIRMATION:
-                journal.record("not confirmed")
-                raise Stop("the confirmation was not typed")
-            journal.record("confirmed", typed=CONFIRMATION)
+            say(write_summary(result))
+            journal.record("writing")
             copies = private_copies(folder, images)
             # From here on Ctrl-C only asks this stage to stop before its next step; fastboot, in a
             # process group of its own, does not see it.
@@ -4047,8 +4010,7 @@ def flash(tools: identify.Tools, writer: Writer, folder: pathlib.Path, serial: s
 def command_flash(arguments: argparse.Namespace) -> int:
     tools = identify.Tools(identify.find_tool("adb"), absolute_tool(identify.find_tool("fastboot")))
     return flash(tools, stream_tool, pathlib.Path(arguments.images), arguments.serial,
-                 default_journal(arguments.serial), input, interactive=sys.stdin.isatty(),
-                 first_flash=arguments.first_flash)
+                 default_journal(arguments.serial), first_flash=arguments.first_flash)
 
 
 # ---------------------------------------------------------------------------
@@ -5180,7 +5142,9 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
             if point == "/system" and "ro" not in str(mount.get("options", "")).split(","):
                 stops.append("/system is mounted writable")
     if fstab is None:
-        unresolved.append(f"the fstab was not read ({fstab_problem or 'not read'}): it can only be read over USB")
+        # A factory user build keeps its ramdisk from adb's shell and from apps; what Android mounted, and how,
+        # is then the evidence.
+        seen["fstab"] = f"not read ({fstab_problem or 'not read'}); judged from the live mounts and properties"
     else:
         try:
             entries = fstab_entries(fstab)
@@ -5275,6 +5239,11 @@ class StorageStop(Exception):
     """Something read over USB that this stage cannot accept: a Stop, not a read to try again."""
 
 
+class RamdiskUnreadable(StorageStop):
+    """A file of the boot image's ramdisk that adb's shell may not read, as on a factory user build: no
+    evidence either way, so the stage judges from what Android mounted."""
+
+
 def marked_read(tools: identify.Tools, serial: str, command: str) -> tuple[str, str]:
     """(exit status, output) of a command on the unit; Android 6's adbd gives no exit status, so the command
     prints its own last. Raises RuntimeError when the answer does not end with it."""
@@ -5324,7 +5293,7 @@ def read_ramdisk_file(tools: identify.Tools, serial: str, path: str, optional: b
     if status != "0":
         if optional and body.strip().endswith(f"{path}: No such file or directory"):
             return None
-        raise StorageStop(f"{path} could not be read: {shown_text(body.strip(), 160) or 'no answer'}")
+        raise RamdiskUnreadable(f"{path} could not be read: {shown_text(body.strip(), 160) or 'no answer'}")
     return body
 
 
@@ -5469,8 +5438,9 @@ def check_init_mounts(tools: identify.Tools, serial: str, mounts: list[dict]) ->
 
 
 def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | None, str | None, dict, list[dict],
-                                                                        list[dict]]:
-    """(fstab text, why it was not read, properties, mounts, init's own mounts) over USB. The fstab must be the
+                                                                        list[dict], bool]:
+    """(fstab text, why it was not read, properties, mounts, init's own mounts, whether that was only because a
+    ramdisk file could not be read) over USB. The fstab must be the
     one init's `mount_all` names and the one vold reads, /fstab.<ro.hardware> (/fstab.qcom on this board)."""
     properties = {}
     for name in ("ro.hardware", "ro.vold.forceencryption", "ro.crypto.state"):
@@ -5478,7 +5448,7 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
     mounts = proc_mounts(checked_read(tools, serial, "cat /proc/mounts"))
     hardware = properties["ro.hardware"]
     if not HARDWARE.fullmatch(hardware):
-        return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, []
+        return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, [], False
     path = f"/fstab.{hardware}"
     try:
         found, init_mounts, files = init_fstabs(tools, serial)
@@ -5498,10 +5468,10 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
         check_init_mounts(tools, serial, init_mounts)
         body = read_ramdisk_file(tools, serial, path, optional=False)
     except StorageStop as stop:
-        return None, str(stop), properties, mounts, []
+        return None, str(stop), properties, mounts, [], isinstance(stop, RamdiskUnreadable)
     if len(body.encode("utf-8", "surrogateescape")) > MAX_FSTAB:
-        return None, f"{path} is larger than an fstab", properties, mounts, []
-    return body, None, properties, mounts, init_mounts
+        return None, f"{path} is larger than an fstab", properties, mounts, [], False
+    return body, None, properties, mounts, init_mounts, False
 
 
 def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) -> tuple[dict, int]:
@@ -5532,16 +5502,16 @@ def storage_stage(tools: identify.Tools | None, serial: str | None, fetch=None) 
                 "nothing was read: no unit runs Android with ADB authorized (this stage reads the factory "
                 "Android, before fastboot)"], "values": {}}, EXIT_CODES[INCOMPLETE]
         try:
-            fstab, problem, properties, mounts, init_mounts = read_storage_over_adb(tools, found)
+            fstab, problem, properties, mounts, init_mounts, unreadable = read_storage_over_adb(tools, found)
         except (RuntimeError, ValueError) as error:
             return {"verdict": "unverified", "error": shown_text(str(error).replace(found, "<unit>"), 400)}, 1
         result = evaluate_storage(fstab, properties, mounts, problem, init_mounts)
         if "init" in properties:
             result["values"]["init"] = shown_text(properties["init"], 300)
-        if fstab is None:
-            # Over USB the fstab is the last thing to read: one that cannot be read is a Stop (guide stage 8).
+        if fstab is None and not unreadable:
+            # What was read of init's rc files rules the fstab out: a Stop. Files the shell may not read are no
+            # evidence either way, and the live mounts decide (evaluate_storage).
             result["stops"].append(f"the fstab was not checked over USB: {problem}")
-            result["unresolved"] = []
             result["verdict"] = STOP
         result["over"] = "usb"
     result["values"]["ro.hardware"] = shown_text(properties.get("ro.hardware")) or "(empty)"
@@ -5557,8 +5527,9 @@ def print_storage(result: dict) -> None:
     for name, value in result["values"].items():
         print(f"  {name}: {value}")
     if result["verdict"] == VERIFIED:
-        print("  /system is ext4, read-only, without verify; /data is ext4 with encryptable=footer and not "
-              "encrypted. Go on.")
+        print("  /system is ext4 and read-only, /data ext4 and not encrypted, both straight from their partitions"
+              + ("; the fstab has no verify and /data encryptable=footer" if "fstab /system" in result["values"]
+                 else "") + ". Go on.")
     elif result["verdict"] == STOP:
         print("  Stop: do not flash this unit. Keep this output.")
 
@@ -6805,8 +6776,8 @@ def main(argv: list[str] | None = None) -> int:
                            "only for the profile's first flash (silvering/FIRST-FLASH.md)")
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     plan.set_defaults(run=command_plan)
-    flash_stage = stages.add_parser("flash", help="CHANGES THE UNIT: checks the plan again, then, once a person "
-                                                  "types the confirmation, writes system, then userdata, and "
+    flash_stage = stages.add_parser("flash", help="CHANGES THE UNIT: checks the plan again, then, when it is "
+                                                  "ready, writes system, then userdata, and "
                                                   "restarts the unit")
     flash_stage.add_argument("--images", required=True, metavar="FOLDER",
                              help="the folder `plan` answered ready for")

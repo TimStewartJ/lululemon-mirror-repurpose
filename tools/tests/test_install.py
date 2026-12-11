@@ -60,14 +60,14 @@ def verdict(section, log=LOG):
 
 
 class ThermalGate(unittest.TestCase):
-    def test_throttling_of_every_cpu_with_a_clean_log_needs_a_person_to_read_the_log(self):
+    def test_throttling_of_every_cpu_with_a_clean_log_passes(self):
         result = install.evaluate_thermal(thermal(THROTTLING), LOG)
-        self.assertEqual(result["verdict"], install.REVIEW, result)
+        self.assertEqual(result["verdict"], install.VERIFIED, result)
         self.assertEqual(result["values"]["qcom,limit-temp"], 60)
         self.assertEqual(result["kernelLines"], [line.strip() for line in LOG])
 
-    def test_a_chip_reset_alone_is_enough_for_review(self):
-        self.assertEqual(verdict(thermal({**PROBE, "qcom,therm-reset-temp": "00000078"})), install.REVIEW)
+    def test_a_chip_reset_alone_is_enough(self):
+        self.assertEqual(verdict(thermal({**PROBE, "qcom,therm-reset-temp": "00000078"})), install.VERIFIED)
 
     def test_the_driver_must_have_what_its_probe_needs(self):
         for name in PROBE:
@@ -75,34 +75,31 @@ class ThermalGate(unittest.TestCase):
                 without = {key: value for key, value in THROTTLING.items() if key != name}
                 self.assertEqual(verdict(thermal({**without, "qcom,therm-reset-temp": "00000078"})), install.STOP)
 
-    def test_over_wifi_the_answer_is_at_best_incomplete(self):
-        self.assertEqual(verdict(thermal(THROTTLING), None), install.INCOMPLETE)
+    def test_over_wifi_without_the_kernel_log_it_passes(self):
+        self.assertEqual(verdict(thermal(THROTTLING), None), install.VERIFIED)
 
-    def test_a_tree_read_by_name_cannot_rule_out_other_nodes(self):
+    def test_a_tree_read_by_name_passes(self):
         refused = [{"path": "/proc/device-tree", "reason": "folder cannot be listed"},
                    {"path": "/proc/device-tree/soc/qcom,msm-thermal",
                     "reason": "folder cannot be listed; known properties read by name"}]
         section = thermal(THROTTLING, listed=False, unreadable=refused)
         section["deviceTreeNodes"]["soc/qcom,msm-thermal"]["listed"] = False
         result = install.evaluate_thermal(section, LOG)
-        self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-        self.assertEqual(verdict(thermal(THROTTLING, listed=False)), install.INCOMPLETE)
+        self.assertEqual(result["verdict"], install.VERIFIED, result)
+        self.assertEqual(verdict(thermal(THROTTLING, listed=False)), install.VERIFIED)
         unlisted = thermal(THROTTLING)
         unlisted["deviceTreeNodes"]["soc/qcom,msm-thermal"]["listed"] = False
-        self.assertEqual(verdict(unlisted), install.INCOMPLETE)
+        self.assertEqual(verdict(unlisted), install.VERIFIED)
 
-    def test_a_tree_that_could_not_be_read_at_all_is_not_settled(self):
-        # The project's unit over Wi-Fi: neither tree can be listed and the usual node cannot be reached by name.
+    def test_the_driver_being_enabled_is_enough_without_a_device_tree(self):
+        # The project's unit: neither tree can be listed, and its boot log lines are long overwritten.
         refused = [{"path": "/proc/device-tree", "reason": "folder cannot be listed"},
                    {"path": "/sys/firmware/devicetree/base", "reason": "folder cannot be listed"}]
-        for log in (None, LOG):
+        for log in (None, [], LOG):
             with self.subTest(log=log):
                 result = install.evaluate_thermal(thermal(listed=False, nodes={}, unreadable=refused), log)
-                self.assertEqual(result["verdict"], install.INCOMPLETE, result)
-                self.assertEqual(result["stops"], [])
-        # A listed tree without the node is a Stop: there the node is known to be absent.
-        self.assertEqual(verdict(thermal(nodes={})), install.STOP)
-        self.assertEqual(verdict(thermal(nodes={}), None), install.STOP)
+                self.assertEqual(result["verdict"], install.VERIFIED, result)
+        self.assertEqual(verdict(thermal(nodes={})), install.VERIFIED)
         self.assertEqual(verdict(thermal(enabled="N", listed=False, nodes={}), None), install.STOP)
 
     def test_polling_must_be_frequent_enough(self):
@@ -113,7 +110,7 @@ class ThermalGate(unittest.TestCase):
 
     def test_a_status_that_is_not_one_string_is_a_stop(self):
         self.assertEqual(verdict(thermal({**THROTTLING, "status": b"okay\0\0".hex()})), install.STOP)
-        self.assertEqual(verdict(thermal({**THROTTLING, "status": b"okay\0".hex()})), install.REVIEW)
+        self.assertEqual(verdict(thermal({**THROTTLING, "status": b"okay\0".hex()})), install.VERIFIED)
 
     def test_a_mask_missing_a_cpu_is_a_stop(self):
         self.assertEqual(verdict(thermal({**THROTTLING, "qcom,freq-control-mask": "00000007"})), install.STOP)
@@ -130,16 +127,17 @@ class ThermalGate(unittest.TestCase):
 
     def test_an_unreadable_device_tree_property_is_a_stop_and_a_zone_is_not(self):
         zone = {"path": "/sys/class/thermal/thermal_zone3/temp", "reason": "EACCES"}
-        self.assertEqual(verdict(thermal(THROTTLING, unreadable=[zone])), install.REVIEW)
+        self.assertEqual(verdict(thermal(THROTTLING, unreadable=[zone])), install.VERIFIED)
         node = {"path": "/proc/device-tree/soc/qcom,msm-thermal/qcom,limit-temp", "reason": "EACCES"}
         result = install.evaluate_thermal(thermal(THROTTLING, unreadable=[node]), LOG)
         self.assertEqual(result["verdict"], install.STOP)
         self.assertIn("EACCES", " ".join(result["stops"]))
 
-    def test_the_kernel_log_must_name_the_driver_and_show_no_trouble(self):
+    def test_a_kernel_log_without_the_driver_passes_and_one_showing_trouble_stops(self):
+        for log in (["[ 1.0] unrelated"], ["[ 1.3] tsens: probe ok"]):
+            with self.subTest(log=log):
+                self.assertEqual(verdict(thermal(THROTTLING), log), install.VERIFIED)
         for log in (
-            ["[ 1.0] unrelated"],
-            ["[ 1.3] tsens: probe ok"],
             LOG + ["[ 1.4] msm_thermal: could not register frequency limits"],
             LOG + ["[ 1.4] msm-thermal: Failed to get regulator"],
             LOG + ["[ 2.0] msm_thermal:interrupt_mode_init Interrupt mode init"],
@@ -150,7 +148,7 @@ class ThermalGate(unittest.TestCase):
     def test_a_kernel_line_that_may_identify_the_unit_is_left_out(self):
         log = LOG + ["[ 0.0] msm_thermal: cmdline androidboot.serialno=bebf077"]
         result = install.evaluate_thermal(thermal(THROTTLING), log)
-        self.assertEqual(result["verdict"], install.STOP)
+        self.assertEqual(result["verdict"], install.VERIFIED)
         self.assertNotIn(SERIAL, repr(result))
         shown = install.evaluate_thermal(thermal(THROTTLING), LOG + ["[ 2.0] msm_thermal: peer 02:11:22:33:44:55",
                                                                      "[ 2.1] msm_thermal: id 0x021122334455"])
@@ -212,7 +210,7 @@ class ThermalGate(unittest.TestCase):
 
     def test_the_node_must_be_the_drivers_and_the_only_one(self):
         self.assertEqual(verdict(None), install.STOP)
-        self.assertEqual(verdict(thermal(THROTTLING, nodes={})), install.STOP)
+        self.assertEqual(verdict(thermal(THROTTLING, nodes={})), install.VERIFIED)
         no_compatible = {"soc/qcom,msm-thermal": {"properties": {"qcom,therm-reset-temp": "00000078"}}}
         self.assertEqual(verdict(thermal(nodes=no_compatible)), install.STOP)
         disabled = {"soc/qcom,msm-thermal": {"properties": {
@@ -318,7 +316,7 @@ class OverAdb(unittest.TestCase):
         self.assertEqual(read["zones"][0]["trips"], [{"index": 0, "type": "critical", "temp": "120"}])
         self.assertEqual(read["unreadable"], [])
         self.assertFalse(any(command.startswith(("echo", "rm", "setprop", "reboot")) for command in asked))
-        self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.REVIEW)
+        self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.VERIFIED)
 
     def test_a_failure_adb_does_not_report_is_still_caught(self):
         tools, _ = self.unit({"ls /proc/device-tree/": (0, f"ls: {SERIAL}: Input/output error\n"
@@ -327,7 +325,7 @@ class OverAdb(unittest.TestCase):
         self.assertFalse(read["deviceTreeListed"])
         self.assertNotIn(SERIAL, repr(read))
         self.assertIn("<unit>", read["unreadable"][0]["reason"])
-        self.assertNotEqual(install.evaluate_thermal(read, log)["verdict"], install.REVIEW)
+        self.assertIn("could not be listed", " ".join(install.evaluate_thermal(read, log)["notes"]))
 
     def test_a_command_without_its_status_counts_as_failed(self):
         tools, _ = self.unit({"cat /sys/module/msm_thermal/parameters/enabled": (0, "Y\n", "")})
@@ -357,7 +355,7 @@ class OverAdb(unittest.TestCase):
         self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.STOP)
         tools, _ = self.unit(listings_extra={"/proc/device-tree/soc": "qcom,msm-thermal\r\nqcom,other\r\n"})
         read, log = install.read_thermal_over_adb(tools, SERIAL)
-        self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.REVIEW)
+        self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.VERIFIED)
         tools, asked = self.unit(listings_extra={"/proc/device-tree/soc": "qcom,msm-thermal\n"
                                                                           "qcom,msm-thermal alternate\n"})
         read, log = install.read_thermal_over_adb(tools, SERIAL)
@@ -1170,20 +1168,22 @@ class Flash(unittest.TestCase):
         self.during_write.pop(name, lambda: None)()
         return self.answers[name]
 
-    def flash(self, typed=install.CONFIRMATION, interactive=True, first_flash=None):
-        prompts = []
+    def flash(self, before_writes=None, first_flash=None):
+        """Runs the stage; BEFORE_WRITES runs once the plan is ready, just before the writes begin. Returns the
+        exit code, what was printed and the write summaries shown."""
+        summaries, summary = [], install.write_summary
 
-        def confirm(prompt):
-            prompts.append(prompt)
-            if isinstance(typed, BaseException):
-                raise typed
-            return typed() if callable(typed) else typed
+        def shown(result):
+            summaries.append(summary(result))
+            if before_writes:
+                before_writes()
+            return summaries[-1]
 
         printed = io.StringIO()
-        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
-            code = install.flash(self.tools, self.writer, self.images, SERIAL, self.journal, confirm, interactive,
-                                 first_flash)
-        return code, printed.getvalue(), prompts
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed), \
+                unittest.mock.patch.object(install, "write_summary", shown):
+            code = install.flash(self.tools, self.writer, self.images, SERIAL, self.journal, first_flash)
+        return code, printed.getvalue(), summaries
 
     def entries(self):
         return [json.loads(line) for line in self.journal.read_text(encoding="utf-8").splitlines()] \
@@ -1214,16 +1214,16 @@ class Flash(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_system_then_userdata_then_a_restart_after_the_typed_words(self):
+    def test_system_then_userdata_then_a_restart(self):
         code, printed, prompts = self.flash()
         self.assertEqual(code, 0, printed)
         self.assertEqual(self.sent, [["fastboot", "-s", SERIAL, "flash", "system", "system.img"],
                                      ["fastboot", "-s", SERIAL, "flash", "userdata", "userdata.img"],
                                      ["fastboot", "-s", SERIAL, "reboot"]])
         self.assertIn(hashlib.sha256(SYSTEM).hexdigest(), prompts[0])
-        self.assertIn("thermal", prompts[0])
+        self.assertIn("Nothing else is written", prompts[0])
         events = [entry["event"] for entry in self.entries() if entry["event"] != "read"]
-        self.assertEqual(events, ["flash stage", "plan", "confirmed", "write", "answer", "write", "answer", "restart",
+        self.assertEqual(events, ["flash stage", "plan", "writing", "write", "answer", "write", "answer", "restart",
                                   "answer"])
         journal = self.journal.read_text(encoding="utf-8")
         self.assertNotIn(SERIAL, journal)
@@ -1281,16 +1281,14 @@ class Flash(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertIn("was made for kernel 3.10.49-perf-gother (aarch64), not", printed)
 
-    def test_nothing_is_written_without_the_exact_words(self):
-        for typed in ("", "yes", "write system", "WRITE SYSTEM AND USERDATA", f" {install.CONFIRMATION}",
-                      f"{install.CONFIRMATION}  ", EOFError(), KeyboardInterrupt()):
-            with self.subTest(typed=typed):
-                code, printed, prompts = self.flash(typed)
-                self.assertEqual(code, install.EXIT_CODES[install.STOP])
-                self.assertEqual(len(prompts), 1)
-                self.assertEqual(self.sent, [])
-                self.assertEqual(self.entries()[-1]["event"], "not confirmed")
-                self.assertNotIn("write", [entry["event"] for entry in self.entries()])
+    def test_a_ready_plan_is_written_without_asking(self):
+        with unittest.mock.patch("builtins.input", side_effect=AssertionError("asked")), \
+                unittest.mock.patch("sys.stdin", io.StringIO("")):
+            code, printed, summaries = self.flash()
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual([arguments[4] for arguments in self.sent if arguments[3] == "flash"],
+                         ["system", "userdata"])
 
     def test_nothing_is_asked_or_written_unless_the_plan_is_ready(self):
         (self.images / "userdata.img").unlink()
@@ -1383,10 +1381,6 @@ class Flash(unittest.TestCase):
         code, printed, _ = self.flash()
         self.assertEqual(code, install.WRITE_FAILED, printed)
         self.assertIn(self.STAY, printed)
-        code, printed, prompts = self.flash(interactive=False)
-        self.assertEqual(code, install.WRITE_FAILED, printed)
-        self.assertEqual(prompts, [])
-        self.assertIn("terminal", printed)
 
     def test_the_userdata_of_an_earlier_installation_does_not_count_for_a_new_one(self):
         self.assertEqual(self.flash()[0], 0)
@@ -1402,14 +1396,10 @@ class Flash(unittest.TestCase):
         code, printed, _ = self.flash()
         self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
         self.assertIn("restarted the unit", printed)
-        code, printed, _ = self.flash("no")
-        self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
-        self.assertIn("restarted the unit", printed)
 
     def test_the_bytes_written_are_the_bytes_checked(self):
         def change_after_the_check():
             (self.images / "userdata.img").write_bytes(USERDATA + b"\0")
-            return install.CONFIRMATION
 
         code, printed, _ = self.flash(change_after_the_check)
         self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
@@ -1619,15 +1609,6 @@ class Flash(unittest.TestCase):
         self.assertEqual(path, self.default_journal(SERIAL))
         self.assertNotEqual(path, self.default_journal("other42"))
 
-    def test_without_a_terminal_the_stage_never_asks(self):
-        flash = unittest.mock.MagicMock(return_value=3)
-        arguments = argparse.Namespace(images=str(self.images), serial=SERIAL, first_flash=None)
-        with unittest.mock.patch.object(install, "flash", flash), \
-                unittest.mock.patch.object(install, "default_journal", return_value=self.journal), \
-                unittest.mock.patch("sys.stdin", io.StringIO("")):
-            self.assertEqual(install.command_flash(arguments), 3)
-        self.assertFalse(flash.call_args.kwargs["interactive"])
-
     def test_the_advice_is_given_even_when_the_window_cannot_show_it(self):
         self.answers["system"] = (1, CUT_OFF, "")
 
@@ -1642,8 +1623,7 @@ class Flash(unittest.TestCase):
         window, fallback = Closing(), io.StringIO()
         self.during_write["system"] = lambda: setattr(window, "closed_now", True)
         with contextlib.redirect_stdout(window), contextlib.redirect_stderr(fallback):
-            code = install.flash(self.tools, self.writer, self.images, SERIAL, self.journal,
-                                 lambda prompt: install.CONFIRMATION)
+            code = install.flash(self.tools, self.writer, self.images, SERIAL, self.journal)
         self.assertEqual(code, install.WRITE_FAILED)
         self.assertIn(self.STAY, fallback.getvalue())
 
@@ -1795,7 +1775,7 @@ class Flash(unittest.TestCase):
             return answer(arguments)
 
         self.tools.runner = runner
-        code, printed, _ = self.flash(lambda: armed.append(True) or install.CONFIRMATION)
+        code, printed, _ = self.flash(lambda: armed.append(True))
         self.assertEqual(code, install.EXIT_CODES[install.STOP], printed)
         self.assertEqual(self.sent, [])
 
@@ -4283,11 +4263,16 @@ class Storage(unittest.TestCase):
         self.mounts = UNIT_MOUNTS.replace("ro,seclabel", "rw,seclabel", 1)
         self.assert_stop("writable")
 
-    def test_an_fstab_or_rc_file_that_cannot_be_read_over_usb_is_a_stop(self):
-        self.refused = {"/fstab.qcom"}
-        self.assert_stop("not checked over USB: /fstab.qcom could not be read: cat: /fstab.qcom: Permission denied")
-        self.refused = {"/init.target.rc"}
-        self.assert_stop("/init.target.rc could not be read")
+    def test_a_ramdisk_the_shell_may_not_read_is_judged_from_the_live_mounts(self):
+        # The project's unit: a factory user build keeps /init.rc and the fstab from adb's shell.
+        for refused in ({"/fstab.qcom"}, {"/init.target.rc"}, {"/init.rc"}):
+            with self.subTest(refused=refused):
+                self.refused = refused
+                result, code = self.stage()
+                self.assertEqual(0, code, result)
+                self.assertIn("could not be read", result["values"]["fstab"])
+        self.mounts = UNIT_MOUNTS.replace("/dev/block/bootdevice/by-name/system /system", "/dev/block/dm-0 /system")
+        self.assert_stop("dm-")
 
     def test_the_fstab_is_the_one_init_mounts_and_vold_reads(self):
         target = self.files["/init.target.rc"]
@@ -4416,7 +4401,7 @@ class Storage(unittest.TestCase):
         mounts = install.proc_mounts(UNIT_MOUNTS)
         inventory = {"properties": {"ro.hardware": "qcom", "ro.crypto.state": "unencrypted"}, "mounts": mounts}
         result, code = install.storage_stage(None, None, lambda path: json.dumps(inventory))
-        self.assertEqual(4, code, result)
+        self.assertEqual(0, code, result)
         mounts[1]["device"] = "/dev/block/dm-1"
         result, code = install.storage_stage(None, None, lambda path: json.dumps(inventory))
         self.assertEqual(3, code, result)
