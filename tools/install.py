@@ -541,6 +541,14 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
             continue
         if path in unlisted_folders:
             continue
+        # Absent evidence is no Stop: a tree folder outside any node read, or the CPU list, which only a node's
+        # mask is checked against (and is a Stop there). A thermal node left out of a listing is evidence.
+        if path.startswith(DEVICE_TREES) and "node" not in reason and not any(
+                path.startswith(f"{root}/{name}") for name in candidates for root in DEVICE_TREES):
+            notes.append(f"{safe(path)} could not be read")
+            continue
+        if path == "/sys/devices/system/cpu/possible":
+            continue
         if not path or path.startswith(GATE_PATHS):
             stops.append(f"{safe(path) if path else 'A path'} could not be read: {safe(reason)}")
 
@@ -625,10 +633,15 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
         # The driver's boot lines are often long overwritten on a factory unit, so their absence is no reason
         # to stop; a line that says it failed is.
         for line in kernel_log:
-            if KERNEL_LOG.search(line) and not IDENTIFYING.search(line):
-                review.append(redact(line.strip()))
+            if not KERNEL_LOG.search(line):
+                continue
+            if IDENTIFYING.search(line):
                 if KERNEL_LOG_FAILURE.search(line):
-                    stops.append(f"Kernel log: {redact(line.strip())}")
+                    stops.append("A driver kernel line reports a failure (not shown: it may identify the unit)")
+                continue
+            review.append(redact(line.strip()))
+            if KERNEL_LOG_FAILURE.search(line):
+                stops.append(f"Kernel log: {redact(line.strip())}")
 
     verdict = STOP if stops else VERIFIED
     return {"verdict": verdict, "stops": stops, "unresolved": unresolved, "notes": notes, "values": noted,
@@ -642,7 +655,7 @@ def evaluate_thermal(thermal: dict | None, kernel_log: list[str] | None) -> dict
 STATUS_MARKER = "__mirror_status="
 
 
-def read_thermal_over_adb(tools: identify.Tools, serial: str) -> tuple[dict, list[str]]:
+def read_thermal_over_adb(tools: identify.Tools, serial: str) -> tuple[dict, list[str] | None]:
     """The same section Mirror Home reports, and the kernel log's lines.
 
     adb on Android 6 does not pass on a command's exit status, so each command
@@ -755,9 +768,8 @@ def read_thermal_over_adb(tools: identify.Tools, serial: str) -> tuple[dict, lis
         "unreadable": unreadable,
     }
     ok, log = shell("dmesg")
-    if not ok:
-        raise RuntimeError(f"The kernel log could not be read over ADB: {safe(log)}")
-    return thermal, log.splitlines()
+    # A log the shell may not read is no evidence either way.
+    return thermal, log.splitlines() if ok else None
 
 
 def zone_number(name: str) -> int:
@@ -5145,6 +5157,19 @@ def evaluate_storage(fstab: str | None, properties: dict, mounts: list[dict] | N
         # A factory user build keeps its ramdisk from adb's shell and from apps; what Android mounted, and how,
         # is then the evidence.
         seen["fstab"] = f"not read ({fstab_problem or 'not read'}); judged from the live mounts and properties"
+        for mount in init_mounts:
+            point = mount_point(mount["target"])
+            if point not in STORAGE_PARTITIONS:
+                continue
+            live = [entry.get("device") for entry in mounted.get(point, [])]
+            if point == "/system" and "ro" not in mount["flags"]:
+                stops.append(f"{mount['file']} mounts /system writable: `{mount['line']}`")
+            if "bind" in mount["flags"]:
+                stops.append(f"{mount['file']} binds another folder at {point}: `{mount['line']}`")
+            elif not mount["remount"] and not (mount["device"] in live and mount["type"] == "ext4") and not (
+                    point == "/data" and mount["type"] == "tmpfs" and not mount["device"].startswith("/")):
+                stops.append(f"{mount['file']} mounts {shown_text(mount['device'])} at {point} itself, not the "
+                             f"partition Android mounts there: `{mount['line']}`")
     else:
         try:
             entries = fstab_entries(fstab)
@@ -5371,12 +5396,15 @@ def init_lines(text: str) -> list[list[str]]:
     return lines
 
 
-def init_fstabs(tools: identify.Tools, serial: str) -> tuple[list[tuple[str, str]], list[dict], int]:
+def init_fstabs(tools: identify.Tools, serial: str, mounts: list[dict] | None = None
+                ) -> tuple[list[tuple[str, str]], list[dict], int]:
     """(each `mount_all`: the fstab it names and the section it is in, the `mount` commands, the number of rc
     files read), following `import` from /init.rc as Android 6's init does (relative paths from /,
     ${property} expanded); an import that does not exist is skipped, as init skips it, and a file imported
-    twice is read twice, as init reads it. A service's `onrestart` command counts as a command."""
-    pending, bodies, parsed, fstabs, mounts, values = ["/init.rc"], {}, 0, [], [], {}
+    twice is read twice, as init reads it. A service's `onrestart` command counts as a command. The `mount`
+    commands go into MOUNTS as they are read, so those of the files read are kept when a later one cannot be."""
+    mounts = [] if mounts is None else mounts
+    pending, bodies, parsed, fstabs, values = ["/init.rc"], {}, 0, [], {}
     while pending:
         path = pending.pop(0)
         if parsed >= MAX_RC_FILES:
@@ -5450,8 +5478,9 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
     if not HARDWARE.fullmatch(hardware):
         return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, [], False
     path = f"/fstab.{hardware}"
+    partial: list[dict] = []
     try:
-        found, init_mounts, files = init_fstabs(tools, serial)
+        found, init_mounts, files = init_fstabs(tools, serial, partial)
         fstabs = sorted({fstab for fstab, _ in found})
         properties["init"] = (f"{files} rc files read; mount_all {', '.join(fstabs) or 'nowhere'}; "
                               f"{len(init_mounts)} mount commands")
@@ -5467,8 +5496,20 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
                               f"/system's properties are loaded")
         check_init_mounts(tools, serial, init_mounts)
         body = read_ramdisk_file(tools, serial, path, optional=False)
+    except RamdiskUnreadable as unreadable:
+        # What could be read is still judged: the rc files' mounts read so far, and the fstab vold reads.
+        try:
+            check_init_mounts(tools, serial, partial)
+            body = read_ramdisk_file(tools, serial, path, optional=True)
+        except RamdiskUnreadable:
+            body = None
+        except StorageStop as stop:
+            return None, str(stop), properties, mounts, [], False
+        if body is None:
+            return None, str(unreadable), properties, mounts, partial, True
+        init_mounts = partial
     except StorageStop as stop:
-        return None, str(stop), properties, mounts, [], isinstance(stop, RamdiskUnreadable)
+        return None, str(stop), properties, mounts, [], False
     if len(body.encode("utf-8", "surrogateescape")) > MAX_FSTAB:
         return None, f"{path} is larger than an fstab", properties, mounts, [], False
     return body, None, properties, mounts, init_mounts, False
