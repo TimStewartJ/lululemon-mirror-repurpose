@@ -403,6 +403,16 @@ class OverAdb(unittest.TestCase):
                 self.assertNotIn("UNIT-7K4M", repr(read))
                 self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.VERIFIED)
 
+    def test_a_node_that_cannot_be_read_at_all_is_absent_evidence(self):
+        denied = (0, f"ls: {self.NODE}/: Permission denied\n{install.STATUS_MARKER}1\n", "")
+        overrides = {f"ls {self.NODE}/": denied}
+        for entry in install.KNOWN_PROPERTIES:
+            overrides[f"[ -e {shlex.quote(self.NODE + '/' + entry)} ]"] = (0, f"{install.STATUS_MARKER}1\n", "")
+        tools, _ = self.unit(overrides)
+        read, log = install.read_thermal_over_adb(tools, SERIAL)
+        self.assertEqual(read["deviceTreeNodes"], {})
+        self.assertEqual(install.evaluate_thermal(read, log)["verdict"], install.VERIFIED)
+
     def test_od_output_that_is_not_byte_pairs_is_refused(self):
         for dump in (" 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n*\n", " 0 0000078\n"):
             with self.subTest(dump=dump):
@@ -4296,6 +4306,15 @@ class Storage(unittest.TestCase):
         self.files["/init.qcom.rc"] += "on fs\n    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n"
         self.refused = {"/init.target.rc"}
         self.assert_stop("/system writable")
+        self.files["/init.qcom.rc"] = "import init.qcom.usb.rc\nimport init.target.rc\n"
+        # A readable rc file after an unreadable one, and a mount_all read before it.
+        self.refused = {"/init.environ.rc"}
+        self.files["/init.zygote64_32.rc"] += "on fs\n    mount ext4 /dev/block/bootdevice/by-name/system /system rw\n"
+        self.assert_stop("/system writable")
+        self.files["/init.zygote64_32.rc"] = "service zygote /system/bin/app_process64\n"
+        self.refused = {"/init.qcom.usb.rc"}
+        self.files["/init.qcom.rc"] += "on fs\n    mount_all /fstab.other\n"
+        self.assert_stop("not only /fstab.qcom")
         self.files["/init.qcom.rc"] = "import init.qcom.usb.rc\nimport init.target.rc\n"
         # The fstab vold reads, readable although /init.rc is not.
         self.refused = {"/init.rc"}

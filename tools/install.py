@@ -739,6 +739,9 @@ def read_thermal_over_adb(tools: identify.Tools, serial: str) -> tuple[dict, lis
                 if prefix + name in nodes:
                     failed(parent, "two listed names lead to the same node")
                     continue
+                if present is None and not properties:
+                    # Wholly unreadable: no evidence either way (its listing is recorded as unreadable).
+                    continue
                 nodes[prefix + name] = {"properties": properties, "listed": present is not None}
     zones = []
     for name in sorted(listing("/sys/class/thermal") or [], key=zone_number):
@@ -5396,22 +5399,25 @@ def init_lines(text: str) -> list[list[str]]:
     return lines
 
 
-def init_fstabs(tools: identify.Tools, serial: str, mounts: list[dict] | None = None
-                ) -> tuple[list[tuple[str, str]], list[dict], int]:
+def init_fstabs(tools: identify.Tools, serial: str
+                ) -> tuple[list[tuple[str, str]], list[dict], int, str | None]:
     """(each `mount_all`: the fstab it names and the section it is in, the `mount` commands, the number of rc
-    files read), following `import` from /init.rc as Android 6's init does (relative paths from /,
-    ${property} expanded); an import that does not exist is skipped, as init skips it, and a file imported
-    twice is read twice, as init reads it. A service's `onrestart` command counts as a command. The `mount`
-    commands go into MOUNTS as they are read, so those of the files read are kept when a later one cannot be."""
-    mounts = [] if mounts is None else mounts
-    pending, bodies, parsed, fstabs, values = ["/init.rc"], {}, 0, [], {}
+    files read, why a file could not be read or None), following `import` from /init.rc as Android 6's init
+    does (relative paths from /, ${property} expanded); an import that does not exist is skipped, as init skips
+    it, and a file imported twice is read twice, as init reads it. A service's `onrestart` command counts as a
+    command. A file adb's shell may not read is skipped and named, so that every file that can be read is
+    still judged."""
+    pending, bodies, parsed, fstabs, mounts, values, unreadable = ["/init.rc"], {}, 0, [], [], {}, None
     while pending:
         path = pending.pop(0)
         if parsed >= MAX_RC_FILES:
             raise StorageStop(f"init reads rc files more than {MAX_RC_FILES} times (an import loop?)")
         parsed += 1
         if path not in bodies:
-            bodies[path] = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
+            try:
+                bodies[path] = read_ramdisk_file(tools, serial, path, optional=path != "/init.rc")
+            except RamdiskUnreadable as error:
+                bodies[path], unreadable = None, unreadable or str(error)
         body = bodies[path]
         if body is None:
             continue
@@ -5444,7 +5450,7 @@ def init_fstabs(tools: identify.Tools, serial: str, mounts: list[dict] | None = 
             if "$" in expanded:
                 raise StorageStop(f"{path} imports {shown_text(argument)!r}, which this stage cannot expand")
             pending.append(root_path(expanded, "import"))
-    return fstabs, mounts, len(bodies)
+    return fstabs, mounts, sum(body is not None for body in bodies.values()), unreadable
 
 
 def check_init_mounts(tools: identify.Tools, serial: str, mounts: list[dict]) -> None:
@@ -5478,36 +5484,40 @@ def read_storage_over_adb(tools: identify.Tools, serial: str) -> tuple[str | Non
     if not HARDWARE.fullmatch(hardware):
         return None, f"ro.hardware is {shown_text(hardware)!r}", properties, mounts, [], False
     path = f"/fstab.{hardware}"
-    partial: list[dict] = []
     try:
-        found, init_mounts, files = init_fstabs(tools, serial, partial)
+        found, init_mounts, files, unreadable = init_fstabs(tools, serial)
         fstabs = sorted({fstab for fstab, _ in found})
         properties["init"] = (f"{files} rc files read; mount_all {', '.join(fstabs) or 'nowhere'}; "
                               f"{len(init_mounts)} mount commands")
-        if fstabs != [path]:
+        if unreadable is not None:
+            # What could be read is still judged: its mount_all and mounts, and the fstab vold reads.
+            if any(fstab != path for fstab in fstabs) or len(found) > 1 or any(
+                    section != "on fs" for _, section in found):
+                raise StorageStop(f"init's rc files that could be read run mount_all "
+                                  f"{', '.join(f'{fstab} ({section})' for fstab, section in found)}, not only "
+                                  f"{path} once on fs")
+            check_init_mounts(tools, serial, init_mounts)
+            try:
+                body = read_ramdisk_file(tools, serial, path, optional=True)
+            except RamdiskUnreadable:
+                body = None
+            if body is None:
+                return None, unreadable, properties, mounts, init_mounts, True
+        elif fstabs != [path]:
             raise StorageStop(f"init's mount_all names {', '.join(fstabs) or 'no fstab'}, not only {path}, the one "
                               f"vold reads")
         # fs_mgr forces encryption when ro.vold.forceencryption is 1, which /system's build.prop could set for a
         # later mount_all: `on fs` runs before init loads it (late-init triggers fs, post-fs, then
         # load_system_props_action).
-        if [section for _, section in found] != ["on fs"]:
+        elif [section for _, section in found] != ["on fs"]:
             sections = ", ".join(section or "outside a section" for _, section in found)
             raise StorageStop(f"init runs mount_all {len(found)} times ({sections}), not once on fs, before "
                               f"/system's properties are loaded")
-        check_init_mounts(tools, serial, init_mounts)
-        body = read_ramdisk_file(tools, serial, path, optional=False)
-    except RamdiskUnreadable as unreadable:
-        # What could be read is still judged: the rc files' mounts read so far, and the fstab vold reads.
-        try:
-            check_init_mounts(tools, serial, partial)
-            body = read_ramdisk_file(tools, serial, path, optional=True)
-        except RamdiskUnreadable:
-            body = None
-        except StorageStop as stop:
-            return None, str(stop), properties, mounts, [], False
-        if body is None:
-            return None, str(unreadable), properties, mounts, partial, True
-        init_mounts = partial
+        else:
+            check_init_mounts(tools, serial, init_mounts)
+            body = read_ramdisk_file(tools, serial, path, optional=False)
+    except RamdiskUnreadable as error:
+        return None, str(error), properties, mounts, [], True
     except StorageStop as stop:
         return None, str(stop), properties, mounts, [], False
     if len(body.encode("utf-8", "surrogateescape")) > MAX_FSTAB:
