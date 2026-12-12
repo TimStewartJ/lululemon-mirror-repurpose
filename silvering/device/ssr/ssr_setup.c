@@ -42,22 +42,60 @@ static int write_text(const char *path, const char *text)
     return 0;
 }
 
+static int read_text(const char *path, char *buf, size_t size)
+{
+    buf[0] = '\0';
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, buf, size - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = '\0';
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return 0;
+}
+
 static void read_name(const char *subsys, char *name, size_t size)
 {
     char path[256];
     snprintf(path, sizeof(path), SUBSYS_DIR "/%s/name", subsys);
-    name[0] = '\0';
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return;
-    ssize_t n = read(fd, name, size - 1);
-    close(fd);
-    if (n <= 0) {
-        name[0] = '\0';
-        return;
+    read_text(path, name, size);
+}
+
+/* One pass over every subsystem: set its level and read it back. Returns how many are not (yet) at the
+ * level, or -1 if the folder cannot be read; *seen counts the subsystems found. */
+static int set_all(const char *level, int *seen, int log_each)
+{
+    DIR *dir = opendir(SUBSYS_DIR);
+    if (!dir) {
+        ALOGE("opendir %s: %s", SUBSYS_DIR, strerror(errno));
+        return -1;
     }
-    name[n] = '\0';
-    name[strcspn(name, "\r\n")] = '\0';
+    int wrong = 0;
+    *seen = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, "subsys", 6) != 0)
+            continue;
+        (*seen)++;
+        char name[64], path[512], now[32];
+        read_name(entry->d_name, name, sizeof(name));
+        snprintf(path, sizeof(path), SUBSYS_DIR "/%s/restart_level", entry->d_name);
+        if (read_text(path, now, sizeof(now)) == 0 && strcmp(now, level) == 0)
+            continue;
+        write_text(path, level);
+        if (read_text(path, now, sizeof(now)) != 0 || strcmp(now, level) != 0) {
+            wrong++;
+            ALOGE("%s (%s): restart level reads %s, not %s", entry->d_name, name[0] ? name : "?",
+                  now[0] ? now : "nothing", level);
+        } else if (log_each) {
+            ALOGI("%s (%s): restart level %s", entry->d_name, name[0] ? name : "?", level);
+        }
+    }
+    closedir(dir);
+    return wrong;
 }
 
 int main(void)
@@ -65,33 +103,23 @@ int main(void)
     char wanted[PROPERTY_VALUE_MAX];
     property_get("persist.sys.ssr.restart_level", wanted, "ALL_ENABLE");
     const char *level = strcmp(wanted, "ALL_DISABLE") == 0 ? "SYSTEM" : "RELATED";
-    int failures = 0, set = 0;
+    int failures = 0;
 
-    DIR *dir = opendir(SUBSYS_DIR);
-    if (!dir) {
-        ALOGE("opendir %s: %s", SUBSYS_DIR, strerror(errno));
-        failures++;
-    } else {
-        struct dirent *entry;
-        while ((entry = readdir(dir)) != NULL) {
-            if (strncmp(entry->d_name, "subsys", 6) != 0)
-                continue;
-            char name[64], path[256];
-            read_name(entry->d_name, name, sizeof(name));
-            snprintf(path, sizeof(path), SUBSYS_DIR "/%s/restart_level", entry->d_name);
-            if (write_text(path, level) == 0) {
-                set++;
-                ALOGI("%s (%s): restart level %s", entry->d_name, name[0] ? name : "?", level);
-            } else {
-                failures++;
-            }
-        }
-        closedir(dir);
-    }
-    if (write_text("/sys/module/subsystem_restart/parameters/enable_ramdumps", "0") != 0)
-        failures++;
     if (write_text("/sys/module/msm_poweroff/parameters/download_mode", "0") != 0)
         failures++;
-    ALOGI("%d subsystems set to %s, %d failures", set, level, failures);
-    return failures ? 1 : 0;
+    if (write_text("/sys/module/subsystem_restart/parameters/enable_ramdumps", "0") != 0)
+        failures++;
+
+    /* Subsystems register as their drivers probe, some of them late: keep setting and checking for two
+     * minutes, quickly at first, so that one that appears later is caught too. */
+    int seen = 0, wrong = -1, last_seen = -1;
+    for (int pass = 0; pass < 150; pass++) {
+        wrong = set_all(level, &seen, seen != last_seen);
+        if (seen != last_seen)
+            ALOGI("pass %d: %d subsystems, %d not at %s", pass, seen, wrong, level);
+        last_seen = seen;
+        usleep(pass < 50 ? 200000 : 1000000);
+    }
+    ALOGI("%d subsystems, %d not at %s, %d other failures", seen, wrong, level, failures);
+    return (wrong != 0 || seen == 0 || failures) ? 1 : 0;
 }
