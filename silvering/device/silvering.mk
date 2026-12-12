@@ -9,7 +9,16 @@ PRODUCT_BRAND := mirror
 PRODUCT_MODEL := MIRROR
 PRODUCT_MANUFACTURER := Silvering
 
-PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug
+PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug ssr_setup
+
+# Subsystem crashes must not take the unit down. The board's init starts ssr_setup when this property is
+# set; Silvering's own ssr_setup (device/ssr) sets every subsystem to RELATED, turns off RAM dumps and turns
+# off download mode, so a modem or Wi-Fi core crash restarts that core alone and a kernel panic restarts
+# Android instead of leaving the chip in download mode (05c6:9008). Without it the kernel's default,
+# SYSTEM, turned the first modem crash into a reset loop (first flash, 2026-12-11).
+PRODUCT_PROPERTY_OVERRIDES += \
+    persist.sys.ssr.restart_level=ALL_ENABLE \
+    persist.sys.ssr.enable_ramdumps=0
 
 # Platform, shared, media and default apps are signed with the build host's
 # own keys (build.sh makes them once and passes their folder), never AOSP's
