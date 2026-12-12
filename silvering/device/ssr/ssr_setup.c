@@ -109,22 +109,23 @@ int main(void)
     if (write_text("/sys/module/subsystem_restart/parameters/enable_ramdumps", "0") != 0)
         failures++;
 
-    /* Subsystems register as their drivers probe, some of them late: keep setting and checking for two
-     * minutes, quickly at first, so that one that appears later is caught too. The property is read on
-     * every pass, since init does not start this again for a change made while it runs. */
+    /* Subsystems register as their drivers probe, some of them late, and the property may change: keep
+     * setting and checking, quickly at first and then every five seconds for as long as the unit runs
+     * (init does not start this again for a property change while it runs, so it never exits). */
     int seen = 0, wrong = -1, last_seen = -1;
     const char *last_level = NULL;
-    for (pass = 0; pass < 150; pass++) {
+    for (pass = 0;; pass++) {
         property_get("persist.sys.ssr.restart_level", wanted, "ALL_ENABLE");
         level = strcmp(wanted, "ALL_DISABLE") == 0 ? "SYSTEM" : "RELATED";
         int changed = seen != last_seen || level != last_level;
         wrong = set_all(level, &seen, changed);
         if (changed)
             ALOGI("pass %d: %d subsystems, %d not at %s", pass, seen, wrong, level);
+        if (pass == 150)
+            ALOGI("%d subsystems, %d not at %s, %d other failures", seen, wrong, level, failures);
         last_seen = seen;
         last_level = level;
-        usleep(pass < 50 ? 200000 : 1000000);
+        usleep(pass < 50 ? 200000 : pass < 150 ? 1000000 : 5000000);
     }
-    ALOGI("%d subsystems, %d not at %s, %d other failures", seen, wrong, level, failures);
-    return (wrong != 0 || seen == 0 || failures) ? 1 : 0;
+    return 0;
 }
