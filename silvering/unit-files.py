@@ -50,6 +50,7 @@ SKIP_FILES = {
     # software ones stand in (stage-image.sh).
     "vendor/lib64/hw/keystore.msm8916.so", "vendor/lib64/hw/gatekeeper.msm8916.so",
     "vendor/lib/hw/keystore.msm8916.so", "vendor/lib/hw/gatekeeper.msm8916.so",
+    "lib/hw/keystore.qcom.so", "lib64/hw/keystore.qcom.so",
 }
 MODULE_PREFIX = "lib/modules/"
 # Board configuration: the unit's copy wins when it differs.
