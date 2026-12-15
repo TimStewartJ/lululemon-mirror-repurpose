@@ -25,6 +25,7 @@ public final class ConfigStore {
     private static final String KEY_MOTION_ENABLED = "automation_motion_enabled";
     private static final String KEY_MOTION_TIMEOUT_SECONDS = "automation_motion_timeout_seconds";
     private static final String KEY_MOTION_SENSITIVITY = "automation_motion_sensitivity";
+    private static final String KEY_MOTION_SWITCHED_ON = "automation_motion_switched_on";
     private static final String KEY_DASHBOARD_LAYOUT = "dashboard_layout_v1";
     private static final String KEY_WEATHER_ENABLED = "weather_enabled";
     private static final String KEY_WEATHER_LATITUDE = "weather_latitude";
@@ -255,7 +256,7 @@ public final class ConfigStore {
             boolean motionEnabled,
             int motionTimeoutSeconds,
             int motionSensitivity) {
-        preferences.edit()
+        SharedPreferences.Editor editor = preferences.edit()
                 .putBoolean(KEY_AUTOMATION_ENABLED, enabled)
                 .putInt(KEY_WAKE_MINUTES, wakeMinutes)
                 .putInt(KEY_SLEEP_MINUTES, sleepMinutes)
@@ -265,8 +266,17 @@ public final class ConfigStore {
                 .putInt(KEY_AMBIENT_MAX, ambientMaximum)
                 .putBoolean(KEY_MOTION_ENABLED, motionEnabled)
                 .putInt(KEY_MOTION_TIMEOUT_SECONDS, motionTimeoutSeconds)
-                .putInt(KEY_MOTION_SENSITIVITY, motionSensitivity)
-                .apply();
+                .putInt(KEY_MOTION_SENSITIVITY, motionSensitivity);
+        if (motionEnabled && !isMotionEnabled()) {
+            // Motion detection gives a camera that failed a fresh set of tries when switched on.
+            editor.putInt(KEY_MOTION_SWITCHED_ON, getMotionSwitchedOnCount() + 1);
+        }
+        editor.apply();
+    }
+
+    /** How many times motion sleep has been switched on; it never goes down. */
+    public int getMotionSwitchedOnCount() {
+        return preferences.getInt(KEY_MOTION_SWITCHED_ON, 0);
     }
 
     /** Changes the awake brightness alone, as a spoken "brighter" does. */
