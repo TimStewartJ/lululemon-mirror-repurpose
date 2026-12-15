@@ -225,6 +225,10 @@ sends the changes it knows of, which take precedence. A browser is therefore
 needed only if a government changes its rules after your Mirror Home release
 was built. **Settings > Clock** shows the next change the Mirror expects.
 
+On [Silvering](getting-started-silvering.md) the clock reads 1970 for about
+a minute after every boot, until network time arrives. That is harmless:
+the schedules catch up once the time is right.
+
 The **Schedule** tab can:
 
 - set local sleep and wake times,
@@ -243,8 +247,9 @@ is still.
 The IFC6309 MIRROR reports no ambient-light sensor, but its built-in camera can
 run a 160x120 local motion monitor. It compares luminance changes, immediately
 discards every frame, and performs no recording, face recognition, or network
-upload. If camera permission or the camera itself is unavailable, presence
-automation fails open and leaves the display awake inside its schedule.
+upload. If camera permission or the camera itself is unavailable, the
+display stays awake inside its schedule. A camera that fails to open is
+tried ever more rarely ([Automation](automation.md#when-the-camera-cannot-open)).
 
 Sleep fades the display to black over three seconds, dimming the picture and
 the backlight together, then stops media entered by schedule or manual action
@@ -273,8 +278,8 @@ night", which wake it or, for the last, send it to sleep.
   this device; from a computer, `.\tools\voice.ps1 install-model` downloads
   and sends it in one step;
 - Android's permission to use the microphone, which an installation over USB
-  grants and an update over the network does not. The page then says how to
-  grant it from a computer.
+  grants on the factory Android. On Silvering, and after an update over the
+  network, it must be granted from a computer; the page then says how.
 
 **What to say** lists every command with its wordings. **Heard
 lately** lists what was said to the Mirror since it last started and what it

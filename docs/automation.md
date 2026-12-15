@@ -71,8 +71,9 @@ curl -X PUT http://MIRROR_IP:8787/api/v1/automation \
 `motionTimeoutSeconds` accepts 30 through 3600 seconds and
 `motionSensitivity` accepts 1 through 10. Higher sensitivity reacts to smaller
 changes. The schedule is a quiet-hours boundary: motion can wake the display
-inside the wake window, or at any time when the schedule is disabled. Camera
-failure is fail-open, so it does not leave the mirror unexpectedly black.
+inside the wake window, or at any time when the schedule is disabled. When
+the camera cannot open, the display follows its schedule and stays awake
+inside the wake window ([below](#when-the-camera-cannot-open)).
 
 Sleep keeps Android and the camera monitor running but sets the physical panel
 backlight to zero. This is distinct from suspending the Android device and is
@@ -84,3 +85,22 @@ Transitions fade: three seconds to sleep, two seconds to wake. The API reports
 state, low-resolution preview dimensions, current change score, and the last
 motion time. It never exposes image data. Frames are processed only in memory
 and immediately discarded; there is no recording, face recognition, or upload.
+
+## When the camera cannot open
+
+The display then follows its schedule: awake inside the wake window, asleep
+outside it. Motion cannot wake or sleep it.
+
+On Android 6 each failed open of the camera leaks about 0.1 MB in
+`mediaserver`. Mirror Home 2.3.0-dev.34 and later therefore back off: they
+try three times (at once, after 30 seconds, after two more minutes), then
+after an hour, and then twice as long each time, up to once a day. The
+count is kept across Mirror Home restarts and starts over at the next boot,
+when motion sensing is switched off and on, or when a frame arrives. Once
+slowed, the leak is about 0.1 MB a day.
+
+Earlier versions tried again about fifteen times a second. On
+[Silvering](getting-started-silvering.md) without a camera daemon
+(2026-12-14) that leaked about 1.3 MB a second until Android ran out of
+memory and the glass went black. A public Silvering image has no camera
+daemon, so leave motion sensing off there.
