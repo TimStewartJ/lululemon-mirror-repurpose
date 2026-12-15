@@ -134,16 +134,17 @@ The notice files are not in the tree. Start from v2.2.0's and bring
 `THIRD-PARTY-NOTICES.txt` up to date with every library Mirror Home now
 bundles (the `implementation` lines of `android/mirror-home/build.gradle`);
 `build-provenance.json` records the release commit, versions, tool versions
-and the APK's SHA-256 and certificate:
+and the APK's SHA-256 and certificate. Rewrite every field of it, including
+`verification` and `limitations`: none of v2.2.0's claims carry over.
 
 ```powershell
 gh release download v2.2.0 --dir build\release --pattern '*.txt' --pattern build-provenance.json
 Remove-Item build\release\SHA256SUMS.txt
 Copy-Item LICENSE build\release\LICENSE.txt; Copy-Item NOTICE build\release\NOTICE.txt
-# Edit THIRD-PARTY-NOTICES.txt and build-provenance.json for this release, then:
+# Edit THIRD-PARTY-NOTICES.txt and rewrite build-provenance.json for this release, then:
 aapt dump badging build\release\mirror-home-X.Y.Z.apk | Select-String "versionCode='CODE' versionName='X.Y.Z'"
-Get-ChildItem build\release -File -Exclude SHA256SUMS.txt,NOTES.md | ForEach-Object {
-  "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
+Get-ChildItem build\release\* -File -Exclude SHA256SUMS.txt,NOTES.md | ForEach-Object {
+  "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
   Set-Content -Encoding ascii build\release\SHA256SUMS.txt
 ```
 
