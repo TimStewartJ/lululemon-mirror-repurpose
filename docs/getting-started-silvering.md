@@ -101,13 +101,24 @@ Add `--board-label` with the revision printed on the board (such as
 `RevP21`) if you know it. The command only reads. It names the profile the
 unit's kernel matches and says whether Silvering can be installed.
 
-**Expected:** `Silvering can be installed: yes`, from a checkout of a tagged
-release (a `yes` from any other checkout is not a release's word). Anything
-else: **Stop**. A
-board without an installable profile gets a report instead of a flash: open
-a [board report](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/new?template=board-report.yml)
-with `report.json`. It holds no serial number, network name, key or account.
-Today every unit stops here.
+**Expected:** `Silvering can be installed: yes`, from a checkout of main at
+a commit whose CI is green (once the first platform release is tagged, from
+a checkout of the latest platform release tag instead; `v2.2.0` does not
+contain the installer). A `yes` from a checkout with your own changes is not
+the project's word. Anything else: **Stop**. Today only
+`msm8916-g52cbf28`, the project's own unit, has an accepted image and
+answers `yes`. For any other unit:
+
+- an `observed` profile without an accepted image is written only by its
+  first flash, with `--first-flash PROFILE`, by the runbook
+  [FIRST-FLASH.md](../silvering/FIRST-FLASH.md) and not by this guide;
+- a `reported` profile must first be observed: the project reads such a
+  unit itself, as [board profiles](../profiles/README.md#from-report-to-accepted-image)
+  describes, before its first flash;
+- a kernel in no profile gets a report instead of a flash: open a
+  [board report](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/new?template=board-report.yml)
+  with `report.json`. It holds no serial number, network name, key or
+  account.
 
 Note the profile's name (such as `msm8916-g52cbf28`): the stages below call
 it `PROFILE`.
@@ -372,9 +383,10 @@ python tools\install.py plan --images $images
 fastboot yet and `userdata.img` is not built. The `system.img` sha256 it
 prints must be the one `build` printed at the end of stage 6, and the
 profile it names must be `PROFILE`; if not, or there is any `Stop` line:
-**Stop**. A profile whose `install` is still `null` is a Stop here:
-the installer writes only images for a profile this project has seen and
-accepted an image for.
+**Stop**. A profile without an accepted image (`install` still `null`)
+is a Stop here: the installer writes only images for a profile this project
+has seen and accepted an image for, which today is `msm8916-g52cbf28`
+alone. A first flash is the runbook's, not this guide's.
 
 ## 8. At the unit: the last checks
 
