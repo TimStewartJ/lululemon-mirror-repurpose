@@ -1,0 +1,66 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+Copyright (C) 1989, 1991 Free Software Foundation, Inc.
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+Everyone is permitted to copy and distribute verbatim copies
+of this license document, but changing it is not allowed.
+
+This directory (`silvering/opt-in/root/`) contains standalone Linux kernel
+module source code intended to link against Linux 3.10 kernel symbols exported
+with `EXPORT_SYMBOL_GPL`. Accordingly, the kernel module sources in this
+directory are licensed under the GNU General Public License, version 2 only
+(SPDX-License-Identifier: GPL-2.0-only).
+
+The rest of the Mirror Repurpose repository remains licensed under the Apache
+License, Version 2.0 (see the top-level `LICENSE` file). These kernel modules
+are strictly opt-in (`SILVERING_ENABLE_ROOT=1`, disabled by default), built as
+standalone loadable `.ko` files on the owner's build host, and are not linked
+with Apache-2.0 userland binaries.
+
+Full GNU General Public License, version 2.0 terms:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+
+TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+0. This License applies to any program or other work which contains a notice
+placed by the copyright holder saying it may be distributed under the terms of
+this General Public License. The "Program", below, refers to any such program
+or work, and a "work based on the Program" means either the Program or any
+derivative work under copyright law: that is to say, a work containing the
+Program or a portion of it, either verbatim or with modifications and/or
+translated into another language.
+
+1. You may copy and distribute verbatim copies of the Program's source code as
+you receive it, in any medium, provided that you conspicuously and
+appropriately publish on each copy an appropriate copyright notice and
+disclaimer of warranty; keep intact all the notices that refer to this License
+and to the absence of any warranty; and give any other recipients of the
+Program a copy of this License along with the Program.
+
+2. You may modify your copy or copies of the Program or any portion of it, thus
+forming a work based on the Program, and copy and distribute such modifications
+or work under the terms of Section 1 above, provided that you also meet all of
+these conditions:
+  a) You must cause the modified files to carry prominent notices stating that
+     you changed the files and the date of any change.
+  b) You must cause any work that you distribute or publish, that in whole or
+     in part contains or is derived from the Program or any part thereof, to be
+     licensed as a whole at no charge to all third parties under the terms of
+     this License.
+
+3. You may copy and distribute the Program (or a work based on it, under
+Section 2) in object code or executable form under the terms of Sections 1 and
+2 above provided that you also accompany it with the complete corresponding
+machine-readable source code on a medium customarily used for software
+interchange.
+
+NO WARRANTY
+
+11. BECAUSE THE PROGRAM IS LICENSED FREE OF CHARGE, THERE IS NO WARRANTY FOR
+THE PROGRAM, TO THE EXTENT PERMITTED BY APPLICABLE LAW. EXCEPT WHEN OTHERWISE
+STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR OTHER PARTIES PROVIDE THE
+PROGRAM "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED OR IMPLIED,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE. THE ENTIRE RISK AS TO THE QUALITY AND
+PERFORMANCE OF THE PROGRAM IS WITH YOU.

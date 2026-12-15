@@ -13,6 +13,9 @@
 #   ALLOW_UNREAD    files the transfer could not read and the image needs:
 #                   a file listing the approved paths (the image is made only
 #                   if they are exactly those), or 1 for a test image
+#   SILVERING_ENABLE_ROOT  set to 1 to include the opt-in GPL-2.0 kernel module
+#                   (adsprpc.ko) and signed early-boot wireless system.img OTA
+#                   applier (silvering-ota-apply). Default 0 (SELinux enforcing).
 #   SILVERING_KEYS  the host's signing keys for silvering-* targets (default
 #                   $SILVERING_ROOT/keys; made on the first build). Keep a
 #                   backup: a unit's next system image must carry the same
@@ -131,7 +134,17 @@ fi
 
 product=$root/src/device/mirror/silvering
 mkdir -p "$product"
-rsync -a --delete --exclude apps/prebuilt/ "$here/device/" "$product/"
+rsync -a --delete --exclude apps/prebuilt/ --exclude opt-in/ "$here/device/" "$product/"
+enable_root=${SILVERING_ENABLE_ROOT:-0}
+case "$enable_root" in
+    0|1) ;;
+    *) echo "SILVERING_ENABLE_ROOT must be 0 or 1 (got '$enable_root')" >&2; exit 1 ;;
+esac
+rm -rf "$product/opt-in"
+if [ "$enable_root" = "1" ]; then
+    mkdir -p "$product/opt-in/ota"
+    rsync -a --delete "$here/opt-in/ota/" "$product/opt-in/ota/"
+fi
 rm -rf "$product/apps/prebuilt"
 mkdir -p "$product/apps/prebuilt"
 for apk in MirrorHome MirrorUpdater; do
@@ -158,6 +171,7 @@ fi
 # private additions (vendor/mirror-private, see silvering.mk) count as inputs.
 private_addons=$root/src/vendor/mirror-private
 inputs=$( {
+    echo "SILVERING_ENABLE_ROOT=$enable_root"
     (cd "$product" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
     if [ -d "$private_addons" ]; then
         (cd "$private_addons" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|^|private |')
@@ -240,6 +254,7 @@ in_container() {
             set -e
             ccache -M 50G >/dev/null
             export BUILD_NUMBER=$build_number
+            export SILVERING_ENABLE_ROOT=$enable_root
             ${buildspec:+export ANDROID_BUILDSPEC=$buildspec}
             ${keys:+export SILVERING_KEYS=/keys}
             source build/envsetup.sh >/dev/null
@@ -274,5 +289,15 @@ if [ -n "$system_tar" ]; then
     esac
     python3 "$here/unit-files.py" ${allow[@]+"${allow[@]}"} "$system_tar" "$product_out/system" "$overlay"
     extra=(-v "$overlay:/unit:ro" -v "$root/images:/images")
+    if [ "$enable_root" = "1" ]; then
+        optin_root_dir=$root/overlays/$target-root
+        rm -rf "$optin_root_dir"
+        mkdir -p "$optin_root_dir"
+        python3 "$here/opt-in/root/build_module.py" \
+            --unit "$system_tar" \
+            --output "$optin_root_dir/adsprpc.ko" \
+            --cc "$root/src/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/bin/aarch64-linux-android-gcc"
+        extra+=(-v "$optin_root_dir:/optin-root:ro")
+    fi
     in_container "bash /recipe/stage-image.sh /unit /images/$target-$(date +%Y%m%d-%H%M%S)"
 fi

@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
@@ -248,6 +249,55 @@ class UnitFilesTest(unittest.TestCase):
         self.assertFalse((self.tmp / "escape").exists())
         self.assertEqual(self.taken(out), ["bin/qmuxd", "lib/modules/pronto/pronto_wlan.ko"])
         self.assertEqual([p.name for p in out.iterdir() if p.name.startswith("files.new")], [])
+
+    def test_takes_board_lights_hal_when_it_differs_and_keeps_other_built_hals(self):
+        tar = self.make_tar(
+            unit={
+                **MODULES,
+                "lib/hw/lights.msm8916.so": (b"unit-gpio1000-32", 0o644, 0, 0),
+                "lib64/hw/lights.msm8916.so": (b"same-caf-64", 0o640, 0, 1000),
+                "lib/hw/lights.goldfish.so": b"unit-goldfish",
+                "lib64/hw/gralloc.msm8916.so": b"unit-gralloc",
+            },
+        )
+        built = self.make_built({
+            "lib/hw/lights.msm8916.so": b"caf-32",
+            "lib64/hw/lights.msm8916.so": b"same-caf-64",
+            "lib/hw/lights.goldfish.so": b"caf-goldfish",
+            "lib64/hw/gralloc.msm8916.so": b"caf-gralloc",
+        })
+        code, out, err = self.run_tool(tar, built)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.taken(out), [
+            "lib/hw/lights.msm8916.so",
+            "lib/modules/pronto/pronto_wlan.ko",
+        ])
+        self.assertEqual((out / "files/lib/hw/lights.msm8916.so").read_bytes(), b"unit-gpio1000-32")
+        summary = json.loads((out / "unit.json").read_text())
+        self.assertEqual(summary["byReason"]["board-hal"], ["lib/hw/lights.msm8916.so"])
+        self.assertEqual(summary["meta"]["lib/hw/lights.msm8916.so"], [0o644, 0, 0])
+        self.assertEqual(summary["configMeta"], {"lib64/hw/lights.msm8916.so": [0o640, 0, 1000]})
+        self.assertIn("lib/hw", summary["folderMeta"])
+        self.assertIn("lib64/hw", summary["folderMeta"])
+
+    def test_unread_board_lights_hal_is_reported_as_build_copy(self):
+        tar = self.make_tar(
+            MODULES,
+            skipped=[("/system/lib64/hw/lights.msm8916.so", "lstat failed: EACCES")],
+        )
+        built = self.make_built({"lib64/hw/lights.msm8916.so": b"caf-64"})
+        code, _, err = self.run_tool(tar, built)
+        self.assertEqual(code, 1)
+        self.assertIn("/system/lib64/hw/lights.msm8916.so", err)
+
+        code, out, err = self.run_tool(tar, built, "--allow-unread")
+        self.assertEqual(code, 0, err)
+        summary = json.loads((out / "unit.json").read_text())
+        self.assertEqual(summary["unread"], [])
+        self.assertEqual(
+            summary["unreadBuildCopy"],
+            [["/system/lib64/hw/lights.msm8916.so", "lstat failed: EACCES"]],
+        )
 
     def test_refuses_a_missing_build(self):
         code, _, err = self.run_tool(self.make_tar(MODULES), self.tmp / "nowhere")
@@ -533,6 +583,37 @@ class CheckExt4(unittest.TestCase):
         repeated = self.HEAD.replace("Pass 5: Checking group summary information", "Pass 4: Checking reference counts")
         self.assertEqual(self.check(repeated + self.PADDING + self.TAIL, 4), 1)
         self.assertEqual(self.check(self.HEAD + self.PADDING + self.PADDING + self.TAIL, 4), 1)
+
+
+class BacklightOverlayTest(unittest.TestCase):
+    def test_framework_overlay_allows_zero_minimum_brightness(self):
+        overlay = (
+            REPO
+            / "silvering"
+            / "device"
+            / "overlay"
+            / "frameworks"
+            / "base"
+            / "core"
+            / "res"
+            / "res"
+            / "values"
+            / "config.xml"
+        )
+        root = ET.parse(overlay).getroot()
+        self.assertEqual(root.tag, "resources")
+        values = {
+            elem.attrib["name"]: elem.text.strip()
+            for elem in root.findall("integer")
+            if "name" in elem.attrib and elem.text is not None
+        }
+        self.assertEqual(values.get("config_screenBrightnessSettingMinimum"), "0")
+
+        mk = (REPO / "silvering" / "device" / "silvering.mk").read_text(encoding="utf-8")
+        self.assertIn(
+            "DEVICE_PACKAGE_OVERLAYS := device/mirror/silvering/overlay $(DEVICE_PACKAGE_OVERLAYS)",
+            mk,
+        )
 
 
 if __name__ == "__main__":

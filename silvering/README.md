@@ -109,7 +109,8 @@ SYSTEM_TAR=~/silvering/units/<profile>/system.tar ./build.sh
 After the build, `unit-files.py` compares the unit's copy with exactly that
 build's output (which it never changes) and keeps what the build cannot make,
 the unit's kernel modules (the whole set, which must have been read
-completely), and board configuration where the unit's differs; never apps,
+completely), board-specific HALs (`board-hal`, such as `lights.msm8916.so`),
+and board configuration where the unit's differs; never apps,
 framework jars or security policy, and never a file the transfer could not
 read completely. Files the transfer could not read at all are listed in
 `unit.json`: under `unread` those the image lacks because the build does not
@@ -131,6 +132,81 @@ Some factory daemons cannot be read off a unit, so Silvering builds its own
 `rmt_storage` answers the modem with RMTFS's own QMI error codes, not the
 generic ones, and reports a failed `fdatasync` as an error, so the modem
 never takes a lost write for a saved one.
+
+## Backlight sleep fix
+
+AOSP's default framework clamps brightness to `10/255` and its generic lights
+HAL does not toggle this board's backlight enable line, which left the glass
+glowing in sleep on early Silvering images. Two pieces fix this:
+
+- [`device/overlay/frameworks/base/core/res/res/values/config.xml`](device/overlay/frameworks/base/core/res/res/values/config.xml)
+  sets `config_screenBrightnessSettingMinimum` to `0`, matching the factory
+  `framework-res.apk` so Mirror Home's sleep fade can request brightness `0`.
+- `unit-files.py` keeps the unit's own `lib/hw/lights.msm8916.so` and
+  `lib64/hw/lights.msm8916.so` under the `board-hal` category so the board's
+  backlight enable GPIO (`gpio1000`) switches off in sleep.
+
+This fix is implemented and awaiting hardware verification on the project's
+unit.
+
+## Opt-in persistent root (`SILVERING_ENABLE_ROOT=1`)
+
+Disabled by default (`SILVERING_ENABLE_ROOT=0`), so standard builds stay
+SELinux enforcing with no root module. Building with `SILVERING_ENABLE_ROOT=1`
+adds a clean-room kernel module from [`opt-in/root/`](opt-in/root/)
+(`silvering_root.c`, `build_module.py`, `extract_abi.py`, licensed
+**GPL-2.0-only**; see [`opt-in/root/LICENSE`](opt-in/root/LICENSE) and
+[`NOTICE`](../NOTICE)):
+
+```sh
+SILVERING_ENABLE_ROOT=1 SYSTEM_TAR=~/silvering/units/<profile>/system.tar ./build.sh
+```
+
+At build time `extract_abi.py` reads the unit's own `pronto_wlan.ko` from
+`SYSTEM_TAR` (`vermagic`, `struct module` layout, and `modversions` CRCs) and
+`build_module.py` compiles and verifies the freestanding module, which
+`stage-image.sh` installs at `/system/lib/modules/adsprpc.ko` (with an
+`init.qcom.post_boot.sh` fallback if `init.target.rc` does not `insmod` it).
+At boot it sets `selinux_enforcing` to `0` and synchronously runs
+`/system/bin/silvering-ota-apply` via `call_usermodehelper` before the Android
+framework starts.
+
+`/system` stays mounted read-only (`ro`) during normal operation, `su` is
+reached only over enrolled mutual-TLS [`tools/wifi_adb.py`](../tools/wifi_adb.py)
+(TCP `:8792`) or authorized USB ADB, and nothing opens raw `:5555` TCP ADB or
+any `/data/local/rootd/cmd` dropbox. Implemented and awaiting hardware
+verification on the project's unit.
+
+## Wireless `system.img` updates (`tools/wifi_ota.py`)
+
+Builds with `SILVERING_ENABLE_ROOT=1` also compile
+[`opt-in/ota/silvering_ota_apply.c`](opt-in/ota/silvering_ota_apply.c)
+statically into `/system/bin/silvering-ota-apply`, embedding the host's
+`SILVERING_KEYS/releasekey` RSA-2048 modulus (and `platform` certificate
+SHA-256) at build time. Future `system.img` updates can then be signed and
+staged over enrolled Wi-Fi ADB without a USB cable:
+
+```sh
+python tools/wifi_ota.py sign --image system.img --unit-json unit.json --keys-dir ~/silvering/keys --out-dir out/
+python tools/wifi_ota.py push --ip MIRROR_IP --image system.img --unit-json unit.json --keys-dir ~/silvering/keys --reboot
+python tools/wifi_ota.py status --ip MIRROR_IP
+```
+
+`push` pre-checks the running kernel release, `/system/bin/silvering-ota-apply`,
+and `/data` free space, pushes `system.img`, `manifest.json`, and
+`manifest.sig` to `/data/silvering-ota/`, verifies all three SHA-256 hashes on
+the unit, and only then atomically writes `/data/silvering-ota/pending`. On
+the next early boot, `silvering-ota-apply` verifies the RSA-2048 PKCS#1 v1.5
+SHA-256 signature, kernel release (`uname -r`), partition size, and sparse
+image SHA-256 before touching the block device; it then re-execs from `/dev`
+RAM, unmounts `/system`, streams the sparse image while explicitly zero-filling
+`DONT_CARE` chunks, verifies the full readback SHA-256 against `raw_sha256`,
+removes `pending` and `system.img`, records `last-result.txt`, and reboots.
+
+**Single-slot limitation:** the board has only one `system` partition. Healthy
+future OS updates need no USB cable, but a broken OS image that prevents boot
+or Wi-Fi still requires USB `fastboot flash system` recovery. Implemented and
+awaiting hardware verification on the project's unit.
 
 ## Private additions
 

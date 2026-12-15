@@ -21,7 +21,8 @@ Taken from the unit:
     which are built against the factory framework;
   - kernel modules, always: they must match the unit's kernel;
   - board configuration (audio routing, Wi-Fi, firmware, key layouts, ...)
-    where the unit's copy differs.
+    and board-specific HALs (such as lights.msm8916.so for backlight GPIO
+    switching) where the unit's copy differs.
 The build's own copy wins for every other file both have. Files the transfer
 could not read completely are never taken.
 
@@ -61,6 +62,13 @@ CONFIG_PREFIXES = (
     "etc/thermal-engine", "etc/gps.conf", "etc/izat.conf",
     "usr/keylayout/", "usr/keychars/", "usr/idc/", "vendor/etc/",
 )
+# Board-specific HALs that CAF also builds generically: the unit's copy wins when it differs.
+# Factory lights.msm8916.so switches the board's backlight enable GPIO (gpio1000 on
+# msm8916-g52cbf28) when brightness reaches 0, and depends only on standard bionic/liblog.
+BOARD_HAL_FILES = {
+    "lib/hw/lights.msm8916.so",
+    "lib64/hw/lights.msm8916.so",
+}
 
 
 class Refused(Exception):
@@ -77,6 +85,8 @@ def classify(path, built):
         return True, "missing"
     if path.startswith(CONFIG_PREFIXES):
         return True, "config"
+    if path in BOARD_HAL_FILES:
+        return True, "board-hal"
     return False, "built"
 
 
@@ -194,7 +204,7 @@ def extract(tar, built_system, files_dir):
         if not m.isfile() or rel in damaged:
             continue
         take, reason = classify(rel, os.path.isfile(built) and not os.path.islink(built))
-        if take and reason == "config" and same_content(m, tar, built):
+        if take and reason in ("config", "board-hal") and same_content(m, tar, built):
             # Same bytes, but the unit's owner and mode still apply.
             take, reason = False, "same"
             config_meta[rel] = [m.mode & 0o7777, m.uid, m.gid]
@@ -225,7 +235,7 @@ def extract(tar, built_system, files_dir):
         take, why = classify(rel, resolved is not None)
         if not take:
             not_needed.append([path, "built-link" if through_links and why == "built" else why])
-        elif why == "config":
+        elif why in ("config", "board-hal"):
             build_copy.append([path, reason])
         else:
             missing.append([path, reason])
@@ -322,7 +332,7 @@ def main(argv=None):
                "configMeta": config_meta,
                "links": [[rel, target] for rel, target in sorted(symlinks)],
                "byReason": {r: sorted(p for p, why, _ in taken if why == r)
-                            for r in ("kernel-module", "config", "missing")}}
+                            for r in ("kernel-module", "config", "board-hal", "missing")}}
     with open(os.path.join(args.out_dir, "unit.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps({"taken": len(taken), "counts": counts,
