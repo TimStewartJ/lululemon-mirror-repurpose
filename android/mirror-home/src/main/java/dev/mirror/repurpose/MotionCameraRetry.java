@@ -2,24 +2,34 @@ package dev.mirror.repurpose;
 
 /**
  * When motion detection tries the camera again after it failed to open or stopped
- * delivering frames. A camera that never opens must not be retried without end: on
- * Android 6 each failed open leaks memory in mediaserver until the unit runs out.
+ * delivering frames. On Android 6 each failed open leaks memory in mediaserver, so a
+ * camera that never opens (Silvering has no camera daemon) is tried twice more within
+ * minutes and then ever more rarely, up to once a day, while a camera that was only
+ * busy still comes back without a restart.
  */
 final class MotionCameraRetry {
-    static final int MAX_FAILURES = 3;
-    private static final long[] DELAYS_MS = {30_000L, 120_000L};
+    static final int QUICK_TRIES = 3;
+    private static final long HOUR_MS = 60L * 60L * 1000L;
+    private static final long[] QUICK_DELAYS_MS = {30_000L, 120_000L};
+    private static final long LONGEST_DELAY_MS = 24L * HOUR_MS;
 
     private MotionCameraRetry() {}
 
-    /** How long to wait after this many failures in a row: 0 for none, -1 once it should stop trying. */
+    /** How long to wait after this many failures in a row: 0 for none. */
     static long delayMs(int failures) {
         if (failures <= 0) {
             return 0L;
         }
-        if (failures >= MAX_FAILURES) {
-            return -1L;
+        if (failures < QUICK_TRIES) {
+            return QUICK_DELAYS_MS[failures - 1];
         }
-        return DELAYS_MS[failures - 1];
+        int doublings = failures - QUICK_TRIES;
+        return doublings >= 5 ? LONGEST_DELAY_MS : Math.min(LONGEST_DELAY_MS, HOUR_MS << doublings);
+    }
+
+    /** Whether the quick tries are spent and the camera is only tried rarely. */
+    static boolean slowed(int failures) {
+        return failures >= QUICK_TRIES;
     }
 
     /**

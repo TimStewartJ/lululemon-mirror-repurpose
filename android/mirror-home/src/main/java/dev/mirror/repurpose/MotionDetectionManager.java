@@ -34,9 +34,6 @@ final class MotionDetectionManager {
     private static final long HEALTH_INTERVAL_MS = 5_000L;
     private static final long FRAME_STALL_TIMEOUT_MS = 15_000L;
     private static final String RETRY_PREFS = "motion_camera_retry";
-    private static final String GAVE_UP = "The camera did not open in "
-            + MotionCameraRetry.MAX_FAILURES
-            + " tries. It is tried again after a restart or when motion sleep is switched off and on.";
 
     private final Context context;
     private final SharedPreferences retryStore;
@@ -86,8 +83,8 @@ final class MotionDetectionManager {
     private long cameraStartedElapsed;
     private long lastProcessedElapsed;
     private volatile int failures;
-    private long nextAttemptElapsed;
-    private Boolean lastEnabled;
+    private long failedAtElapsed;
+    private int failuresSwitchedOn;
 
     MotionDetectionManager(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -133,7 +130,7 @@ final class MotionDetectionManager {
         long frameElapsed = lastFrameElapsed;
         boolean healthy = isMonitoring();
         return new JSONObject()
-                .put("available", hasCamera() && MotionCameraRetry.delayMs(failures) >= 0)
+                .put("available", hasCamera())
                 .put("permissionGranted", hasPermission())
                 .put("monitoring", healthy)
                 .put("state", state)
@@ -161,13 +158,13 @@ final class MotionDetectionManager {
     private void reconcile() {
         cameraHandler.removeCallbacks(retry);
         sensitivity = configStore.getMotionSensitivity();
-        boolean enabled = configStore.isMotionEnabled();
-        if (Boolean.FALSE.equals(lastEnabled) && enabled) {
+        int switchedOn = configStore.getMotionSwitchedOnCount();
+        if (switchedOn != failuresSwitchedOn) {
             // Switching motion sleep on again earns a fresh set of tries.
+            failuresSwitchedOn = switchedOn;
             recordFailures(0);
         }
-        lastEnabled = enabled;
-        if (!enabled) {
+        if (!configStore.isMotionEnabled()) {
             stopCamera();
             publishState("disabled", "", false);
             return;
@@ -186,11 +183,9 @@ final class MotionDetectionManager {
             return;
         }
         // A refresh (each state broadcast brings one) never skips the wait between tries.
-        if (MotionCameraRetry.delayMs(failures) < 0) {
-            publishState("unavailable", GAVE_UP, false);
-            return;
-        }
-        long remaining = nextAttemptElapsed - SystemClock.elapsedRealtime();
+        long remaining = failures == 0
+                ? 0L
+                : failedAtElapsed + MotionCameraRetry.delayMs(failures) - SystemClock.elapsedRealtime();
         if (remaining > 0) {
             publishState("error", error.isEmpty() ? "Waiting to try the camera again" : error, false);
             cameraHandler.postDelayed(retry, remaining);
@@ -324,11 +319,11 @@ final class MotionDetectionManager {
         stopCamera();
         recordFailures(failures + 1);
         long wait = MotionCameraRetry.delayMs(failures);
-        if (wait < 0) {
-            publishState("unavailable", message + ". " + GAVE_UP, false);
-            return;
-        }
-        publishState("error", message, false);
+        String shown = MotionCameraRetry.slowed(failures)
+                ? message + ". The camera has failed " + failures + " times in a row; next try in "
+                        + Math.max(1L, wait / 3_600_000L) + " h"
+                : message;
+        publishState("error", shown, false);
         if (configStore.isMotionEnabled()) {
             cameraHandler.removeCallbacks(retry);
             cameraHandler.postDelayed(retry, wait);
@@ -336,27 +331,26 @@ final class MotionDetectionManager {
     }
 
     private void loadFailures() {
-        int stored = retryStore.getInt("failures", 0);
+        failuresSwitchedOn = retryStore.getInt("switchedOn", -1);
+        long storedElapsed = retryStore.getLong("elapsed", 0L);
         boolean sameBoot = MotionCameraRetry.sameBoot(
                 retryStore.getString("boot", ""),
-                retryStore.getLong("elapsed", 0L),
+                storedElapsed,
                 bootId,
                 SystemClock.elapsedRealtime());
-        failures = sameBoot ? Math.max(0, stored) : 0;
-        long wait = MotionCameraRetry.delayMs(failures);
-        // When the last failure was is unknown, wait the whole interval.
-        nextAttemptElapsed = wait > 0 ? SystemClock.elapsedRealtime() + wait : 0L;
+        failures = sameBoot ? Math.max(0, retryStore.getInt("failures", 0)) : 0;
+        failedAtElapsed = sameBoot ? storedElapsed : 0L;
     }
 
     private void recordFailures(int count) {
         long now = SystemClock.elapsedRealtime();
         failures = count;
-        long wait = MotionCameraRetry.delayMs(count);
-        nextAttemptElapsed = wait > 0 ? now + wait : 0L;
+        failedAtElapsed = now;
         retryStore.edit()
                 .putString("boot", bootId)
                 .putLong("elapsed", now)
                 .putInt("failures", count)
+                .putInt("switchedOn", failuresSwitchedOn)
                 .apply();
     }
 
