@@ -61,7 +61,7 @@
     "install": {
       "description": "The Silvering image accepted for this combination: null until an image has been written to such a unit and accepted there. The installer writes images only for an observed profile with an accepted image (and, for an observed profile without one, its first flash).",
       "type": ["object", "null"],
-      "required": ["acceptedOn", "firstFlash", "recipe", "evidence", "notProven"],
+      "required": ["acceptedOn", "firstFlash", "recipe", "evidence", "notProven", "knownIssues"],
       "additionalProperties": false,
       "properties": {
         "acceptedOn": {
@@ -87,6 +87,11 @@
         },
         "notProven": {
           "description": "What has not been shown on such a unit yet; empty when nothing is outstanding.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\S" }
+        },
+        "knownIssues": {
+          "description": "What is known to be wrong with the accepted image on such a unit, one short statement or link each; empty when nothing is.",
           "type": "array",
           "items": { "type": "string", "pattern": "\\S" }
         }

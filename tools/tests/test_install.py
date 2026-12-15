@@ -545,7 +545,7 @@ PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "
            "sources": ["test"], "board": {"labels": [], "soc": "test"},
            "match": {"kernelRelease": KERNEL, "platform": "msm8916", "moduleMachine": "aarch64"}, "mirrorOsVersions": [],
            "install": {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-14", "recipe": "0123456789abcdef" * 2 + "01234567",
-                       "evidence": ["test"], "notProven": ["audio"]}, "notes": ""}
+                       "evidence": ["test"], "notProven": ["audio"], "knownIssues": ["dim backlight"]}, "notes": ""}
 REAL_BOARD_PROFILES = install.board_profiles
 REAL_DEFAULT_JOURNAL = install.default_journal
 REAL_JOURNAL_UNIT = install.journal_unit
@@ -857,7 +857,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(result["profile"], {"id": "msm8916-gtest", "kernelRelease": KERNEL, "platform": "msm8916",
                                              "evidence": "observed", "installable": True, "firstFlash": False})
         self.assertIn("recipe commit 0123456789ab was accepted for profile msm8916-gtest on 2026-12-15", result["notes"][1])
-        self.assertIn("Not yet shown on such a unit: audio.", result["notes"][1])
+        self.assertIn("Not yet shown on such a unit: audio. Known issues: dim backlight.", result["notes"][1])
         system = result["images"]["system"]
         self.assertEqual((system["kernelRelease"], system["vermagic"], system["module"], system["moduleMachine"]),
                          (KERNEL, VERMAGIC, "/system/lib/modules/pronto/pronto_wlan.ko", "aarch64"))

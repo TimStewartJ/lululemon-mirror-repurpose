@@ -38,6 +38,8 @@ while there is none:
   each.
 - `notProven`: what has not been shown on such a unit yet (empty once
   nothing is outstanding).
+- `knownIssues`: what is known to be wrong with the image on such a unit
+  (empty when nothing is).
 
 The schema refuses any other field, a missing one, or a shortened commit; a
 test refuses an accepted image on a `reported` profile or one without

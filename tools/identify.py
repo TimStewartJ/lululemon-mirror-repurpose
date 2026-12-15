@@ -239,6 +239,7 @@ def accepted_image(profile: dict) -> str:
     accepted = profile["install"]
     outstanding = (f" Not yet shown on such a unit: {'; '.join(accepted['notProven'])}."
                    if accepted["notProven"] else "")
+    outstanding += f" Known issues: {'; '.join(accepted['knownIssues'])}." if accepted["knownIssues"] else ""
     return (f"A Silvering image built from recipe commit {accepted['recipe'][:12]} was accepted for profile "
             f"{profile['id']} on {accepted['acceptedOn']}; build from that commit or a later one of main.{outstanding}")
 
