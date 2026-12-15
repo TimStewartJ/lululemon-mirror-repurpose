@@ -5,9 +5,11 @@ Mirror Home built in. It writes only `system` and `userdata` and keeps the
 board's own signed boot image and kernel (see [board profiles](../profiles/README.md)).
 
 **Work in progress.** These files fetch the sources and build them in a pinned
-container. Images build, but none has been written to a unit yet. Owners
-will follow [Getting started with Silvering](../docs/getting-started-silvering.md)
-(a draft until then).
+container. The first image was written to the project's own unit on
+2026-12-14 and has run there since. No board profile names an installable
+image yet, so owners cannot follow
+[Getting started with Silvering](../docs/getting-started-silvering.md)
+(a draft) until one does; it lists what is not yet proven on a unit.
 
 ## Where the sources come from
 
@@ -118,6 +120,25 @@ then lays the unit's files over a copy of the build's `/system`, gives them
 the owners and modes they have on the unit, makes `system.img` in
 `~/silvering/images/`, and checks that the image holds exactly that tree with
 those owners and modes. The overlay is kept in `~/silvering/overlays/`.
+
+## Silvering's own replacements
+
+Some factory daemons cannot be read off a unit, so Silvering builds its own
+(see the [guide, stage 6](../docs/getting-started-silvering.md#6-build-the-image)):
+`ssr_setup` (`device/ssr`) and `rmt_storage` (`device/rmtfs`).
+`rmt_storage` answers the modem with RMTFS's own QMI error codes, not the
+generic ones, and reports a failed `fdatasync` as an error, so the modem
+never takes a lost write for a saved one.
+
+## Private additions
+
+An owner's own additions that cannot be published, such as a camera daemon,
+go in `vendor/mirror-private` of the build host's source tree, never in this
+repository. `silvering.mk` takes `vendor/mirror-private/camera/camera.mk`
+when it exists. `build.sh` counts that folder among the product's inputs, so
+adding or removing an addition clears what earlier builds installed; when
+it changes, `build.sh` also removes the private modules' intermediates,
+because make does not track compiler flags.
 
 ## userdata and the first flash
 

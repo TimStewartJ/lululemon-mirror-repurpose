@@ -97,9 +97,9 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 
 ## Before the cable
 
-1. The image, built by `python tools\install.py build --host lazrik --unit
+1. The image, built by `python tools\install.py build --host BUILD_HOST --unit
    <unit folder> --approved <approved list>` (the getting-started guide's
-   stages 4 to 6; it runs `build.sh` on lazrik with `ALLOW_UNREAD=<approved
+   stages 4 to 6; it runs `build.sh` on the build host with `ALLOW_UNREAD=<approved
    list>`, one path per line, and the build refuses if the unread files
    the image needs are not exactly those). Only such a build leaves the
    approved list beside the image and names it in the unit folder's
@@ -133,7 +133,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
        ./userdata.sh <partition-size:userdata, 0x...> adbkey.pub userdata.img
    ```
 
-4. Fetch `system.img` with `python tools\install.py fetch --host lazrik
+4. Fetch `system.img` with `python tools\install.py fetch --host BUILD_HOST
    --unit <unit folder> --images <folder>` (the getting-started guide's
    stage 7; it takes only an image `build --approved` made, and reads it
    twice) and, in the session, make the new `userdata.img` with

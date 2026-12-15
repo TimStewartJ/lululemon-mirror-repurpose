@@ -40,14 +40,17 @@ explicit word: no flash profile exists yet.
 
 ## Silvering
 
-**Silvering** is the project's planned rebuilt Android 6.0.1 for MIRROR
+**Silvering** is the project's rebuilt Android 6.0.1 for MIRROR
 units, with Mirror Home built in. (Named for the reflective layer behind a
 mirror's glass.) It replaces only the `system` and `userdata`
 partitions and keeps each board's own signed bootloader, boot image and
 kernel, so secure boot does not stand in its way; the image must instead
 match the board's kernel, which is what [board profiles](profiles/README.md)
-record. **No unit runs it yet**: images build, but none has been written to
-a unit or accepted in a profile, so no unit can install it today.
+record. **One unit runs it**: the project's own (profile
+`msm8916-g52cbf28`), first written on 2026-12-14. No profile has an accepted
+image yet, so no other unit can install it today. Not yet proven on a unit:
+OTA rollback (proven on the emulator), the ten-minute heat watch with a film
+playing, and audio.
 [OS replacement](docs/os-replacement.md)
 describes a different, blocked idea (a new kernel or Linux), not Silvering.
 Its build recipe is in [silvering/](silvering/README.md), and the owner's
@@ -90,5 +93,5 @@ cannot read it.
 - Update the guide a person uses for what you changed, and `CHANGELOG.md`.
 - Never commit firmware, factory APKs, keys, `keystore.properties`, serial
   numbers, pairing tokens, Wi-Fi names, or anything under `build/`.
-- Never commit Qualcomm vendor files. Silvering images will be built from
+- Never commit Qualcomm vendor files. Silvering images are built from
   files taken from the owner's own unit.
