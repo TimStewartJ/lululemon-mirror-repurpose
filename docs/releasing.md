@@ -35,9 +35,12 @@ so that each box is ticked there.
   - [ ] `install.py final` exit 0: cold boot from the wall, Mirror Home in
     front on Wi-Fi, the supervisor answering, and the ten-minute heat watch
     with a film playing;
-  - [ ] an OTA update to the release's Mirror Home with `.\tools\ota.ps1 push`,
-    and an automatic rollback from a
-    [failure-injection build](ota-updates.md#failure-injection-build);
+  - [ ] an OTA update to the release's Mirror Home with `.\tools\ota.ps1 push`;
+  - [ ] an OTA rollback, every release: push a signed
+    [failure-injection build](ota-updates.md#failure-injection-build) with a
+    code above the release's (`.\tools\ota.ps1 push`). `push` exits 1 and the
+    same transaction ends in state `rolled_back`, with the release's Mirror
+    Home running again;
   - [ ] `.\tools\validate.ps1 mirror --exercise` passes afterwards;
   - [ ] if the release ships it, [private Wi-Fi debugging](getting-started-silvering.md#private-wi-fi-debugging):
     `wifi_adb.py enroll`, `connect` after a cold boot without USB, and
