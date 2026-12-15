@@ -20,12 +20,13 @@
   ],
   "install": {
     "acceptedOn": "2026-12-15",
-    "firstFlash": "2026-12-14",
+    "firstFlash": "2026-12-11",
     "recipe": "150a7fe1cca28d28b98ce6bffe96c1f5640306ae",
     "evidence": [
-      "First flash 2026-12-14: image silvering-userdebug-20261214-175349, built from 150a7fe (the head of PR #39, merged into main as 2a0ba7d with the same silvering/ recipe), booted to Mirror Home",
+      "First flash 2026-12-11: the image reached Android, then the chip reset into Qualcomm download mode in a loop, because the image lacked ssr_setup and rmt_storage (PR #38 and #39 add them)",
+      "Stable since 2026-12-14: image silvering-userdebug-20261214-175349, built from 150a7fe (the head of PR #39, merged into main as 2a0ba7d with the same silvering/ recipe), booted to Mirror Home",
       "On that image: Wi-Fi, pairing, device owner (OTA supervisor 1.4.1) and an OTA upgrade of Mirror Home to 2.3.0-dev.34",
-      "Unread files of the first flash's public image: 63 approved of 65 proposed",
+      "Unread files of that public image: 63 approved of 65 proposed",
       "OTA rollback on 2026-12-15: a signed Mirror Home build that fails its health check (version code 111), pushed over the air, was rolled back automatically to 2.3.0-dev.34 (code 110) in the same transaction, without a reboot, with pairing and settings intact",
       "Image silvering-userdebug-20261214-230603, built from 8e32a88 with an owner-private addition from vendor/mirror-private (fingerprint mirror/silvering/msm8916_64:6.0.1/MMB29M/8e32a8840e5a): cold boot without a cable and ADB over Wi-Fi on 2026-12-14, and again after a move on 2026-12-15 (boot completed, rmt_storage running, sleep after inactivity)"
     ],
@@ -37,5 +38,5 @@
       "the backlight stays at 10/255 while the display sleeps (fix pending)"
     ]
   },
-  "notes": "The project's own unit: MirrorOS 1.5.1, fingerprint mirror/mirror/msm8916_64:6.0.1/IFC-6309-2.0-MIR/329, kernel built 2019-06-25. Printed board label not recorded. SELinux enforcing. Its readable /system was copied privately for building Silvering. Runs Silvering since its first flash on 2026-12-14."
+  "notes": "The project's own unit: MirrorOS 1.5.1, fingerprint mirror/mirror/msm8916_64:6.0.1/IFC-6309-2.0-MIR/329, kernel built 2019-06-25. Printed board label not recorded. SELinux enforcing. Its readable /system was copied privately for building Silvering. First flashed with Silvering on 2026-12-11; runs it stably since 2026-12-14."
 }

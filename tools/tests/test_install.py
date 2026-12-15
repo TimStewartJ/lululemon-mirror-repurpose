@@ -544,7 +544,7 @@ VERITY = struct.pack("<II", install.VERITY_MAGIC, 0)
 PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "test", "evidence": "observed",
            "sources": ["test"], "board": {"labels": [], "soc": "test"},
            "match": {"kernelRelease": KERNEL, "platform": "msm8916", "moduleMachine": "aarch64"}, "mirrorOsVersions": [],
-           "install": {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-14", "recipe": "0123456789abcdef" * 2 + "01234567",
+           "install": {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-11", "recipe": "0123456789abcdef" * 2 + "01234567",
                        "evidence": ["test"], "notProven": ["audio"], "knownIssues": ["dim backlight"]}, "notes": ""}
 REAL_BOARD_PROFILES = install.board_profiles
 REAL_DEFAULT_JOURNAL = install.default_journal

@@ -12,7 +12,7 @@ import identify  # noqa: E402
 
 SERIAL = "bebf077"
 KERNEL = "3.10.49-perf-gf46dad5260f"
-ACCEPTED = {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-14", "recipe": "150a7fe1cca28d28b98ce6bffe96c1f5640306ae",
+ACCEPTED = {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-11", "recipe": "150a7fe1cca28d28b98ce6bffe96c1f5640306ae",
             "evidence": ["booted to Mirror Home"], "notProven": ["audio"], "knownIssues": []}
 GETPROP = f"""[ro.board.platform]: [msm8916]
 [ro.build.fingerprint]: [mirror/mirror/msm8916_64:6.0.1/IFC-6309-2.0-MIR/329:user/release-keys]

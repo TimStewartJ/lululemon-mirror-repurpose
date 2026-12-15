@@ -1,8 +1,11 @@
 # Board profiles
 
 **Silvering** is the project's rebuilt Android 6.0.1, with Mirror Home
-built in. The project's own unit (`msm8916-g52cbf28`) has run it since its
-first flash on 2026-12-14, and that profile has an accepted image
+built in. The project's own unit (`msm8916-g52cbf28`) was first flashed on
+2026-12-11 (that image reset into download mode in a loop, fixed by
+[#38](https://github.com/TimStewartJ/lululemon-mirror-repurpose/pull/38) and
+[#39](https://github.com/TimStewartJ/lululemon-mirror-repurpose/pull/39)) and
+has run it stably since 2026-12-14; that profile has an accepted image
 ([guide](../docs/getting-started-silvering.md)). It writes only
 `system` and `userdata` and keeps the board's signed boot image and kernel.
 
@@ -62,8 +65,10 @@ test refuses an accepted image on a `reported` profile or one without
    owner's go-ahead, with `--first-flash <profile>` on `plan` and `flash`
    ([FIRST-FLASH.md](../silvering/FIRST-FLASH.md)). Only an `observed`
    profile without an accepted image takes the flag.
-4. **Accepted.** Once the unit passes the first flash's checks, a pull
-   request fills in `install`. From then on `plan` and `flash` write images
+4. **Accepted.** Once an image passes the first flash's checks on the unit,
+   a pull request fills in `install`. A first flash that fails is fixed in
+   the recipe and repeated with the flag, as `msm8916-g52cbf28`'s was
+   (first flash 2026-12-11, stable from recipe `150a7fe` on 2026-12-14). From then on `plan` and `flash` write images
    for the profile without the flag, refuse the flag for it, and
    `tools/identify.py` reports `Silvering can be installed: yes`.
 
