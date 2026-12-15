@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- Silvering was first written to a unit, the project's own
+  (`msm8916-g52cbf28`), on 2026-12-14. Wi-Fi, pairing, the device owner, an
+  OTA update of Mirror Home, motion and inactivity sleep (with a privately
+  built camera daemon), a cold boot with the cable out and private
+  Wi-Fi debugging work there. OTA rollback is proven on the Android 6
+  emulator only; the heat watch with a film playing and audio are not yet
+  proven on a unit. No profile names an installable image yet.
+
+- Silvering: own `ssr_setup` (#38). The factory left every subsystem at the
+  `SYSTEM` restart level with download mode on, so a modem or DSP fault
+  took the unit into Qualcomm's 9008 download mode. `ssr_setup` turns
+  download mode and RAM dumps off and keeps setting each subsystem to
+  `RELATED` and reading it back, so a crash restarts that core alone.
+
+- Silvering: own `rmt_storage`, software keystore, no TeleService, Mirror
+  Home the only home (#39). `rmt_storage` serves the modem's EFS partitions
+  (`modemst1`, `modemst2`, `fsg`, `fsc`) over QMI RMTFS; without it the
+  modem's watchdog restarted the unit about every three minutes. It answers
+  with RMTFS's own error codes and reports a failed sync, so the modem never
+  takes a lost write for a saved one. The vendor keystore and gatekeeper
+  need TrustZone's `qseecomd`, which cannot be read off a unit, so Android's
+  software ones stand in. TeleService, which crash-loops without cellular
+  service, and Trebuchet are left out. The project's unit now approves 63
+  unread files, not 65.
+
+- Motion detection backs off when the camera does not open (#40, Mirror Home
+  2.3.0-dev.34). Each failed open leaks memory in `mediaserver`, and on
+  Silvering without a camera daemon Mirror Home retried about fifteen times
+  a second until low memory left the glass black. It now tries three times
+  (at once, after 30 seconds, after two minutes), then after an hour,
+  doubling up to once a day. Switching motion off and on, or a frame
+  arriving, starts the count over.
+
+- Silvering: optional private additions from `vendor/mirror-private` (#41).
+  `silvering.mk` takes `vendor/mirror-private/camera/camera.mk` when the
+  build host has it, so an owner's own camera daemon can be part of the
+  image while this repository holds no vendor code. `build.sh` counts the
+  folder among the product's inputs and, when it changes, removes the
+  private modules' intermediates, because make does not track compiler
+  flags.
+
 - Silvering: optional [private Wi-Fi debugging](docs/getting-started-silvering.md#private-wi-fi-debugging).
   Enroll one Android-authorized computer over USB with `tools/wifi_adb.py`;
   it can open encrypted, time-limited ADB sessions again after boot. Off by
