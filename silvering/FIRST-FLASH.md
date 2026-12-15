@@ -10,7 +10,9 @@ seen, leave the unit as it is, and do not look for a way around it (no
 `fastboot oem`, no unlock, no other partition).
 
 Only `system` and `userdata` are written. `boot`, `aboot`, `recovery` and every
-other partition stay as the factory left them. `stage-image.sh` leaves the
+other partition stay as the factory left them; once Silvering runs, the modem
+updates its own EFS partitions (`modemst1`, `modemst2`, `fsg`, `fsc`) through
+`rmt_storage`, as it did on the factory Android. `stage-image.sh` leaves the
 build's recovery installer (`install-recovery.sh`, `recovery-from-boot.p`) out
 of `system.img`, so nothing on the new system writes `recovery` either.
 

@@ -27,7 +27,7 @@ Open an issue with what you saw.
 |---|---|
 | `system` | Written with your Silvering image. |
 | `userdata` | Written with an empty file system that holds only your computer's ADB key. |
-| `boot`, `aboot`, `recovery` and every other partition | Never written. The board's signed bootloader, boot image and kernel stay, so secure boot does not stand in the way. The installer has no command that writes them. |
+| `boot`, `aboot`, `recovery` and every other partition | Never written by the installer. The board's signed bootloader, boot image and kernel stay, so secure boot does not stand in the way. The installer has no command that writes them. Once Silvering runs, the modem keeps its own settings in `modemst1`, `modemst2`, `fsg` and `fsc` through `rmt_storage`, as the factory Android did. |
 
 Lost for good once `system` is written:
 
