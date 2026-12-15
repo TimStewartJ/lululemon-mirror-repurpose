@@ -154,8 +154,15 @@ fi
 
 # A module whose input went away (an APK left out, a library dropped) leaves
 # its installed files in out/; when the product's inputs change, clear the
-# installed tree so that it holds only what this build makes.
-inputs=$( (cd "$product" && find . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1)
+# installed tree so that it holds only what this build makes. An owner's
+# private additions (vendor/mirror-private, see silvering.mk) count as inputs.
+private_addons=$root/src/vendor/mirror-private
+inputs=$( {
+    (cd "$product" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+    if [ -d "$private_addons" ]; then
+        (cd "$private_addons" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|^|private |')
+    fi
+} | sha256sum | cut -d' ' -f1)
 stamp=$root/src/out/.silvering-inputs-$target
 clean=
 if [ "$(cat "$stamp" 2>/dev/null)" != "$inputs" ]; then
