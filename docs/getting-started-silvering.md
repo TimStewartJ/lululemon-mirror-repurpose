@@ -27,7 +27,7 @@ Open an issue with what you saw.
 |---|---|
 | `system` | Written with your Silvering image. |
 | `userdata` | Written with an empty file system that holds only your computer's ADB key. |
-| `boot`, `aboot`, `recovery` and every other partition | Never written. The board's signed bootloader, boot image and kernel stay, so secure boot does not stand in the way. The installer has no command that writes them. |
+| `boot`, `aboot`, `recovery` and every other partition | Never written by the installer. The board's signed bootloader, boot image and kernel stay, so secure boot does not stand in the way. The installer has no command that writes them. Once Silvering runs, the modem keeps its own settings in `modemst1`, `modemst2`, `fsg` and `fsc` through `rmt_storage`, as the factory Android did. |
 
 Lost for good once `system` is written:
 
@@ -282,6 +282,26 @@ Mirror Home nor `adb` may read them under the factory policy, and once
 `system` is written they are gone. What Silvering lacks without them is not
 known until it runs. Decide whether to go on without them. **Stop** if not.
 
+The first flash (2026-12-14) showed what three of them cost, and Silvering
+now carries its own replacements. Without them the image is not usable:
+
+- **`ssr_setup`** (Silvering's own). The factory left subsystem restart at
+  `SYSTEM` with `download_mode=1`, so any modem or DSP fault took the whole
+  unit into Qualcomm's 9008 download mode. `ssr_setup` sets each subsystem to
+  `RELATED` and download mode to 0.
+- **`rmt_storage`** (Silvering's own, `silvering/device/rmtfs`). Without it the
+  modem's watchdog fires about every 40 seconds ("stalled initialization") and
+  the unit restarts about every three minutes. It serves the modem's EFS
+  partitions (`modemst1`, `modemst2`, `fsg`, `fsc`) over the QMI RMTFS service.
+- **Keystore without `qseecomd`.** The vendor keystore and gatekeeper HALs need
+  TrustZone's `qseecomd`, so the image leaves them out and Android uses its
+  software keystore.
+
+It also leaves out TeleService, which crash-loops on a unit with no cellular
+service, and Trebuchet, so that Mirror Home is the only home screen. With
+`ssr_setup` and `rmt_storage` built, the project's unit approves 63 files,
+not 65.
+
 If you go on, save that list as `unread-approved.txt` and build the image
 you will write:
 
@@ -413,7 +433,19 @@ fastboot -s $serial reboot
 gave (`$serial`): the installer knows the unit in fastboot by it. If the
 serial differs, or `reboot` does not bring the factory Android back:
 **Stop**. Then power it off again and hold VOL-
-while powering it on: it stays in fastboot for the next stages.
+while powering it on: it stays in fastboot for the next stages. While Android
+runs with ADB authorized, `adb -s $serial reboot bootloader` reaches fastboot
+with no buttons.
+
+**On Windows, fastboot lists nothing** while Device Manager shows the unit
+(`USB\VID_18D1&PID_D00D`): a driver installed by a third-party tool (libwdi or
+Zadig) may give it an interface GUID fastboot does not look for. Bind it to
+Windows' own signed WinUSB entry instead: in Device Manager, update the
+driver, browse, pick from the list, choose **Universal Serial Bus devices**,
+then **ADB Device**. A Windows on ARM computer cannot take Google's x64-only USB
+driver either, and this entry works there too. Avoid USB-C dongle hubs: the
+project's unit failed to enumerate in fastboot through one ("Device Descriptor
+Request Failed") and worked when plugged straight into the computer.
 
 ## 9. Plan and the userdata image
 

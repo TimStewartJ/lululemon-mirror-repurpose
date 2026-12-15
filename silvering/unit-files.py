@@ -46,6 +46,11 @@ SKIP_SUFFIXES = (".apk", ".jar", ".odex", ".oat", ".art", ".vdex", ".dex")
 SKIP_FILES = {
     "build.prop", "recovery-from-boot.p", "bin/install-recovery.sh",
     "etc/recovery-resource.dat",
+    # TrustZone-backed keymaster and gatekeeper need qseecomd, which the unit would not give up; Android's
+    # software ones stand in (stage-image.sh).
+    "vendor/lib64/hw/keystore.msm8916.so", "vendor/lib64/hw/gatekeeper.msm8916.so",
+    "vendor/lib/hw/keystore.msm8916.so", "vendor/lib/hw/gatekeeper.msm8916.so",
+    "lib/hw/keystore.qcom.so", "lib64/hw/keystore.qcom.so",
 }
 MODULE_PREFIX = "lib/modules/"
 # Board configuration: the unit's copy wins when it differs.

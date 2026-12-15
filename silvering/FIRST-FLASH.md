@@ -10,7 +10,9 @@ seen, leave the unit as it is, and do not look for a way around it (no
 `fastboot oem`, no unlock, no other partition).
 
 Only `system` and `userdata` are written. `boot`, `aboot`, `recovery` and every
-other partition stay as the factory left them. `stage-image.sh` leaves the
+other partition stay as the factory left them; once Silvering runs, the modem
+updates its own EFS partitions (`modemst1`, `modemst2`, `fsg`, `fsc`) through
+`rmt_storage`, as it did on the factory Android. `stage-image.sh` leaves the
 build's recovery installer (`install-recovery.sh`, `recovery-from-boot.p`) out
 of `system.img`, so nothing on the new system writes `recovery` either.
 
@@ -82,6 +84,12 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    approved list>`), so the files the transfer reported unread are, apart
    from those the build makes, exactly the approved ones: absent from the
    image (`unread`) or carried in the build's version (`unreadBuildCopy`).
+   The first flash (2026-12-14) answered that for three of them. Silvering
+   now builds its own `ssr_setup` (subsystem restart `RELATED`, no download
+   mode) and `rmt_storage` (the modem's EFS over QMI RMTFS); without the latter
+   the modem's watchdog restarted the unit every three minutes. It uses
+   Android's software keystore, because the vendor HALs need `qseecomd`. It
+   also leaves out TeleService and Trebuchet, so the approved list is 63.
 2. **Restore path.** Before the first write, show that fastboot is reachable by
    hand (hold VOL- while powering on) and that `fastboot reboot` returns to
    Android. If the bootloader refuses a write before writing anything (a locked

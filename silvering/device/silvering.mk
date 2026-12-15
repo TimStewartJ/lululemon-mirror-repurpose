@@ -9,7 +9,7 @@ PRODUCT_BRAND := mirror
 PRODUCT_MODEL := MIRROR
 PRODUCT_MANUFACTURER := Silvering
 
-PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug ssr_setup
+PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug ssr_setup rmt_storage
 
 # Subsystem crashes must not take the unit down. The board's init starts ssr_setup when this property is
 # set; Silvering's own ssr_setup (device/ssr) sets every subsystem to RELATED, turns off RAM dumps and turns
