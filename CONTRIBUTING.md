@@ -38,6 +38,10 @@ python tools/check.py
 GitHub CI runs this same gate. SDK setup requests `platform-tools`, then
 explicitly installs Android SDK Platform 35 and Build Tools 35.0.0. The legacy
 SDK `tools` package is not needed and must not be part of the bootstrap request.
+CI runs once per push to a pull request, and again on `main`. A job that
+fails with `Received status code 429 from server: Too Many Requests` was
+turned away by Maven Central, not failed by the change: run the failed jobs
+again with `gh run rerun RUN_ID --failed`.
 Optional artwork tests skip when their Python or GPU dependencies are absent;
 validate renderer changes locally with those dependencies installed. The
 tests of the character preview (`tools/mascots.py`) skip without Pillow, which
@@ -76,9 +80,18 @@ Hardware-affecting changes should also document:
 4. the observed result, and
 5. the verified rollback.
 
-Mirror Home release version codes must increase for OTA. Test-only
-`mirrorOtaHealthFailureTest` artifacts must use a unique version code, remain
-outside source control, and be followed by a verified automatic rollback.
+Mirror Home release version codes must increase for OTA. A build without
+version properties takes the last release's (2.2.0, code 76), below what
+units run, so the supervisor refuses it as a downgrade. Build anything meant
+for a unit with a higher code, quoting the dotted value in PowerShell:
+
+```powershell
+.\gradlew.bat :android:mirror-home:assembleRelease '-PmirrorHomeVersionCode=CODE' '-PmirrorHomeVersionName=X.Y.Z'
+```
+
+Test-only `mirrorOtaHealthFailureTest` artifacts must use a unique version
+code, remain outside source control, and be followed by a verified automatic
+rollback.
 
 Before a release, refresh the bundled time-zone table from the newest IANA
 data. `--check` instead lists zones whose rules changed since it was written:
@@ -92,6 +105,10 @@ The `tzdata` package can trail a new IANA release by some days. Compare the
 release that `--check` names with <https://data.iana.org/time-zones/tzdb/version>;
 if IANA is ahead, `python -m pip install git+https://github.com/python/tzdata`
 installs the same package from its repository, which is updated first.
+
+## Releasing
+
+Releases follow the checklist in [Releasing the platform](docs/releasing.md).
 
 ## Commit scope
 

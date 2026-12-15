@@ -1,11 +1,21 @@
 name: CI
 
+# A branch with a pull request is checked once, as the pull request; push
+# runs are for main only.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels its older run. Each run on main has a
+# group of its own, so no main run is cancelled or dropped from the queue and
+# every commit on main keeps its result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate:
@@ -26,6 +36,28 @@ jobs:
 
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      # Maven Central answers bursts of downloads with HTTP 429. Keep what
+      # Gradle downloaded, and let it wait longer before giving up on a
+      # repository: 4, 8, 16 and 32 seconds instead of 1 and 2.
+      - name: Restore Gradle's downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: gradle-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-${{ github.job }}-
+
+      - name: Let Gradle wait out rate limits
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo "systemProp.org.gradle.internal.repository.max.tentatives=5"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=4000"
+            echo "systemProp.org.gradle.internal.network.retry.max.attempts=5"
+            echo "systemProp.org.gradle.internal.network.retry.initial.backOff=4000"
+          } >> ~/.gradle/gradle.properties
 
       # The companion's tests.
       - uses: actions/setup-node@v4
@@ -79,6 +111,28 @@ jobs:
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+
+      # Maven Central answers bursts of downloads with HTTP 429. Keep what
+      # Gradle downloaded, and let it wait longer before giving up on a
+      # repository: 4, 8, 16 and 32 seconds instead of 1 and 2.
+      - name: Restore Gradle's downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: gradle-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-${{ github.job }}-
+
+      - name: Let Gradle wait out rate limits
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo "systemProp.org.gradle.internal.repository.max.tentatives=5"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=4000"
+            echo "systemProp.org.gradle.internal.network.retry.max.attempts=5"
+            echo "systemProp.org.gradle.internal.network.retry.initial.backOff=4000"
+          } >> ~/.gradle/gradle.properties
 
       # The voice checks recognise speech with the model an owner installs.
       - name: Restore the speech model

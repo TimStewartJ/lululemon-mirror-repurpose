@@ -90,5 +90,15 @@ TLS-capable current components.
 
 ## Reporting
 
-Open a private security report before publishing a vulnerability that affects
-devices beyond the discontinued MIRROR hardware profile.
+Report a vulnerability privately before publishing it, above all one that
+affects devices beyond the discontinued MIRROR hardware profile:
+
+1. If the repository's **Security** tab offers **Report a vulnerability**,
+   use it: only the maintainers see the report.
+2. Otherwise open a public issue titled "Security contact request" that says
+   only that you have something to report privately. Leave out what is
+   affected, how, and any proof; a maintainer will reply with a private way
+   to send it.
+
+Never put secrets from the list above, or a unit's serial number or
+network details, in a report.
