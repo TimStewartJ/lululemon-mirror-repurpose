@@ -2,6 +2,7 @@ package dev.mirror.repurpose;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
@@ -15,6 +16,8 @@ import android.util.Log;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.FileReader;
 import java.io.IOException;
 import java.util.List;
 
@@ -30,9 +33,14 @@ final class MotionDetectionManager {
     private static final long FRAME_INTERVAL_MS = 500L;
     private static final long HEALTH_INTERVAL_MS = 5_000L;
     private static final long FRAME_STALL_TIMEOUT_MS = 15_000L;
-    private static final long RETRY_INTERVAL_MS = 30_000L;
+    private static final String RETRY_PREFS = "motion_camera_retry";
+    private static final String GAVE_UP = "The camera did not open in "
+            + MotionCameraRetry.MAX_FAILURES
+            + " tries. It is tried again after a restart or when motion sleep is switched off and on.";
 
     private final Context context;
+    private final SharedPreferences retryStore;
+    private final String bootId;
     private final ConfigStore configStore;
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -77,11 +85,17 @@ final class MotionDetectionManager {
     private volatile long lastMotionAt;
     private long cameraStartedElapsed;
     private long lastProcessedElapsed;
+    private volatile int failures;
+    private long nextAttemptElapsed;
+    private Boolean lastEnabled;
 
     MotionDetectionManager(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
         configStore = new ConfigStore(this.context);
+        retryStore = this.context.getSharedPreferences(RETRY_PREFS, Context.MODE_PRIVATE);
+        bootId = readBootId();
+        loadFailures();
         cameraId = findCameraId();
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
@@ -119,7 +133,7 @@ final class MotionDetectionManager {
         long frameElapsed = lastFrameElapsed;
         boolean healthy = isMonitoring();
         return new JSONObject()
-                .put("available", hasCamera())
+                .put("available", hasCamera() && MotionCameraRetry.delayMs(failures) >= 0)
                 .put("permissionGranted", hasPermission())
                 .put("monitoring", healthy)
                 .put("state", state)
@@ -147,7 +161,13 @@ final class MotionDetectionManager {
     private void reconcile() {
         cameraHandler.removeCallbacks(retry);
         sensitivity = configStore.getMotionSensitivity();
-        if (!configStore.isMotionEnabled()) {
+        boolean enabled = configStore.isMotionEnabled();
+        if (Boolean.FALSE.equals(lastEnabled) && enabled) {
+            // Switching motion sleep on again earns a fresh set of tries.
+            recordFailures(0);
+        }
+        lastEnabled = enabled;
+        if (!enabled) {
             stopCamera();
             publishState("disabled", "", false);
             return;
@@ -163,6 +183,17 @@ final class MotionDetectionManager {
             return;
         }
         if (camera != null) {
+            return;
+        }
+        // A refresh (each state broadcast brings one) never skips the wait between tries.
+        if (MotionCameraRetry.delayMs(failures) < 0) {
+            publishState("unavailable", GAVE_UP, false);
+            return;
+        }
+        long remaining = nextAttemptElapsed - SystemClock.elapsedRealtime();
+        if (remaining > 0) {
+            publishState("error", error.isEmpty() ? "Waiting to try the camera again" : error, false);
+            cameraHandler.postDelayed(retry, remaining);
             return;
         }
         startCamera();
@@ -260,6 +291,9 @@ final class MotionDetectionManager {
                 lastScore = result.score;
                 lastFrameAt = System.currentTimeMillis();
                 if (!monitoring) {
+                    if (failures != 0) {
+                        recordFailures(0);
+                    }
                     publishState("monitoring", "", true);
                 }
                 if (result.calibrated && result.motion) {
@@ -288,9 +322,51 @@ final class MotionDetectionManager {
             Log.e(TAG, message, cause);
         }
         stopCamera();
+        recordFailures(failures + 1);
+        long wait = MotionCameraRetry.delayMs(failures);
+        if (wait < 0) {
+            publishState("unavailable", message + ". " + GAVE_UP, false);
+            return;
+        }
         publishState("error", message, false);
         if (configStore.isMotionEnabled()) {
-            cameraHandler.postDelayed(retry, RETRY_INTERVAL_MS);
+            cameraHandler.removeCallbacks(retry);
+            cameraHandler.postDelayed(retry, wait);
+        }
+    }
+
+    private void loadFailures() {
+        int stored = retryStore.getInt("failures", 0);
+        boolean sameBoot = MotionCameraRetry.sameBoot(
+                retryStore.getString("boot", ""),
+                retryStore.getLong("elapsed", 0L),
+                bootId,
+                SystemClock.elapsedRealtime());
+        failures = sameBoot ? Math.max(0, stored) : 0;
+        long wait = MotionCameraRetry.delayMs(failures);
+        // When the last failure was is unknown, wait the whole interval.
+        nextAttemptElapsed = wait > 0 ? SystemClock.elapsedRealtime() + wait : 0L;
+    }
+
+    private void recordFailures(int count) {
+        long now = SystemClock.elapsedRealtime();
+        failures = count;
+        long wait = MotionCameraRetry.delayMs(count);
+        nextAttemptElapsed = wait > 0 ? now + wait : 0L;
+        retryStore.edit()
+                .putString("boot", bootId)
+                .putLong("elapsed", now)
+                .putInt("failures", count)
+                .apply();
+    }
+
+    private static String readBootId() {
+        try (BufferedReader reader = new BufferedReader(
+                new FileReader("/proc/sys/kernel/random/boot_id"))) {
+            String line = reader.readLine();
+            return line == null ? "" : line.trim();
+        } catch (IOException | RuntimeException unreadable) {
+            return "";
         }
     }
 
