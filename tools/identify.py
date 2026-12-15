@@ -234,6 +234,16 @@ def load_profiles(folder: pathlib.Path = PROFILES) -> list[dict]:
     return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("*.json"))]
 
 
+def accepted_image(profile: dict) -> str:
+    """What a profile's accepted image (its ``install``) says, in one sentence for the owner."""
+    accepted = profile["install"]
+    outstanding = (f" Not yet shown on such a unit: {'; '.join(accepted['notProven'])}."
+                   if accepted["notProven"] else "")
+    outstanding += f" Known issues: {'; '.join(accepted['knownIssues'])}." if accepted["knownIssues"] else ""
+    return (f"A Silvering image built from recipe commit {accepted['recipe'][:12]} was accepted for profile "
+            f"{profile['id']} on {accepted['acceptedOn']}; build from that commit or a later one of main.{outstanding}")
+
+
 def match_profile(report: dict, profiles: list[dict]) -> dict:
     notes: list[str] = []
     android, kernel, label = report["android"], report["kernel"], report["board"]["label"]
@@ -280,6 +290,8 @@ def match_profile(report: dict, profiles: list[dict]) -> dict:
         elif not found["match"].get("moduleMachine"):
             notes.append("This profile does not say which modules its kernel loads (match.moduleMachine), so it "
                          "cannot be installed.")
+        elif found["evidence"] == "observed":
+            notes.append(accepted_image(found))
     installable = bool(found and found["install"] is not None and found["evidence"] == "observed"
                        and found["match"].get("moduleMachine"))
     return {

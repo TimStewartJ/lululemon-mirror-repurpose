@@ -12,6 +12,8 @@ import identify  # noqa: E402
 
 SERIAL = "bebf077"
 KERNEL = "3.10.49-perf-gf46dad5260f"
+ACCEPTED = {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-11", "recipe": "150a7fe1cca28d28b98ce6bffe96c1f5640306ae",
+            "evidence": ["booted to Mirror Home"], "notProven": ["audio"], "knownIssues": []}
 GETPROP = f"""[ro.board.platform]: [msm8916]
 [ro.build.fingerprint]: [mirror/mirror/msm8916_64:6.0.1/IFC-6309-2.0-MIR/329:user/release-keys]
 [ro.build.id]: [IFC-6309-2.0-MIR]
@@ -143,11 +145,16 @@ class IdentifyTest(unittest.TestCase):
     def test_installable_needs_an_observed_profile_with_an_install_and_its_module_machine(self):
         profile = json.loads((identify.PROFILES / "msm8916-gf46dad5260f.json").read_text(encoding="utf-8"))
         unit = FakeUnit(adb_devices=f"{SERIAL}\tdevice\n")
-        self.assertFalse(report_for(unit, profiles=[{**profile, "install": {"image": "x"}}])["match"]["installable"])
-        observed = {**profile, "evidence": "observed", "install": {"image": "x"}}
+        self.assertFalse(report_for(unit, profiles=[{**profile, "install": ACCEPTED}])["match"]["installable"])
+        observed = {**profile, "evidence": "observed", "install": ACCEPTED}
         self.assertFalse(report_for(unit, profiles=[observed])["match"]["installable"])
         observed["match"] = {**profile["match"], "moduleMachine": "aarch64"}
-        self.assertTrue(report_for(unit, profiles=[observed])["match"]["installable"])
+        report = report_for(unit, profiles=[observed])
+        self.assertFollowsSchema(report)
+        self.assertTrue(report["match"]["installable"])
+        self.assertEqual(report["match"]["notes"], [
+            "A Silvering image built from recipe commit 150a7fe1cca2 was accepted for profile msm8916-gf46dad5260f on "
+            "2026-12-15; build from that commit or a later one of main. Not yet shown on such a unit: audio."])
 
     def test_fastboot_unit_reports_the_bootloader_without_its_serial(self):
         unit = FakeUnit(fastboot_devices=f"{SERIAL}\tfastboot\n")
@@ -294,6 +301,26 @@ class ProfilesTest(unittest.TestCase):
         missing = dict(profile)
         del missing["install"]
         self.assertTrue(identify.schema_errors(missing, schema))
+        self.assertEqual(identify.schema_errors({**profile, "install": ACCEPTED}, schema), [])
+        incomplete = dict(ACCEPTED)
+        del incomplete["notProven"]
+        for what, accepted in (("an empty object", {}), ("no notProven", incomplete),
+                               ("a short commit", {**ACCEPTED, "recipe": "150a7fe"}),
+                               ("a date that is no date", {**ACCEPTED, "acceptedOn": "2026-13-01"}),
+                               ("no evidence", {**ACCEPTED, "evidence": []}),
+                               ("an empty statement", {**ACCEPTED, "notProven": [" "]}),
+                               ("another field", {**ACCEPTED, "image": "x"}), ("a word", "accepted")):
+            with self.subTest(what):
+                self.assertTrue(identify.schema_errors({**profile, "install": accepted}, schema))
+
+    def test_an_accepted_image_belongs_to_an_observed_profile_that_names_its_module_machine(self):
+        for profile in identify.load_profiles():
+            accepted = profile["install"]
+            if accepted is not None:
+                with self.subTest(profile["id"]):
+                    self.assertEqual(profile["evidence"], "observed")
+                    self.assertIn(profile["match"].get("moduleMachine"), ("aarch64", "arm"))
+                    self.assertLessEqual(accepted["firstFlash"], accepted["acceptedOn"])
 
 
 if __name__ == "__main__":

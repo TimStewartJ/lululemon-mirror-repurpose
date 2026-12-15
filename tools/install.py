@@ -3072,7 +3072,7 @@ def evaluate_profile(system: dict | None, profiles: list[dict], first_flash: str
                          f"accepted for {name} yet; it may be written only because --first-flash {name} was given"]
     else:
         return summary, [f"system.img was made for kernel {release}: profile {name}, seen by this project, with "
-                         "an accepted image"]
+                         "an accepted image", identify.accepted_image(profile)]
     return summary, []
 
 

@@ -544,7 +544,8 @@ VERITY = struct.pack("<II", install.VERITY_MAGIC, 0)
 PROFILE = {"schema": "mirror-board-profile/1", "id": "msm8916-gtest", "title": "test", "evidence": "observed",
            "sources": ["test"], "board": {"labels": [], "soc": "test"},
            "match": {"kernelRelease": KERNEL, "platform": "msm8916", "moduleMachine": "aarch64"}, "mirrorOsVersions": [],
-           "install": {"accepted": "test"}, "notes": ""}
+           "install": {"acceptedOn": "2026-12-15", "firstFlash": "2026-12-11", "recipe": "0123456789abcdef" * 2 + "01234567",
+                       "evidence": ["test"], "notProven": ["audio"], "knownIssues": ["dim backlight"]}, "notes": ""}
 REAL_BOARD_PROFILES = install.board_profiles
 REAL_DEFAULT_JOURNAL = install.default_journal
 REAL_JOURNAL_UNIT = install.journal_unit
@@ -855,6 +856,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(result["verdict"], install.READY, result)
         self.assertEqual(result["profile"], {"id": "msm8916-gtest", "kernelRelease": KERNEL, "platform": "msm8916",
                                              "evidence": "observed", "installable": True, "firstFlash": False})
+        self.assertIn("recipe commit 0123456789ab was accepted for profile msm8916-gtest on 2026-12-15", result["notes"][1])
+        self.assertIn("Not yet shown on such a unit: audio. Known issues: dim backlight.", result["notes"][1])
         system = result["images"]["system"]
         self.assertEqual((system["kernelRelease"], system["vermagic"], system["module"], system["moduleMachine"]),
                          (KERNEL, VERMAGIC, "/system/lib/modules/pronto/pronto_wlan.ko", "aarch64"))
@@ -1133,8 +1136,10 @@ class Plan(unittest.TestCase):
                 self.assertTrue(any("board profiles cannot be used" in stop for stop in result["stops"]), result)
                 self.assertIsNone(result["profile"])
         profiles = {profile["id"]: profile for profile in REAL_BOARD_PROFILES()}
-        self.assertEqual((profiles["msm8916-g52cbf28"]["evidence"], profiles["msm8916-g52cbf28"]["install"]),
-                         ("observed", None))
+        self.assertEqual(profiles["msm8916-g52cbf28"]["evidence"], "observed")
+        self.assertEqual(profiles["msm8916-g52cbf28"]["install"]["recipe"], "150a7fe1cca28d28b98ce6bffe96c1f5640306ae")
+        self.assertEqual([profile_id for profile_id, profile in profiles.items() if profile["install"] is not None],
+                         ["msm8916-g52cbf28"])
 
 
 def step(message, answer):

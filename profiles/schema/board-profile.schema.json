@@ -59,8 +59,43 @@
       "items": { "type": "string" }
     },
     "install": {
-      "description": "How Silvering is installed on this combination. null until an image has been built and accepted on such a unit; the installer offers no flash for a profile without it.",
-      "type": ["object", "null"]
+      "description": "The Silvering image accepted for this combination: null until an image has been written to such a unit and accepted there. The installer writes images only for an observed profile with an accepted image (and, for an observed profile without one, its first flash).",
+      "type": ["object", "null"],
+      "required": ["acceptedOn", "firstFlash", "recipe", "evidence", "notProven", "knownIssues"],
+      "additionalProperties": false,
+      "properties": {
+        "acceptedOn": {
+          "description": "The day the image was accepted, YYYY-MM-DD.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "firstFlash": {
+          "description": "The day of this profile's first flash, YYYY-MM-DD.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "recipe": {
+          "description": "The whole hash of the earliest commit in main's history whose silvering/ recipe built an image that was proven on such a unit. An image's build number (ro.build.version.incremental) begins with the commit that built it. Later commits of main are the current recipe.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "evidence": {
+          "description": "What was shown on such a unit, one short statement or link each.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "\\S" }
+        },
+        "notProven": {
+          "description": "What has not been shown on such a unit yet; empty when nothing is outstanding.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\S" }
+        },
+        "knownIssues": {
+          "description": "What is known to be wrong with the accepted image on such a unit, one short statement or link each; empty when nothing is.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\S" }
+        }
+      }
     },
     "notes": { "type": "string" }
   }
