@@ -11,6 +11,10 @@ PRODUCT_MANUFACTURER := Silvering
 
 PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug ssr_setup rmt_storage
 
+# An owner's own additions that cannot be published (for example a camera daemon built from vendor
+# source) live in the build host's source tree at vendor/mirror-private, never in this repository.
+$(call inherit-product-if-exists, vendor/mirror-private/camera/camera.mk)
+
 # Subsystem crashes must not take the unit down. The board's init starts ssr_setup when this property is
 # set; Silvering's own ssr_setup (device/ssr) sets every subsystem to RELATED, turns off RAM dumps and turns
 # off download mode, so a modem or Wi-Fi core crash restarts that core alone and a kernel panic restarts
