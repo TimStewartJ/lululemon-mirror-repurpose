@@ -36,18 +36,22 @@ what you were asked to, and ask the owner before anything in the last column.
 on the unit. `--help` of `mirrorctl.py` and `otactl.py` marks every command
 "reads only", "this computer only" or "CHANGES THE UNIT". Never run a
 `fastboot` command other than `devices` and `getvar` without the owner's
-explicit word: no flash profile exists yet.
+explicit word: only one profile (`msm8916-g52cbf28`) has an accepted image,
+and even on such a unit flashing needs the owner's go-ahead.
 
 ## Silvering
 
-**Silvering** is the project's planned rebuilt Android 6.0.1 for MIRROR
+**Silvering** is the project's rebuilt Android 6.0.1 for MIRROR
 units, with Mirror Home built in. (Named for the reflective layer behind a
 mirror's glass.) It replaces only the `system` and `userdata`
 partitions and keeps each board's own signed bootloader, boot image and
 kernel, so secure boot does not stand in its way; the image must instead
 match the board's kernel, which is what [board profiles](profiles/README.md)
-record. **No unit runs it yet**: images build, but none has been written to
-a unit or accepted in a profile, so no unit can install it today.
+record. **One unit runs it**: the project's own (profile
+`msm8916-g52cbf28`), first written on 2026-12-11 and stable since
+2026-12-14. That profile is the only one with an accepted image, so only a
+unit matching it can install Silvering today. Not yet proven on a unit:
+the ten-minute heat watch with a film playing, and audio.
 [OS replacement](docs/os-replacement.md)
 describes a different, blocked idea (a new kernel or Linux), not Silvering.
 Its build recipe is in [silvering/](silvering/README.md), and the owner's
@@ -72,7 +76,8 @@ Standard output is one JSON document: a device report, or
 `{"schema": "mirror-identify-error/1", "exitCode": N, "error": "..."}`. Exit
 codes: 0 report (also when no unit was found), 1 unit not readable, 2 no
 adb or fastboot. Tell the owner what `match.notes` says. `match.installable`
-is false for every unit today. The report holds no serial number and may be
+is true only for a unit matching `msm8916-g52cbf28` today, and false for
+every other unit. The report holds no serial number and may be
 shared; the printed board label must come from the owner, since software
 cannot read it.
 
@@ -90,5 +95,5 @@ cannot read it.
 - Update the guide a person uses for what you changed, and `CHANGELOG.md`.
 - Never commit firmware, factory APKs, keys, `keystore.properties`, serial
   numbers, pairing tokens, Wi-Fi names, or anything under `build/`.
-- Never commit Qualcomm vendor files. Silvering images will be built from
+- Never commit Qualcomm vendor files. Silvering images are built from
   files taken from the owner's own unit.

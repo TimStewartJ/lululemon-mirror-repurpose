@@ -77,13 +77,18 @@ All three are done from the computer that is paired with the Mirror for
    give it to **Settings > Voice > Speech model > Install** in the controls.
 
 2. **The microphone permission.** A Mirror has nothing to tap "Allow" on.
-   An installation over USB grants it. After an update over the network,
-   grant it through the OTA supervisor (version 1.2.0 or later):
+   On the factory Android, an installation over USB with `adb install -g`
+   grants it. On [Silvering](getting-started-silvering.md) nothing does:
+   Mirror Home is built into `/system` and gets no runtime permission at
+   install. There, and after an update over the network, grant it through
+   the OTA supervisor (version 1.2.0 or later):
 
    ```powershell
    .\tools\ota.ps1 grant-permission microphone --confirm
    ```
 
+   (`python tools\otactl.py --token-file FILE grant-permission microphone --confirm`
+   names another token file than `.secrets\mirror-ota.json`.)
    With the USB cable instead:
    `adb shell pm grant dev.mirror.repurpose android.permission.RECORD_AUDIO`.
 

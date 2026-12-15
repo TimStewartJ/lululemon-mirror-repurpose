@@ -178,6 +178,24 @@ get_unlock_ability: 0
 
 Do not flash generic MSM8916 images.
 
+To reach fastboot without ADB (hold VOL- while powering on), and for a
+Windows computer where `fastboot devices` lists nothing, see
+[Getting started with Silvering, stage 8](getting-started-silvering.md#8-at-the-unit-the-last-checks)
+("The way back, by hand" and the WinUSB binding after it).
+
+### An overwritten boot partition
+
+No known fix. The locked bootloader starts only a boot image signed for the
+board, which this project neither has nor hosts, so a unit whose `boot` was
+overwritten stays in fastboot. **Never write `boot`**, `aboot` or
+`recovery`; the installer writes only `system` and `userdata`.
+
+The `boot_a.img` attached to
+[issue #5](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/5)
+is from a different Mirror generation: Gen 2 ("Mirror 1.1", NXP i.MX8M,
+USB ID `18d1:4ee7`). Never flash it on an MSM8916 unit
+([Supported devices](supported-devices.md#later-nxp-imx8m-units-gen-2)).
+
 ## EDL/QFIL
 
 Qualcomm EDL enumerates as USB `05c6:9008`. It can be entered from authorized

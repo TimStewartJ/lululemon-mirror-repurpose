@@ -1,11 +1,27 @@
 # Getting started with Silvering (draft)
 
-**Draft: no unit can follow this guide yet.** Silvering images build, but
-none has been written to a unit. The project's own Mirror is to be the
-first. Until then no [board profile](../profiles/README.md) names a
-Silvering image (`install` is `null` in each), so every unit stops at
-stage 2. To run Mirror Home today, follow
-[Getting started](getting-started.md), which keeps the factory Android.
+**Draft: not yet followed by an owner outside the project.** Silvering was
+first written to the project's own Mirror (profile `msm8916-g52cbf28`) on
+2026-12-11, and has run stably there since 2026-12-14. That
+[board profile](../profiles/README.md) is the only one with an accepted
+image, so only a unit that matches it gets past stage 2; every other unit
+stops there. Writing it still needs the owner's go-ahead. On another unit,
+check [Supported devices](supported-devices.md) first:
+[Getting started](getting-started.md), which keeps the factory Android, fits
+only units on the factory firmware it names.
+
+On that unit these work: Wi-Fi, pairing, the device owner, an OTA update of
+Mirror Home and an automatic rollback of a failed one
+([OTA updates](ota-updates.md#validation-and-rollback)), motion sleep (with
+a camera daemon the owner built privately; stage 6), a cold boot with the
+cable out, and private Wi-Fi debugging. Not yet proven on a unit:
+
+- stage 13's ten-minute heat watch with a film playing;
+- audio.
+
+Known issue: the backlight stays at 10 of 255 while the display sleeps
+(stage 6). The guide stays a draft until an owner outside the project has
+followed it.
 
 Silvering is this project's rebuilt Android 6.0.1 for MIRROR units, with
 Mirror Home as HOME and the OTA supervisor built in
@@ -157,7 +173,9 @@ files, which an app may not read; stage 8 reads them over USB. Exit 3:
 The image needs the board's own files: Qualcomm's libraries, daemons and
 firmware, the kernel modules for its kernel, and its audio, Wi-Fi and input
 settings. The project never hosts them. They come from your unit, and they
-stay private: never commit, publish or share them.
+stay private: never commit, publish or share them. The board's firmware goes
+into the image byte for byte as the unit has it: the video decoder's
+(`venus.*`), for one, is signed for the board.
 
 On the flashing computer:
 
@@ -185,6 +203,12 @@ only when both are whole.
 **Expected:** exit 0, `Copied the board's files`, and `SHA256SUMS` beside
 the two copies. Exit 1: run it again (only one copy runs at a time; a second
 answers 409). Exit 3: **Stop**. Stage 6 sends them to the build host.
+
+**Keep the two copies for good**, private, with a second copy elsewhere.
+They are the only backup of the unit's factory system: the project keeps
+none, and once `system` is written it is gone. Files from another unit or a
+similar board do not fit: a public set of HY22 camera files differed from
+the project's unit in 352 of 354 files.
 
 ## 5. Prepare the build host
 
@@ -289,16 +313,21 @@ would lose: files the transfer could not read, which are either absent from
 the image or carried in the build's own version. On the project's unit this
 lists 65 files, among them `qseecomd` (TrustZone), `time_daemon` (the
 clock), and `rmt_storage` and `tftp_server` (the modem's storage). Neither
-Mirror Home nor `adb` may read them under the factory policy, and once
-`system` is written they are gone. What Silvering lacks without them is not
+Mirror Home nor `adb` may read them under the factory policy (SELinux), so
+your copies from stage 4 do not hold them either, and once `system` is
+written they are gone. What Silvering lacks without them is not
 known until it runs. Decide whether to go on without them. **Stop** if not.
 
-The first flash (2026-12-14) showed what three of them cost, and Silvering
-now carries its own replacements. Without them the image is not usable:
+The first flash (2026-12-11) reached Android, then reset into Qualcomm's
+download mode in a loop; PR #38 and #39 fixed that, and Silvering has run
+stably since 2026-12-14. Those flashes showed what three of the unread
+files cost, and Silvering now carries its own replacements. Without them
+the image is not usable:
 
-- **`ssr_setup`** (Silvering's own). The factory left subsystem restart at
-  `SYSTEM` with `download_mode=1`, so any modem or DSP fault took the whole
-  unit into Qualcomm's 9008 download mode. `ssr_setup` sets each subsystem to
+- **`ssr_setup`** (Silvering's own). Without it, early Silvering kept the
+  factory kernel's defaults: subsystem restart at `SYSTEM` and
+  `download_mode=1`, so any modem or DSP fault took the whole unit into
+  Qualcomm's 9008 download mode. `ssr_setup` sets each subsystem to
   `RELATED` and download mode to 0.
 - **`rmt_storage`** (Silvering's own, `silvering/device/rmtfs`). Without it the
   modem's watchdog fires about every 40 seconds ("stalled initialization") and
@@ -313,9 +342,23 @@ service, and Trebuchet, so that Mirror Home is the only home screen. With
 `ssr_setup` and `rmt_storage` built, the project's unit approves 63 files,
 not 65.
 
+**The clock.** Nothing replaces `time_daemon`, which kept the time across
+boots. After every boot the clock reads 1970 until Android gets network
+time over Wi-Fi; on the project's unit, with network time reachable, that
+took about a minute. Until then Mirror Home's schedules may act at the
+wrong time; they catch up once the time is right.
+
+**The backlight in sleep.** Sleep draws the glass black, but the backlight
+stays at 10 of 255: Silvering does not carry the factory's zero-minimum
+backlight or its board-specific backlight switching. A fix is pending.
+
 **The camera.** Among the unread files is `mm-qcamera-daemon`, so Silvering
 has no camera and Mirror Home's motion sleep cannot see anyone (the display
-stays awake on its schedule). The camera's libraries and sensor files are
+stays awake on its schedule). Mirror Home 2.3.0-dev.34 and later then try
+the camera ever more rarely
+([Automation](automation.md#when-the-camera-cannot-open));
+earlier ones retried it many times a second until memory ran out and the
+glass went black. The camera's libraries and sensor files are
 read and carried, so the daemon alone is missing. This project cannot publish
 one. A build host may hold an owner's own additions in
 `vendor/mirror-private` of its source tree: `silvering.mk` takes
@@ -491,6 +534,12 @@ system trusts this computer from its first boot:
 python tools\install.py userdata --host BUILD_HOST --images $images --size 0xSIZE
 ```
 
+**Back up this computer's ADB key first**: `~\.android\adbkey` and
+`adbkey.pub`, privately. The new `userdata` trusts only that key. The glass
+has no touch and shows no "Allow USB debugging?" dialog, so another
+computer, or this one with a new key, stays `unauthorized` with nothing to
+approve it on.
+
 Use the size exactly as the plan printed it, with `0x`. On the build host
 it finds the image folder holding this `system.img` (by its sha256, hashed
 again) and labels the new file system with the `file_contexts` that `build`
@@ -546,11 +595,17 @@ every attempt on a unit from the same Windows account.
 ## 11. First boot: check what was written
 
 ```powershell
+adb devices
 adb -s $serial wait-for-device
 adb -s $serial get-state
 ```
 
-`get-state` must answer `device`, not `unauthorized`. Save this boot's logs
+`adb devices` may list nothing for a minute while the unit starts; run it
+again until the unit appears. If it lists the unit as `unauthorized`, do not
+wait for it (`wait-for-device` waits forever for an unauthorized unit; press
+Ctrl-C if it hangs): this is not the computer, or the key, that stage 9
+built `userdata` with (see stage 9). `get-state` must answer `device`, not
+`unauthorized`. Save this boot's logs
 at once, before waiting for anything and before any restart: they describe
 only this boot. Each attempt gets a folder of its own, outside the images
 folder, so a later boot never replaces them; they may name the unit, so
@@ -588,7 +643,7 @@ the unit) and only reads.
 | 3 | `/system` differs from `system.img` in two readings. | **Stop**, and do what it advises. It advises writing again (`adb -s $serial reboot bootloader`, then stage 10 with the same folder, then this stage) only when the difference is established and the journal records this folder as the last installation. |
 | 4 | Nothing was compared: no unit runs Android with ADB authorized. | Check the cable and `adb devices`. |
 | 1 | Nothing concluded. | Run it again. |
-| 0 | Every entry is as written. | No unit can answer this yet. |
+| 0 | Every entry is as written. | Not reached today: no tool on the unit prints file capabilities, so 5 is the best answer. |
 
 ## 12. Device owner, pairing, Wi-Fi and OTA
 
@@ -680,7 +735,9 @@ running (each has eight seconds): **power the unit off then.**
 
 By hand, from the paired browser:
 
-- **Sleep and wake, and audio.**
+- **Sleep and wake, and audio.** Without a camera daemon (stage 6), as in
+  any public Silvering image, motion sleep cannot see anyone: leave it off,
+  and the display follows its awake schedule.
 - **An OTA update and a rollback**: build Mirror Home with a higher version
   code and `.\tools\ota.ps1 push` it, then push a
   [failure-injection build](ota-updates.md#failure-injection-build) and see
@@ -743,6 +800,23 @@ To change computers or replace a lost key, revoke and enroll over USB again.
 After a wipe or revocation move the old `silvering-wifi` folder aside; never
 accept a changed device certificate over the network. If Android cannot read
 its saved keys, or the build lacks this component, access fails closed.
+
+## 14. Set the Mirror up again
+
+Stage 10 replaced `userdata`, so nothing you set on the factory Android is
+left. From the paired browser, set again: the time zone (**Settings >
+Clock**), the weather place, films and the film schedule, photos, the board,
+the Mirror's name, and the layout.
+
+Voice takes four steps ([Voice commands](voice.md#setting-it-up)):
+
+1. The speech model: `.\tools\voice.ps1 install-model`.
+2. The microphone. Mirror Home in `/system` gets no runtime permission at
+   install (stage 12), so grant it through the OTA supervisor:
+   `.\tools\ota.ps1 grant-permission microphone --confirm`.
+3. For more than the fixed commands, the assistant's companion
+   ([The assistant](assistant.md#setting-it-up)).
+4. The switch: `.\tools\voice.ps1 on`.
 
 ## If it does not start
 
