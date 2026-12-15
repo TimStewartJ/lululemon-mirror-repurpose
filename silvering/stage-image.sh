@@ -31,6 +31,11 @@ python "$here/stage.py" stage "$unit" "$OUT/system" "$stage/system"
 # and its patch out. The read-back below proves the image holds the stage.
 rm -f "$stage/system/bin/install-recovery.sh" "$stage/system/recovery-from-boot.p" \
     "$stage/system/etc/recovery-resource.dat"
+# Qualcomm's keymaster HAL loads a TrustZone app through qseecomd, which the unit would not give up: keystore
+# then exits at every start and Android never finishes booting its user. Without it keystore uses Android's
+# software implementation (keystore.default); unit-files.py leaves the unit's own keymaster and gatekeeper
+# HALs out for the same reason.
+rm -f "$stage/system/lib/hw/keystore.qcom.so" "$stage/system/lib64/hw/keystore.qcom.so"
 # Every app must verify as Android 6 verifies it (ApkSigners.java), none may
 # carry one of AOSP's public keys, and the platform key must be the host's own
 # (build.sh passes its folder as SILVERING_KEYS).

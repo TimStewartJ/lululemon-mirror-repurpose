@@ -13,7 +13,7 @@ LOCAL_MODULE_SUFFIX := $(COMMON_ANDROID_PACKAGE_SUFFIX)
 LOCAL_SRC_FILES := prebuilt/MirrorHome.apk
 LOCAL_CERTIFICATE := PRESIGNED
 LOCAL_DEX_PREOPT := false
-LOCAL_OVERRIDES_PACKAGES := Launcher2 Launcher3
+LOCAL_OVERRIDES_PACKAGES := Launcher2 Launcher3 Trebuchet
 LOCAL_MULTILIB := 64
 LOCAL_PREBUILT_JNI_LIBS := $(patsubst $(LOCAL_PATH)/%,%,\
     $(wildcard $(LOCAL_PATH)/prebuilt/MirrorHome-lib/*.so))
