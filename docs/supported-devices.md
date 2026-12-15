@@ -38,6 +38,16 @@ anything, a unit that is neither.
 Do not assume compatibility with later NXP i.MX8-based MIRROR revisions. Those
 devices use a different SoC, bootloader, Android release, and trust chain.
 
+### Later NXP i.MX8M units (Gen 2)
+
+Unsupported. Gen 2, sold as "Mirror 1.1", has an NXP i.MX8M Mini with
+Android 10. Owners have reported these ways to tell it from the Qualcomm
+units above: the USB ID is `18d1:4ee7` (Windows shows `freescale
+mirror_v1_1`), not `05c6:9039`; the board reads `Mirror Model 1.1`; the
+stock status page reports `os_version` 5.x, not 1.x. Nothing in this
+project, Silvering included, runs on it, and no file for one may be written
+to the other.
+
 ## Other units: identify and board profiles
 
 The firmware profile above is for installing on the factory Android. For any
