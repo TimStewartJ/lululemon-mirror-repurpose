@@ -46,9 +46,10 @@ struct sockaddr_msm_ipc { unsigned short family; struct msm_ipc_addr address; un
 #define QMI_REQUEST 0
 #define QMI_RESPONSE 2
 #define QMI_RESULT_FAILURE 1
-#define QMI_ERR_MALFORMED 1
-#define QMI_ERR_INTERNAL 3
-#define QMI_ERR_INVALID_ID 41
+/* RMTFS's own error codes (linux-msm/rmtfs qmi_rmtfs.qmi), not the generic QMI ones. */
+#define QMI_ERR_INTERNAL 1
+#define QMI_ERR_MALFORMED 2
+#define QMI_ERR_INVALID_ID QMI_ERR_INTERNAL
 
 #define SECTOR 512
 #define BY_NAME "/dev/block/bootdevice/by-name/"
@@ -242,8 +243,10 @@ static uint16_t handle_iovec(const uint8_t *tlv, size_t size)
             return QMI_ERR_INTERNAL;
         }
     }
-    if (write && fdatasync(image_fd[id]) != 0)
+    if (write && fdatasync(image_fd[id]) != 0) {
         ALOGE("sync %s: %s", images[id].partition, strerror(errno));
+        return QMI_ERR_INTERNAL;
+    }
     return 0;
 }
 
