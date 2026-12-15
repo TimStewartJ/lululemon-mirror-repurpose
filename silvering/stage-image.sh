@@ -36,6 +36,9 @@ rm -f "$stage/system/bin/install-recovery.sh" "$stage/system/recovery-from-boot.
 # software implementation (keystore.default); unit-files.py leaves the unit's own keymaster and gatekeeper
 # HALs out for the same reason.
 rm -f "$stage/system/lib/hw/keystore.qcom.so" "$stage/system/lib64/hw/keystore.qcom.so"
+# A MIRROR has no cellular service. The phone app (TeleService) expects Qualcomm's extphone service, which the
+# image lacks, and crashes in a loop that keeps the system busy; leave it out.
+rm -rf "$stage/system/priv-app/TeleService"
 # Every app must verify as Android 6 verifies it (ApkSigners.java), none may
 # carry one of AOSP's public keys, and the platform key must be the host's own
 # (build.sh passes its folder as SILVERING_KEYS).
