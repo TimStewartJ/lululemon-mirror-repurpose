@@ -54,8 +54,9 @@ The firmware profile above is for installing on the factory Android. For any
 other unit, `python tools\identify.py` reads it without changing anything and
 writes a device report that names the board profile it matches by kernel
 release. Profiles of the board and kernel combinations owners have reported
-are in [`profiles/`](../profiles/README.md); none has an accepted Silvering
-image yet.
+are in [`profiles/`](../profiles/README.md). Only `msm8916-g52cbf28`, the
+project's own unit, has an accepted Silvering image (first flashed
+2026-12-11, stable since 2026-12-14); the others have none yet.
 
 ## Without the factory service
 

@@ -36,7 +36,8 @@ what you were asked to, and ask the owner before anything in the last column.
 on the unit. `--help` of `mirrorctl.py` and `otactl.py` marks every command
 "reads only", "this computer only" or "CHANGES THE UNIT". Never run a
 `fastboot` command other than `devices` and `getvar` without the owner's
-explicit word: no flash profile exists yet.
+explicit word: only one profile (`msm8916-g52cbf28`) has an accepted image,
+and even on such a unit flashing needs the owner's go-ahead.
 
 ## Silvering
 
@@ -48,8 +49,8 @@ kernel, so secure boot does not stand in its way; the image must instead
 match the board's kernel, which is what [board profiles](profiles/README.md)
 record. **One unit runs it**: the project's own (profile
 `msm8916-g52cbf28`), first written on 2026-12-11 and stable since
-2026-12-14. No profile has an accepted
-image yet, so no other unit can install it today. Not yet proven on a unit:
+2026-12-14. That profile is the only one with an accepted image, so only a
+unit matching it can install Silvering today. Not yet proven on a unit:
 the ten-minute heat watch with a film playing, and audio.
 [OS replacement](docs/os-replacement.md)
 describes a different, blocked idea (a new kernel or Linux), not Silvering.
@@ -75,7 +76,8 @@ Standard output is one JSON document: a device report, or
 `{"schema": "mirror-identify-error/1", "exitCode": N, "error": "..."}`. Exit
 codes: 0 report (also when no unit was found), 1 unit not readable, 2 no
 adb or fastboot. Tell the owner what `match.notes` says. `match.installable`
-is false for every unit today. The report holds no serial number and may be
+is true only for a unit matching `msm8916-g52cbf28` today, and false for
+every other unit. The report holds no serial number and may be
 shared; the printed board label must come from the owner, since software
 cannot read it.
 

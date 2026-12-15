@@ -1,11 +1,12 @@
 # Getting started with Silvering (draft)
 
-**Draft: no other unit can follow this guide yet.** Silvering was first
-written to the project's own Mirror (profile `msm8916-g52cbf28`) on
-2026-12-11, and has run stably there since 2026-12-14. No
-[board profile](../profiles/README.md)
-names a Silvering image yet (`install` is `null` in each), so every unit
-stops at stage 2. To run Mirror Home today, follow
+**Draft: not yet followed by an owner outside the project.** Silvering was
+first written to the project's own Mirror (profile `msm8916-g52cbf28`) on
+2026-12-11, and has run stably there since 2026-12-14. That
+[board profile](../profiles/README.md) is the only one with an accepted
+image, so only a unit that matches it gets past stage 2; every other unit
+stops there. Writing it still needs the owner's go-ahead. To run Mirror Home
+on any other unit, follow
 [Getting started](getting-started.md), which keeps the factory Android.
 
 On that unit these work: Wi-Fi, pairing, the device owner, an OTA update of
@@ -17,8 +18,9 @@ cable out, and private Wi-Fi debugging. Not yet proven on a unit:
 - stage 13's ten-minute heat watch with a film playing;
 - audio.
 
-The guide stays a draft until a profile names an installable image and an
-owner outside the project has followed it.
+Known issue: the backlight stays at 10 of 255 while the display sleeps
+(stage 6). The guide stays a draft until an owner outside the project has
+followed it.
 
 Silvering is this project's rebuilt Android 6.0.1 for MIRROR units, with
 Mirror Home as HOME and the OTA supervisor built in
@@ -315,16 +317,17 @@ your copies from stage 4 do not hold them either, and once `system` is
 written they are gone. What Silvering lacks without them is not
 known until it runs. Decide whether to go on without them. **Stop** if not.
 
-The first flashes (2026-12-11 to 2026-12-14) showed what three of them
-cost, and Silvering
-now carries its own replacements. Without them the image is not usable:
+The first flash (2026-12-11) reached Android, then reset into Qualcomm's
+download mode in a loop; PR #38 and #39 fixed that, and Silvering has run
+stably since 2026-12-14. Those flashes showed what three of the unread
+files cost, and Silvering now carries its own replacements. Without them
+the image is not usable:
 
 - **`ssr_setup`** (Silvering's own). Without it, early Silvering kept the
   factory kernel's defaults: subsystem restart at `SYSTEM` and
-  `download_mode=1`. Any modem or DSP fault then took the whole unit into
-  Qualcomm's 9008 download mode; the first flash (2026-12-11) reached
-  Android and then reset into it in a loop. `ssr_setup` sets each subsystem
-  to `RELATED` and download mode to 0.
+  `download_mode=1`, so any modem or DSP fault took the whole unit into
+  Qualcomm's 9008 download mode. `ssr_setup` sets each subsystem to
+  `RELATED` and download mode to 0.
 - **`rmt_storage`** (Silvering's own, `silvering/device/rmtfs`). Without it the
   modem's watchdog fires about every 40 seconds ("stalled initialization") and
   the unit restarts about every three minutes. It serves the modem's EFS

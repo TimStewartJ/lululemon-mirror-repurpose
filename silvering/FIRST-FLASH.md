@@ -9,6 +9,16 @@ the owner's go-ahead to flash.** Every **Stop** below means: write down what was
 seen, leave the unit as it is, and do not look for a way around it (no
 `fastboot oem`, no unlock, no other partition).
 
+**Done for `msm8916-g52cbf28`.** That unit's first flash was on 2026-12-11
+(it reached Android, then reset into download mode in a loop, fixed by
+PR #38 and #39); it has run stably since 2026-12-14, and its image was
+accepted on 2026-12-15. A later write of that profile is an ordinary
+installation, the getting-started guide's stages 7 to 10, without
+`--first-flash`: the installer refuses `--first-flash msm8916-g52cbf28`.
+This runbook stays for the first flash of another `observed` profile that
+has no accepted image yet; `<profile>` below is that profile, and values
+from the project's unit are examples.
+
 Only `system` and `userdata` are written. `boot`, `aboot`, `recovery` and every
 other partition stay as the factory left them; once Silvering runs, the modem
 updates its own EFS partitions (`modemst1`, `modemst2`, `fsg`, `fsc`) through
@@ -141,7 +151,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    `install.py userdata` (stage 9), each with its sha256 file in that one
    folder, and check **both** hashes there before the first write:
    `python tools\install.py plan --images <folder> --first-flash
-   msm8916-g52cbf28` hashes each image and
+   <profile>` hashes each image and
    reads it through the same open file, walks every chunk of the sparse file
    (a cut-off copy is refused), checks that each is a whole ext4 image with a
    consistent superblock (`system` may carry the build's dm-verity metadata
@@ -157,11 +167,12 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    loads; the unit's own `core_ctl.ko` names another build, so the other
    modules are not read), and refuses an image whose kernel is in no
    profile, in a `reported` profile, or in one whose `install` is `null`.
-   This unit's profile has no accepted image yet, so every `plan` and
-   `flash` of this session names it with `--first-flash msm8916-g52cbf28`;
-   without it they Stop, and with any other profile's name too. Once the
-   unit passes the session's checks, the profile's `install` is to be filled
-   in; from then on the flag is refused for it.
+   A profile with no accepted image yet is written only in its first flash:
+   every `plan` and `flash` of this session names it with
+   `--first-flash <profile>`; without it they Stop, and with any other
+   profile's name too. Once the unit passes the session's checks, the
+   profile's `install` is filled in; from then on the flag is refused for
+   it, as it is for `msm8916-g52cbf28` since 2026-12-15.
 
 ## In the session
 
@@ -181,11 +192,12 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    Go on on exit 0; exit 3: **Stop**.
 
    **Image and unit.** `python tools\install.py plan --images <folder>
-   --serial <serial> --first-flash msm8916-g52cbf28` with the unit still in
+   --serial <serial> --first-flash <profile>` with the unit still in
    Android reads its kernel release and platform (`uname -r`, `getprop
    ro.board.platform`, nothing else) and must print `This unit runs kernel
-   3.10.49-perf-g52cbf28 on platform msm8916, the kernel system.img was made
-   for` (exit 4). A Stop: **Stop**. In fastboot neither can be read, so it
+   <kernel> on platform msm8916, the kernel system.img was made
+   for` (exit 4; on the project's unit the kernel was
+   `3.10.49-perf-g52cbf28`). A Stop: **Stop**. In fastboot neither can be read, so it
    keeps them in the unit's journal on this computer: first that a reading
    begins, then what it found. Only the latest reading counts, so one that
    could not be completed or kept leaves the unit unknown. In fastboot `plan`
@@ -221,7 +233,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
 
    **Stop** if `system.img`, unpacked, is larger than the system partition.
    `python tools\install.py plan --images <folder> --serial <serial>
-   --first-flash msm8916-g52cbf28` asks
+   --first-flash <profile>` asks
    the bootloader exactly these two questions and nothing else, checks the
    fastboot client's version and the images (Before the cable, step 4), and
    prints the `install.py userdata` command with the size in hex.
@@ -265,7 +277,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    not reboot until both have succeeded. Then `fastboot -s <serial> reboot`.
 
    `python tools\install.py flash --images <folder> --serial <serial>
-   --first-flash msm8916-g52cbf28` does
+   --first-flash <profile>` does
    this step: it runs the plan again and goes on only on `ready` with this
    unit the only one `fastboot devices` lists, shows the two writes with each
    image's sha256 and, without asking, copies both

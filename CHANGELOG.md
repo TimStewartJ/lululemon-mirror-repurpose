@@ -10,7 +10,16 @@
   (with a privately built camera daemon), a cold boot with the cable out and
   private Wi-Fi debugging work there. The heat watch with a film playing and
   audio are not yet proven on a unit, and the backlight does not go fully
-  off in sleep. No profile names an installable image yet.
+  off in sleep.
+
+- Board profiles define `install`, the accepted Silvering image, in the
+  schema (#44): the date it was accepted, the first flash, the recipe
+  commit, the evidence, what is not yet proven and known issues.
+  `msm8916-g52cbf28` is accepted (recipe `150a7fe`, 2026-12-15) and is the
+  only installable profile: the installer writes it without `--first-flash`
+  and refuses `--first-flash msm8916-g52cbf28`. `identify.py` and
+  `install.py plan` print the accepted recipe, what is not yet proven and
+  the known issues.
 
 - Silvering: own `ssr_setup` (#38). The first flash (2026-12-11) reached
   Android, then reset into Qualcomm's 9008 download mode in a loop. Without
