@@ -154,12 +154,27 @@ fi
 
 # A module whose input went away (an APK left out, a library dropped) leaves
 # its installed files in out/; when the product's inputs change, clear the
-# installed tree so that it holds only what this build makes.
-inputs=$( (cd "$product" && find . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1)
+# installed tree so that it holds only what this build makes. An owner's
+# private additions (vendor/mirror-private, see silvering.mk) count as inputs.
+private_addons=$root/src/vendor/mirror-private
+inputs=$( {
+    (cd "$product" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+    if [ -d "$private_addons" ]; then
+        (cd "$private_addons" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|^|private |')
+    fi
+} | sha256sum | cut -d' ' -f1)
 stamp=$root/src/out/.silvering-inputs-$target
 clean=
 if [ "$(cat "$stamp" 2>/dev/null)" != "$inputs" ]; then
     clean="make installclean"
+    # make does not track compiler flags either: compile the private modules again.
+    if [ -d "$private_addons" ]; then
+        for module in $(grep -rhE --include=Android.mk '^[[:space:]]*LOCAL_MODULE[[:space:]]*:?=' "$private_addons" \
+                | sed -E 's/.*=[[:space:]]*//' | tr -d '\r' | sort -u); do
+            [[ $module =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "private module name '$module' is not plain" >&2; exit 1; }
+            clean="$clean; rm -rf \"\$OUT\"/obj*/*/${module}_intermediates"
+        done
+    fi
 fi
 # Silvering's board settings (BoardConfigSilvering.mk) reach the build as
 # ANDROID_BUILDSPEC. make does not track compiler flags, so objects compiled
