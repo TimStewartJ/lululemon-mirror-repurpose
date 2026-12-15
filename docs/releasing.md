@@ -90,6 +90,17 @@ Run `check.py` first: it leaves a release build of each app with the default
 version and a placeholder setup secret. Quote the dotted `-P` values in
 PowerShell.
 
+Copy the release APK out of Gradle's output at once; a failure-injection
+build writes the same file:
+
+```powershell
+New-Item -ItemType Directory -Force build\release
+Copy-Item android\mirror-home\build\outputs\apk\release\mirror-home-release.apk build\release\mirror-home-X.Y.Z.apk
+```
+
+Every check below and every upload uses `build\release\mirror-home-X.Y.Z.apk`
+(`MIRROR_HOME.apk` below), never Gradle's output.
+
 - [ ] `aapt dump badging` (Build Tools 35.0.0) shows the chosen
   `versionCode` and `versionName` for both APKs.
 - [ ] `apksigner verify --min-sdk-version 23 --print-certs` passes for both,
@@ -116,16 +127,28 @@ PowerShell.
 | `mirror-home-X.Y.Z.apk` | The unit's copies, their `SHA256SUMS`, logs and journals |
 | `SHA256SUMS.txt` for the attached files | Qualcomm or other vendor files, factory APKs, firmware |
 | Release notes with the evidence | Keys, `keystore.properties`, `.secrets\`, the build host's keys |
-| `LICENSE`, `NOTICE` and the bundled libraries' notices, as with v2.2.0 | The supervisor APK: it carries the hash of its builder's setup secret, so no other owner could set it up; owners build their own |
+| `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-NOTICES.txt`, `NanoHTTPD-LICENSE.txt` and `build-provenance.json`, as with v2.2.0 | The supervisor APK: it carries the hash of its builder's setup secret, so no other owner could set it up; owners build their own |
 | | Failure-injection or debug builds |
 
+The notice files are not in the tree. Start from v2.2.0's and bring
+`THIRD-PARTY-NOTICES.txt` up to date with every library Mirror Home now
+bundles (the `implementation` lines of `android/mirror-home/build.gradle`);
+`build-provenance.json` records the release commit, versions, tool versions
+and the APK's SHA-256 and certificate:
+
 ```powershell
-New-Item -ItemType Directory -Force build\release
-Copy-Item android\mirror-home\build\outputs\apk\release\mirror-home-release.apk build\release\mirror-home-X.Y.Z.apk
-Get-ChildItem build\release\*.apk | ForEach-Object {
+gh release download v2.2.0 --dir build\release --pattern '*.txt' --pattern build-provenance.json
+Remove-Item build\release\SHA256SUMS.txt
+Copy-Item LICENSE build\release\LICENSE.txt; Copy-Item NOTICE build\release\NOTICE.txt
+# Edit THIRD-PARTY-NOTICES.txt and build-provenance.json for this release, then:
+aapt dump badging build\release\mirror-home-X.Y.Z.apk | Select-String "versionCode='CODE' versionName='X.Y.Z'"
+Get-ChildItem build\release -File -Exclude SHA256SUMS.txt,NOTES.md | ForEach-Object {
   "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
   Set-Content -Encoding ascii build\release\SHA256SUMS.txt
 ```
+
+- [ ] `aapt` printed the release's `versionCode` and `versionName` for the
+  copy about to be uploaded (no `health-failure-test`); stop otherwise.
 
 The notes follow v2.2.0's: what is new, the release commit and versions,
 the supported profiles, how to update, the APK's certificate and SHA-256,
@@ -138,7 +161,9 @@ git tag -a silvering-vX.Y.Z RELEASE_COMMIT -m "Silvering X.Y.Z"
 git push origin silvering-vX.Y.Z
 gh release create silvering-vX.Y.Z --verify-tag --draft --title "Silvering X.Y.Z" `
   --notes-file build\release\NOTES.md `
-  build\release\mirror-home-X.Y.Z.apk build\release\SHA256SUMS.txt LICENSE NOTICE
+  build\release\mirror-home-X.Y.Z.apk build\release\SHA256SUMS.txt build\release\LICENSE.txt `
+  build\release\NOTICE.txt build\release\THIRD-PARTY-NOTICES.txt build\release\NanoHTTPD-LICENSE.txt `
+  build\release\build-provenance.json
 gh release view silvering-vX.Y.Z
 gh release edit silvering-vX.Y.Z --draft=false
 ```
