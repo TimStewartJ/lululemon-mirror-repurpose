@@ -302,6 +302,17 @@ service, and Trebuchet, so that Mirror Home is the only home screen. With
 `ssr_setup` and `rmt_storage` built, the project's unit approves 63 files,
 not 65.
 
+**The camera.** Among the unread files is `mm-qcamera-daemon`, so Silvering
+has no camera and Mirror Home's motion sleep cannot see anyone (the display
+stays awake on its schedule). The camera's libraries and sensor files are
+read and carried, so the daemon alone is missing. This project cannot publish
+one. A build host may hold an owner's own additions in
+`vendor/mirror-private` of its source tree: `silvering.mk` takes
+`vendor/mirror-private/camera/camera.mk` when it exists, and the approved list
+then leaves out the file it builds. On the project's unit a daemon built there
+against the unit's own camera libraries streams the OV5640 front camera and
+motion sleep works (2026-12-14).
+
 If you go on, save that list as `unread-approved.txt` and build the image
 you will write:
 
