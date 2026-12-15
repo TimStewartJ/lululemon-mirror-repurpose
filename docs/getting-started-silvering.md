@@ -8,13 +8,11 @@ stops at stage 2. To run Mirror Home today, follow
 [Getting started](getting-started.md), which keeps the factory Android.
 
 On that unit these work: Wi-Fi, pairing, the device owner, an OTA update of
-Mirror Home, motion sleep (with a camera daemon the owner built privately;
-stage 6), a cold boot with the cable out, and private Wi-Fi debugging. Not
-yet proven on a unit:
+Mirror Home and an automatic rollback of a failed one
+([OTA updates](ota-updates.md#validation-and-rollback)), motion sleep (with
+a camera daemon the owner built privately; stage 6), a cold boot with the
+cable out, and private Wi-Fi debugging. Not yet proven on a unit:
 
-- an OTA rollback: proven on the Android 6 emulator
-  ([OTA updates](ota-updates.md#validation-and-rollback)); hardware proof
-  pending;
 - stage 13's ten-minute heat watch with a film playing;
 - audio.
 
@@ -340,6 +338,10 @@ not 65.
 boots. After every boot the clock reads 1970 for about a minute, until
 Android gets network time over Wi-Fi. This is harmless: Mirror Home's
 schedules catch up once the time is right.
+
+**The backlight in sleep.** Sleep draws the glass black, but the backlight
+stays at 10 of 255: Silvering does not carry the factory's zero-minimum
+backlight or its board-specific backlight switching. A fix is pending.
 
 **The camera.** Among the unread files is `mm-qcamera-daemon`, so Silvering
 has no camera and Mirror Home's motion sleep cannot see anyone (the display
@@ -726,8 +728,7 @@ By hand, from the paired browser:
 - **An OTA update and a rollback**: build Mirror Home with a higher version
   code and `.\tools\ota.ps1 push` it, then push a
   [failure-injection build](ota-updates.md#failure-injection-build) and see
-  the supervisor restore the release before it. The rollback is proven on
-  the Android 6 emulator; on a unit it is still to be shown.
+  the supervisor restore the release before it.
 
 Keep stage 11's boot logs with what you saw if anything misbehaves.
 

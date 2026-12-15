@@ -49,8 +49,7 @@ match the board's kernel, which is what [board profiles](profiles/README.md)
 record. **One unit runs it**: the project's own (profile
 `msm8916-g52cbf28`), first written on 2026-12-14. No profile has an accepted
 image yet, so no other unit can install it today. Not yet proven on a unit:
-OTA rollback (proven on the emulator), the ten-minute heat watch with a film
-playing, and audio.
+the ten-minute heat watch with a film playing, and audio.
 [OS replacement](docs/os-replacement.md)
 describes a different, blocked idea (a new kernel or Linux), not Silvering.
 Its build recipe is in [silvering/](silvering/README.md), and the owner's

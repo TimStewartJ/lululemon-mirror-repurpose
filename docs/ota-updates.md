@@ -184,11 +184,15 @@ During `recovery_required`, a newer forward-fix APK may still be uploaded, but
 the original known-good backup is never replaced.
 
 On [Silvering](getting-started-silvering.md), automatic rollback is proven
-on the Android 6 (API 23) emulator: after an unhealthy signed update the
-supervisor restored the exact previous Mirror Home, both when that was the
-Home built into the system and when it was an updated Home with an older
-backup, and pairing and settings were kept across a reboot. Hardware proof
-is pending.
+on the Android 6 (API 23) emulator and on one unit. On the emulator, after
+an unhealthy signed update the supervisor restored the exact previous
+Mirror Home, both when that was the Home built into the system and when it
+was an updated Home with an older backup, and pairing and settings were
+kept across a reboot. On the project's unit (2026-12-15), a
+[failure-injection build](#failure-injection-build) pushed over the air was
+installed, failed its health check, and was replaced by the known-good
+Mirror Home in the same transaction (state `rolled_back`) within about
+100 seconds, without a reboot, with pairing and settings intact.
 
 ## Authentication recovery
 

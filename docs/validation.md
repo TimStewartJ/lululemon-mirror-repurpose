@@ -283,8 +283,8 @@ still need the real unit:
 - installing and rolling back through the OTA supervisor, which accepts only
   the Mirror's firmware fingerprint; that Mirror Home holds it is checked.
   Automatic rollback was shown separately, by hand, on an API 23 emulator
-  ([OTA updates](ota-updates.md#validation-and-rollback)); hardware proof
-  is pending;
+  and on one Silvering unit
+  ([OTA updates](ota-updates.md#validation-and-rollback));
 - what stopping the scans does to a Wi-Fi connection and to the factory
   daemon that grows with them: the emulator has neither, and never scans.
   `scan-guard` checks that Android takes the switch and gives it back;

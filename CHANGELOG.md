@@ -4,11 +4,12 @@
 
 - Silvering was first written to a unit, the project's own
   (`msm8916-g52cbf28`), on 2026-12-14. Wi-Fi, pairing, the device owner, an
-  OTA update of Mirror Home, motion and inactivity sleep (with a privately
-  built camera daemon), a cold boot with the cable out and private
-  Wi-Fi debugging work there. OTA rollback is proven on the Android 6
-  emulator only; the heat watch with a film playing and audio are not yet
-  proven on a unit. No profile names an installable image yet.
+  OTA update of Mirror Home and an automatic rollback of a failed one
+  (2026-12-15; also on the Android 6 emulator), motion and inactivity sleep
+  (with a privately built camera daemon), a cold boot with the cable out and
+  private Wi-Fi debugging work there. The heat watch with a film playing and
+  audio are not yet proven on a unit, and the backlight does not go fully
+  off in sleep. No profile names an installable image yet.
 
 - Silvering: own `ssr_setup` (#38). The factory left every subsystem at the
   `SYSTEM` restart level with download mode on, so a modem or DSP fault
