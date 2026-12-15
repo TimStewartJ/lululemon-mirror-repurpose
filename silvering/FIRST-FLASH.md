@@ -166,8 +166,8 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    its Wi-Fi module (`/system/lib/modules/wlan.ko`, the one module Silvering
    loads; the unit's own `core_ctl.ko` names another build, so the other
    modules are not read), and refuses an image whose kernel is in no
-   profile, in a `reported` profile, or in one whose `install` is `null`.
-   A profile with no accepted image yet is written only in its first flash:
+   profile or in a `reported` profile. An `observed` profile whose `install`
+   is `null` (no accepted image yet) is written only in its first flash:
    every `plan` and `flash` of this session names it with
    `--first-flash <profile>`; without it they Stop, and with any other
    profile's name too. Once the unit passes the session's checks, the

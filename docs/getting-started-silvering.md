@@ -5,9 +5,10 @@ first written to the project's own Mirror (profile `msm8916-g52cbf28`) on
 2026-12-11, and has run stably there since 2026-12-14. That
 [board profile](../profiles/README.md) is the only one with an accepted
 image, so only a unit that matches it gets past stage 2; every other unit
-stops there. Writing it still needs the owner's go-ahead. To run Mirror Home
-on any other unit, follow
-[Getting started](getting-started.md), which keeps the factory Android.
+stops there. Writing it still needs the owner's go-ahead. On another unit,
+check [Supported devices](supported-devices.md) first:
+[Getting started](getting-started.md), which keeps the factory Android, fits
+only units on the factory firmware it names.
 
 On that unit these work: Wi-Fi, pairing, the device owner, an OTA update of
 Mirror Home and an automatic rollback of a failed one
