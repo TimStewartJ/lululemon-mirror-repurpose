@@ -22,9 +22,9 @@ branches; it is not a claim of clean-room stock-device validation.
 Already installed? Use the [User guide](docs/user-guide.md).
 
 **Silvering**, the project's own rebuilt Android with Mirror Home built in,
-was first written to a unit, the project's own, on 2026-12-14 and has run
-there since. Others cannot install it yet: no board profile names an
-installable image. Its guide,
+was first written to a unit, the project's own, on 2026-12-11, and has run
+stably there since 2026-12-14. Others cannot install it yet: no board
+profile names an installable image. Its guide,
 [Getting started with Silvering](docs/getting-started-silvering.md), stays a
 draft until one does and an owner outside the project has followed it. It
 lists what is not yet proven on a unit.

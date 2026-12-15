@@ -280,10 +280,10 @@ still need the real unit:
 - camera presence sensing;
 - Wi-Fi, the Wi-Fi Direct setup network and its QR codes (the emulator has
   only a wired network, and Mirror Home shows that address instead);
-- installing and rolling back through the OTA supervisor, which accepts only
-  the Mirror's firmware fingerprint; that Mirror Home holds it is checked.
-  Automatic rollback was shown separately, by hand, on an API 23 emulator
-  and on one Silvering unit
+- installing and rolling back through the OTA supervisor: the default suite
+  does not exercise them, and checks only that Mirror Home holds the
+  supervisor. Automatic rollback was proven separately, on an API 23
+  emulator and on one hardware unit
   ([OTA updates](ota-updates.md#validation-and-rollback));
 - what stopping the scans does to a Wi-Fi connection and to the factory
   daemon that grows with them: the emulator has neither, and never scans.

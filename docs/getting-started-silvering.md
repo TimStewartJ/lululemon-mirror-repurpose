@@ -2,7 +2,8 @@
 
 **Draft: no other unit can follow this guide yet.** Silvering was first
 written to the project's own Mirror (profile `msm8916-g52cbf28`) on
-2026-12-14, and has run there since. No [board profile](../profiles/README.md)
+2026-12-11, and has run stably there since 2026-12-14. No
+[board profile](../profiles/README.md)
 names a Silvering image yet (`install` is `null` in each), so every unit
 stops at stage 2. To run Mirror Home today, follow
 [Getting started](getting-started.md), which keeps the factory Android.
@@ -314,13 +315,16 @@ your copies from stage 4 do not hold them either, and once `system` is
 written they are gone. What Silvering lacks without them is not
 known until it runs. Decide whether to go on without them. **Stop** if not.
 
-The first flash (2026-12-14) showed what three of them cost, and Silvering
+The first flashes (2026-12-11 to 2026-12-14) showed what three of them
+cost, and Silvering
 now carries its own replacements. Without them the image is not usable:
 
-- **`ssr_setup`** (Silvering's own). The factory left subsystem restart at
-  `SYSTEM` with `download_mode=1`, so any modem or DSP fault took the whole
-  unit into Qualcomm's 9008 download mode. `ssr_setup` sets each subsystem to
-  `RELATED` and download mode to 0.
+- **`ssr_setup`** (Silvering's own). Without it, early Silvering kept the
+  factory kernel's defaults: subsystem restart at `SYSTEM` and
+  `download_mode=1`. Any modem or DSP fault then took the whole unit into
+  Qualcomm's 9008 download mode; the first flash (2026-12-11) reached
+  Android and then reset into it in a loop. `ssr_setup` sets each subsystem
+  to `RELATED` and download mode to 0.
 - **`rmt_storage`** (Silvering's own, `silvering/device/rmtfs`). Without it the
   modem's watchdog fires about every 40 seconds ("stalled initialization") and
   the unit restarts about every three minutes. It serves the modem's EFS
@@ -335,9 +339,10 @@ service, and Trebuchet, so that Mirror Home is the only home screen. With
 not 65.
 
 **The clock.** Nothing replaces `time_daemon`, which kept the time across
-boots. After every boot the clock reads 1970 for about a minute, until
-Android gets network time over Wi-Fi. This is harmless: Mirror Home's
-schedules catch up once the time is right.
+boots. After every boot the clock reads 1970 until Android gets network
+time over Wi-Fi; on the project's unit, with network time reachable, that
+took about a minute. Until then Mirror Home's schedules may act at the
+wrong time; they catch up once the time is right.
 
 **The backlight in sleep.** Sleep draws the glass black, but the backlight
 stays at 10 of 255: Silvering does not carry the factory's zero-minimum
@@ -586,13 +591,17 @@ every attempt on a unit from the same Windows account.
 ## 11. First boot: check what was written
 
 ```powershell
+adb devices
 adb -s $serial wait-for-device
 adb -s $serial get-state
 ```
 
-`get-state` must answer `device`, not `unauthorized`. (`unauthorized` here
-means this is not the computer, or the key, that stage 9 built `userdata`
-with; see stage 9.) Save this boot's logs
+`adb devices` may list nothing for a minute while the unit starts; run it
+again until the unit appears. If it lists the unit as `unauthorized`, do not
+wait for it (`wait-for-device` waits forever for an unauthorized unit; press
+Ctrl-C if it hangs): this is not the computer, or the key, that stage 9
+built `userdata` with (see stage 9). `get-state` must answer `device`, not
+`unauthorized`. Save this boot's logs
 at once, before waiting for anything and before any restart: they describe
 only this boot. Each attempt gets a folder of its own, outside the images
 folder, so a later boot never replaces them; they may name the unit, so

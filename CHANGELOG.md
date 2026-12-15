@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Silvering was first written to a unit, the project's own
-  (`msm8916-g52cbf28`), on 2026-12-14. Wi-Fi, pairing, the device owner, an
+  (`msm8916-g52cbf28`), on 2026-12-11, and has run stably there since
+  2026-12-14. Wi-Fi, pairing, the device owner, an
   OTA update of Mirror Home and an automatic rollback of a failed one
   (2026-12-15; also on the Android 6 emulator), motion and inactivity sleep
   (with a privately built camera daemon), a cold boot with the cable out and
@@ -11,9 +12,11 @@
   audio are not yet proven on a unit, and the backlight does not go fully
   off in sleep. No profile names an installable image yet.
 
-- Silvering: own `ssr_setup` (#38). The factory left every subsystem at the
-  `SYSTEM` restart level with download mode on, so a modem or DSP fault
-  took the unit into Qualcomm's 9008 download mode. `ssr_setup` turns
+- Silvering: own `ssr_setup` (#38). The first flash (2026-12-11) reached
+  Android, then reset into Qualcomm's 9008 download mode in a loop. Without
+  `ssr_setup`, every subsystem kept the kernel's default `SYSTEM` restart
+  level and `download_mode=1`, so a modem or DSP fault took the whole unit
+  down. `ssr_setup` turns
   download mode and RAM dumps off and keeps setting each subsystem to
   `RELATED` and reading it back, so a crash restarts that core alone.
 
@@ -29,12 +32,12 @@
   unread files, not 65.
 
 - Motion detection backs off when the camera does not open (#40, Mirror Home
-  2.3.0-dev.34). Each failed open leaks memory in `mediaserver`, and on
+  2.3.0-dev.34). Each failed open can leak memory in `mediaserver`, and on
   Silvering without a camera daemon Mirror Home retried about fifteen times
-  a second until low memory left the glass black. It now tries three times
-  (at once, after 30 seconds, after two minutes), then after an hour,
-  doubling up to once a day. Switching motion off and on, or a frame
-  arriving, starts the count over.
+  a second until low memory left the glass black. It now waits 30 seconds
+  after the first failure, two minutes after the second, an hour after the
+  third, then twice as long each time up to 24 hours. Switching motion off
+  and on, or a frame arriving, starts the count over.
 
 - Silvering: optional private additions from `vendor/mirror-private` (#41).
   `silvering.mk` takes `vendor/mirror-private/camera/camera.mk` when the

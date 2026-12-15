@@ -6,7 +6,8 @@ board's own signed boot image and kernel (see [board profiles](../profiles/READM
 
 **Work in progress.** These files fetch the sources and build them in a pinned
 container. The first image was written to the project's own unit on
-2026-12-14 and has run there since. No board profile names an installable
+2026-12-11; Silvering has run stably there since 2026-12-14. No board
+profile names an installable
 image yet, so owners cannot follow
 [Getting started with Silvering](../docs/getting-started-silvering.md)
 (a draft) until one does; it lists what is not yet proven on a unit.

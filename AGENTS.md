@@ -47,7 +47,8 @@ partitions and keeps each board's own signed bootloader, boot image and
 kernel, so secure boot does not stand in its way; the image must instead
 match the board's kernel, which is what [board profiles](profiles/README.md)
 record. **One unit runs it**: the project's own (profile
-`msm8916-g52cbf28`), first written on 2026-12-14. No profile has an accepted
+`msm8916-g52cbf28`), first written on 2026-12-11 and stable since
+2026-12-14. No profile has an accepted
 image yet, so no other unit can install it today. Not yet proven on a unit:
 the ten-minute heat watch with a film playing, and audio.
 [OS replacement](docs/os-replacement.md)

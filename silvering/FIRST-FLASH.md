@@ -84,7 +84,8 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    approved list>`), so the files the transfer reported unread are, apart
    from those the build makes, exactly the approved ones: absent from the
    image (`unread`) or carried in the build's version (`unreadBuildCopy`).
-   The first flash (2026-12-14) answered that for three of them. Silvering
+   The first flashes (2026-12-11 to 2026-12-14) answered that for three of
+   them. Silvering
    now builds its own `ssr_setup` (subsystem restart `RELATED`, no download
    mode) and `rmt_storage` (the modem's EFS over QMI RMTFS); without the latter
    the modem's watchdog restarted the unit every three minutes. It uses

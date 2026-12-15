@@ -225,9 +225,10 @@ sends the changes it knows of, which take precedence. A browser is therefore
 needed only if a government changes its rules after your Mirror Home release
 was built. **Settings > Clock** shows the next change the Mirror expects.
 
-On [Silvering](getting-started-silvering.md) the clock reads 1970 for about
-a minute after every boot, until network time arrives. That is harmless:
-the schedules catch up once the time is right.
+On [Silvering](getting-started-silvering.md) the clock reads 1970 after
+every boot until network time arrives; on the project's unit, with network
+time reachable, that took about a minute. Until then the schedules may act
+at the wrong time; they catch up once the time is right.
 
 The **Schedule** tab can:
 
@@ -253,8 +254,11 @@ tried ever more rarely ([Automation](automation.md#when-the-camera-cannot-open))
 
 Sleep fades the display to black over three seconds, dimming the picture and
 the backlight together, then stops media entered by schedule or manual action
-and turns the physical panel backlight completely off while Android, the
-camera monitor, and network controls remain active. Wake fades back in to the
+and, on the factory Android, turns the physical panel backlight completely
+off while Android, the camera monitor, and network controls remain active.
+On [Silvering](getting-started-silvering.md#6-build-the-image) the picture
+goes black but the backlight stays at 10 of 255 while asleep (fix pending).
+Wake fades back in to the
 selected brightness over two seconds. A change of mind mid-fade reverses
 smoothly from the current level.
 
