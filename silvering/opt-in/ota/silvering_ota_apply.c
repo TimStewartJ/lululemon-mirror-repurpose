@@ -29,6 +29,8 @@
 #include <unistd.h>
 
 #ifdef __linux__
+#include <dirent.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
@@ -481,7 +483,7 @@ static bool write_all_fd(int fd, const uint8_t *buf, size_t len) {
 }
 
 static bool read_file_bounded(const char *path, size_t max_len, uint8_t **out_buf, size_t *out_len) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         return false;
     }
@@ -520,7 +522,7 @@ static bool write_result_file(const char *stage_dir, const char *content) {
         !path_join(final_path, sizeof(final_path), stage_dir, "last-result.txt")) {
         return false;
     }
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0) {
         return false;
     }
@@ -981,28 +983,21 @@ static bool parse_sparse_header_bytes(const uint8_t raw[SPARSE_HEADER_SIZE],
     return true;
 }
 
-/* Pass 1: validate sparse structure AND verify full-file SHA-256 before touching target. */
-static bool prevalidate_sparse_image(const char *image_path,
+/* Pass 1: validate sparse structure AND verify full-file SHA-256 on an already-open
+ * src_fd before touching target. Caller retains ownership of src_fd. */
+static bool prevalidate_sparse_image(int src_fd,
                                      const ota_manifest *manifest,
                                      sparse_header *out_hdr,
                                      char *err_buf,
                                      size_t err_cap) {
-    int fd = open(image_path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        snprintf(err_buf, err_cap, "cannot open %.200s: %s", image_path, strerror(errno));
-        return false;
-    }
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)SPARSE_HEADER_SIZE) {
-        snprintf(err_buf, err_cap, "system.img is not a regular file or is too small");
-        close(fd);
+    if (lseek(src_fd, 0, SEEK_SET) != 0) {
+        snprintf(err_buf, err_cap, "lseek system.img to 0 failed: %s", strerror(errno));
         return false;
     }
 
     uint8_t *io_buf = (uint8_t *)malloc(IO_BUF_SIZE);
     if (!io_buf) {
         snprintf(err_buf, err_cap, "out of memory allocating I/O buffer");
-        close(fd);
         return false;
     }
 
@@ -1010,7 +1005,7 @@ static bool prevalidate_sparse_image(const char *image_path,
     sha256_init(&hash);
 
     uint8_t raw_hdr[SPARSE_HEADER_SIZE];
-    if (!read_and_hash(fd, &hash, raw_hdr, sizeof(raw_hdr))) {
+    if (!read_and_hash(src_fd, &hash, raw_hdr, sizeof(raw_hdr))) {
         snprintf(err_buf, err_cap, "failed reading sparse header");
         goto fail;
     }
@@ -1018,7 +1013,7 @@ static bool prevalidate_sparse_image(const char *image_path,
         goto fail;
     }
     if (out_hdr->file_hdr_sz > SPARSE_HEADER_SIZE) {
-        if (!skip_and_hash(fd, &hash, out_hdr->file_hdr_sz - SPARSE_HEADER_SIZE, io_buf, IO_BUF_SIZE)) {
+        if (!skip_and_hash(src_fd, &hash, out_hdr->file_hdr_sz - SPARSE_HEADER_SIZE, io_buf, IO_BUF_SIZE)) {
             snprintf(err_buf, err_cap, "truncated extended sparse header");
             goto fail;
         }
@@ -1027,12 +1022,12 @@ static bool prevalidate_sparse_image(const char *image_path,
     uint64_t blocks_seen = 0;
     for (uint32_t idx = 0; idx < out_hdr->total_chunks; idx++) {
         uint8_t raw_ch[CHUNK_HEADER_SIZE];
-        if (!read_and_hash(fd, &hash, raw_ch, sizeof(raw_ch))) {
+        if (!read_and_hash(src_fd, &hash, raw_ch, sizeof(raw_ch))) {
             snprintf(err_buf, err_cap, "truncated chunk header at chunk %u", idx);
             goto fail;
         }
         if (out_hdr->chunk_hdr_sz > CHUNK_HEADER_SIZE) {
-            if (!skip_and_hash(fd, &hash, out_hdr->chunk_hdr_sz - CHUNK_HEADER_SIZE, io_buf, IO_BUF_SIZE)) {
+            if (!skip_and_hash(src_fd, &hash, out_hdr->chunk_hdr_sz - CHUNK_HEADER_SIZE, io_buf, IO_BUF_SIZE)) {
                 snprintf(err_buf, err_cap, "truncated extended chunk header at chunk %u", idx);
                 goto fail;
             }
@@ -1063,7 +1058,7 @@ static bool prevalidate_sparse_image(const char *image_path,
                              idx, payload_sz, expected_payload);
                     goto fail;
                 }
-                if (!skip_and_hash(fd, &hash, payload_sz, io_buf, IO_BUF_SIZE)) {
+                if (!skip_and_hash(src_fd, &hash, payload_sz, io_buf, IO_BUF_SIZE)) {
                     snprintf(err_buf, err_cap, "truncated RAW payload at chunk %u", idx);
                     goto fail;
                 }
@@ -1077,7 +1072,7 @@ static bool prevalidate_sparse_image(const char *image_path,
                     goto fail;
                 }
                 uint8_t fill_val[4];
-                if (!read_and_hash(fd, &hash, fill_val, 4U)) {
+                if (!read_and_hash(src_fd, &hash, fill_val, 4U)) {
                     snprintf(err_buf, err_cap, "truncated FILL payload at chunk %u", idx);
                     goto fail;
                 }
@@ -1100,7 +1095,7 @@ static bool prevalidate_sparse_image(const char *image_path,
                     goto fail;
                 }
                 uint8_t crc_val[4];
-                if (!read_and_hash(fd, &hash, crc_val, 4U)) {
+                if (!read_and_hash(src_fd, &hash, crc_val, 4U)) {
                     snprintf(err_buf, err_cap, "truncated CRC32 payload at chunk %u", idx);
                     goto fail;
                 }
@@ -1126,7 +1121,7 @@ static bool prevalidate_sparse_image(const char *image_path,
 
     /* Confirm exact EOF: no trailing garbage bytes after the last chunk. */
     uint8_t trailing = 0;
-    ssize_t extra = read(fd, &trailing, 1);
+    ssize_t extra = read(src_fd, &trailing, 1);
     if (extra != 0) {
         snprintf(err_buf, err_cap, "unexpected trailing data after final sparse chunk");
         goto fail;
@@ -1142,12 +1137,10 @@ static bool prevalidate_sparse_image(const char *image_path,
     }
 
     free(io_buf);
-    close(fd);
     return true;
 
 fail:
     free(io_buf);
-    close(fd);
     return false;
 }
 
@@ -1185,18 +1178,18 @@ static bool get_target_size(int fd, uint64_t *out_size, bool *out_is_blk, char *
     return false;
 }
 
-/* Pass 2: stream sparse chunks sequentially into target_fd, explicitly writing
- * all-zero blocks for CHUNK_TYPE_DONT_CARE (never lseeking). */
-static bool stream_sparse_to_target(const char *image_path,
+/* Pass 2: stream sparse chunks sequentially from the already-validated src_fd
+ * (positioned at hdr->file_hdr_sz) into target_fd, explicitly writing all-zero
+ * blocks for CHUNK_TYPE_DONT_CARE (never lseeking). Caller owns src_fd. */
+static bool stream_sparse_to_target(int src_fd,
                                     int target_fd,
                                     const sparse_header *hdr,
                                     uint64_t expected_raw_size,
+                                    bool *out_wrote_any,
                                     char *err_buf,
                                     size_t err_cap) {
-    int src_fd = open(image_path, O_RDONLY | O_CLOEXEC);
-    if (src_fd < 0) {
-        snprintf(err_buf, err_cap, "cannot reopen %.200s: %s", image_path, strerror(errno));
-        return false;
+    if (out_wrote_any) {
+        *out_wrote_any = false;
     }
 
     uint8_t *io_buf = (uint8_t *)malloc(IO_BUF_SIZE);
@@ -1205,17 +1198,11 @@ static bool stream_sparse_to_target(const char *image_path,
         snprintf(err_buf, err_cap, "out of memory allocating stream buffers");
         free(io_buf);
         free(zero_buf);
-        close(src_fd);
         return false;
     }
 
     if (lseek(target_fd, 0, SEEK_SET) != 0) {
         snprintf(err_buf, err_cap, "lseek target to 0 failed: %s", strerror(errno));
-        goto fail;
-    }
-
-    if (!skip_and_hash(src_fd, NULL, hdr->file_hdr_sz, io_buf, IO_BUF_SIZE)) {
-        snprintf(err_buf, err_cap, "failed skipping sparse header on apply pass");
         goto fail;
     }
 
@@ -1235,10 +1222,31 @@ static bool stream_sparse_to_target(const char *image_path,
 
         uint16_t chunk_type = read_le16(raw_ch + 0);
         uint32_t chunk_sz = read_le32(raw_ch + 4);
+        uint32_t total_sz = read_le32(raw_ch + 8);
+        if (total_sz < hdr->chunk_hdr_sz) {
+            snprintf(err_buf, err_cap, "chunk %u total_sz %u < chunk_hdr_sz on apply pass", idx, total_sz);
+            goto fail;
+        }
+        uint64_t payload_sz = (uint64_t)total_sz - (uint64_t)hdr->chunk_hdr_sz;
+
+        if ((uint64_t)chunk_sz > UINT64_MAX / (uint64_t)hdr->blk_sz) {
+            snprintf(err_buf, err_cap, "chunk %u size overflow on apply pass", idx);
+            goto fail;
+        }
         uint64_t chunk_bytes = (uint64_t)chunk_sz * (uint64_t)hdr->blk_sz;
 
         switch (chunk_type) {
             case CHUNK_TYPE_RAW: {
+                if (chunk_sz == 0 || payload_sz != chunk_bytes) {
+                    snprintf(err_buf, err_cap, "chunk %u RAW header invalid on apply pass", idx);
+                    goto fail;
+                }
+                if (chunk_bytes > expected_raw_size - total_written) {
+                    snprintf(err_buf, err_cap,
+                             "chunk %u RAW (%" PRIu64 " bytes) exceeds remaining raw_size (%" PRIu64 ")",
+                             idx, chunk_bytes, expected_raw_size - total_written);
+                    goto fail;
+                }
                 uint64_t remaining = chunk_bytes;
                 while (remaining > 0) {
                     size_t step = remaining < (uint64_t)IO_BUF_SIZE ? (size_t)remaining : IO_BUF_SIZE;
@@ -1246,6 +1254,7 @@ static bool stream_sparse_to_target(const char *image_path,
                         snprintf(err_buf, err_cap, "read failed during RAW chunk %u", idx);
                         goto fail;
                     }
+                    if (out_wrote_any) *out_wrote_any = true;
                     if (!write_all_fd(target_fd, io_buf, step)) {
                         snprintf(err_buf, err_cap, "write failed during RAW chunk %u: %s", idx, strerror(errno));
                         goto fail;
@@ -1256,6 +1265,16 @@ static bool stream_sparse_to_target(const char *image_path,
                 break;
             }
             case CHUNK_TYPE_FILL: {
+                if (chunk_sz == 0 || payload_sz != 4ULL) {
+                    snprintf(err_buf, err_cap, "chunk %u FILL header invalid on apply pass", idx);
+                    goto fail;
+                }
+                if (chunk_bytes > expected_raw_size - total_written) {
+                    snprintf(err_buf, err_cap,
+                             "chunk %u FILL (%" PRIu64 " bytes) exceeds remaining raw_size (%" PRIu64 ")",
+                             idx, chunk_bytes, expected_raw_size - total_written);
+                    goto fail;
+                }
                 uint8_t pattern[4];
                 if (!read_all_fd(src_fd, pattern, 4U)) {
                     snprintf(err_buf, err_cap, "read failed during FILL chunk %u", idx);
@@ -1269,6 +1288,7 @@ static bool stream_sparse_to_target(const char *image_path,
                 uint64_t remaining = chunk_bytes;
                 while (remaining > 0) {
                     size_t step = remaining < (uint64_t)prep ? (size_t)remaining : prep;
+                    if (out_wrote_any) *out_wrote_any = true;
                     if (!write_all_fd(target_fd, io_buf, step)) {
                         snprintf(err_buf, err_cap, "write failed during FILL chunk %u: %s", idx, strerror(errno));
                         goto fail;
@@ -1279,10 +1299,21 @@ static bool stream_sparse_to_target(const char *image_path,
                 break;
             }
             case CHUNK_TYPE_DONT_CARE: {
+                if (chunk_sz == 0 || payload_sz != 0ULL) {
+                    snprintf(err_buf, err_cap, "chunk %u DONT_CARE header invalid on apply pass", idx);
+                    goto fail;
+                }
+                if (chunk_bytes > expected_raw_size - total_written) {
+                    snprintf(err_buf, err_cap,
+                             "chunk %u DONT_CARE (%" PRIu64 " bytes) exceeds remaining raw_size (%" PRIu64 ")",
+                             idx, chunk_bytes, expected_raw_size - total_written);
+                    goto fail;
+                }
                 /* Explicitly write all-zero blocks -- never lseek over stale eMMC data. */
                 uint64_t remaining = chunk_bytes;
                 while (remaining > 0) {
                     size_t step = remaining < (uint64_t)IO_BUF_SIZE ? (size_t)remaining : IO_BUF_SIZE;
+                    if (out_wrote_any) *out_wrote_any = true;
                     if (!write_all_fd(target_fd, zero_buf, step)) {
                         snprintf(err_buf, err_cap, "write failed during DONT_CARE chunk %u: %s",
                                  idx, strerror(errno));
@@ -1294,6 +1325,10 @@ static bool stream_sparse_to_target(const char *image_path,
                 break;
             }
             case CHUNK_TYPE_CRC32: {
+                if (chunk_sz != 0 || payload_sz != 4ULL) {
+                    snprintf(err_buf, err_cap, "chunk %u CRC32 header invalid on apply pass", idx);
+                    goto fail;
+                }
                 uint8_t crc_val[4];
                 if (!read_all_fd(src_fd, crc_val, 4U)) {
                     snprintf(err_buf, err_cap, "read failed during CRC32 chunk %u", idx);
@@ -1315,13 +1350,11 @@ static bool stream_sparse_to_target(const char *image_path,
 
     free(io_buf);
     free(zero_buf);
-    close(src_fd);
     return true;
 
 fail:
     free(io_buf);
     free(zero_buf);
-    close(src_fd);
     return false;
 }
 
@@ -1469,56 +1502,210 @@ static int run_sha256_file(const char *path) {
 #if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
 #define RAM_EXEC_PATH "/dev/silvering-ota-apply"
 
-static void maybe_reexec_from_ram(int argc, char **argv) {
+static void sleep_ms(unsigned int ms) {
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000U);
+    req.tv_nsec = (long)((ms % 1000U) * 1000000UL);
+    while (nanosleep(&req, &req) != 0 && errno == EINTR) {
+    }
+}
+
+static bool is_all_digits(const char *s) {
+    if (!s || s[0] == '\0') {
+        return false;
+    }
+    for (const char *p = s; *p != '\0'; p++) {
+        if (!isdigit((unsigned char)*p)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool wait_proc_pid_gone(pid_t pid, unsigned int timeout_ms) {
+    char proc_dir[64];
+    snprintf(proc_dir, sizeof(proc_dir), "/proc/%ld", (long)pid);
+    struct stat st;
+    unsigned int elapsed = 0;
+    while (elapsed < timeout_ms) {
+        if (stat(proc_dir, &st) != 0 && errno == ENOENT) {
+            return true;
+        }
+        sleep_ms(10U);
+        elapsed += 10U;
+    }
+    return stat(proc_dir, &st) != 0 && errno == ENOENT;
+}
+
+static bool is_rmt_storage_exe(const char *exe_path) {
+    return strcmp(exe_path, "/system/bin/rmt_storage") == 0 ||
+           strcmp(exe_path, "/system/bin/rmt_storage (deleted)") == 0;
+}
+
+/* Refuse late-boot apply if any process under /system/ other than rmt_storage is
+ * running. Only after confirming no other /system/ processes exist, stop
+ * /system/bin/rmt_storage cleanly so /system can be unmounted. */
+static bool check_early_boot_and_stop_rmt_storage(void) {
+    DIR *proc = opendir("/proc");
+    if (!proc) {
+        fprintf(stderr, "silvering-ota-apply: cannot open /proc: %s\n", strerror(errno));
+        return false;
+    }
+
+    pid_t self_pid = getpid();
+    pid_t rmt_pids[64];
+    size_t rmt_count = 0;
+
+    struct dirent *ent;
+    while ((ent = readdir(proc)) != NULL) {
+        if (!is_all_digits(ent->d_name)) {
+            continue;
+        }
+        char *endptr = NULL;
+        errno = 0;
+        long pid_val = strtol(ent->d_name, &endptr, 10);
+        if (errno != 0 || !endptr || *endptr != '\0' || pid_val <= 0) {
+            continue;
+        }
+        pid_t pid = (pid_t)pid_val;
+        if (pid == self_pid) {
+            continue;
+        }
+
+        char exe_link[64];
+        snprintf(exe_link, sizeof(exe_link), "/proc/%ld/exe", pid_val);
+        char exe_target[PATH_MAX];
+        ssize_t n = readlink(exe_link, exe_target, sizeof(exe_target) - 1U);
+        if (n <= 0) {
+            continue;
+        }
+        exe_target[n] = '\0';
+
+        if (strncmp(exe_target, "/system/", 8U) == 0) {
+            if (is_rmt_storage_exe(exe_target)) {
+                if (rmt_count < (sizeof(rmt_pids) / sizeof(rmt_pids[0]))) {
+                    rmt_pids[rmt_count++] = pid;
+                }
+            } else {
+                fprintf(stderr,
+                        "silvering-ota-apply: refusing late-boot apply: pid %ld running %s\n",
+                        pid_val, exe_target);
+                closedir(proc);
+                return false;
+            }
+        }
+    }
+    closedir(proc);
+
+    for (size_t i = 0; i < rmt_count; i++) {
+        pid_t pid = rmt_pids[i];
+        if (kill(pid, SIGTERM) == 0) {
+            if (!wait_proc_pid_gone(pid, 500U)) {
+                if (kill(pid, SIGKILL) == 0) {
+                    (void)wait_proc_pid_gone(pid, 500U);
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+static bool maybe_reexec_from_ram(int argc, char **argv, char *err_buf, size_t err_cap) {
     if (argc > 0 && strcmp(argv[0], RAM_EXEC_PATH) == 0) {
         /* Already running from tmpfs RAM; remove the transient path immediately. */
         (void)unlink(RAM_EXEC_PATH);
-        return;
+        return true;
     }
     int src = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
-    if (src < 0) return;
-    int dst = open(RAM_EXEC_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0700);
+    if (src < 0) {
+        snprintf(err_buf, err_cap, "cannot open /proc/self/exe: %s", strerror(errno));
+        return false;
+    }
+    (void)unlink(RAM_EXEC_PATH);
+    int dst = open(RAM_EXEC_PATH, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0700);
     if (dst < 0) {
+        int saved = errno;
         close(src);
-        return;
+        snprintf(err_buf, err_cap, "cannot create %s: %s", RAM_EXEC_PATH, strerror(saved));
+        return false;
     }
     uint8_t buf[65536];
     bool ok = true;
+    int io_err = 0;
     for (;;) {
         ssize_t n = read(src, buf, sizeof(buf));
         if (n < 0) {
             if (errno == EINTR) continue;
+            io_err = errno ? errno : EIO;
             ok = false;
             break;
         }
         if (n == 0) break;
         if (!write_all_fd(dst, buf, (size_t)n)) {
+            io_err = errno ? errno : EIO;
             ok = false;
             break;
         }
     }
-    if (ok) (void)fchmod(dst, 0700);
+    if (ok && fchmod(dst, 0700) != 0) {
+        io_err = errno ? errno : EIO;
+        ok = false;
+    }
     close(src);
-    close(dst);
+    if (close(dst) != 0 && ok) {
+        io_err = errno ? errno : EIO;
+        ok = false;
+    }
     if (!ok) {
         (void)unlink(RAM_EXEC_PATH);
-        return;
+        snprintf(err_buf, err_cap, "failed copying binary to %s: %s", RAM_EXEC_PATH, strerror(io_err));
+        return false;
     }
+    static char ram_exec_arg0[] = RAM_EXEC_PATH;
     char **new_argv = (char **)malloc(((size_t)argc + 1U) * sizeof(char *));
     if (!new_argv) {
         (void)unlink(RAM_EXEC_PATH);
-        return;
+        snprintf(err_buf, err_cap, "out of memory preparing RAM re-exec argv");
+        return false;
     }
-    new_argv[0] = RAM_EXEC_PATH;
+    new_argv[0] = ram_exec_arg0;
     for (int i = 1; i < argc; i++) {
         new_argv[i] = argv[i];
     }
     new_argv[argc] = NULL;
     (void)execv(RAM_EXEC_PATH, new_argv);
+    int exec_err = errno ? errno : EIO;
     free(new_argv);
     (void)unlink(RAM_EXEC_PATH);
+    snprintf(err_buf, err_cap, "execv(%s) failed: %s", RAM_EXEC_PATH, strerror(exec_err));
+    return false;
 }
 #endif
+
+static void handle_post_umount_failure(const char *target_path,
+                                       bool unmounted_system,
+                                       bool wrote_any,
+                                       bool no_reboot) {
+#if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
+    if (wrote_any) {
+        sync();
+        if (!no_reboot) {
+            (void)reboot(RB_AUTOBOOT);
+        }
+    } else if (unmounted_system && !no_reboot) {
+        if (mount(target_path, "/system", "ext4", MS_RDONLY, NULL) != 0) {
+            fprintf(stderr, "silvering-ota-apply: failed to remount /system read-only: %s\n",
+                    strerror(errno));
+        }
+    }
+#else
+    (void)target_path;
+    (void)unmounted_system;
+    (void)wrote_any;
+    (void)no_reboot;
+#endif
+}
 
 int main(int argc, char **argv) {
     const char *stage_dir = DEFAULT_STAGE_DIR;
@@ -1571,22 +1758,40 @@ int main(int argc, char **argv) {
         return 1;
     }
     struct stat pending_st;
-    if (stat(pending_path, &pending_st) != 0) {
+    if (lstat(pending_path, &pending_st) != 0) {
         if (errno == ENOENT) {
             return 0;
         }
         fprintf(stderr, "silvering-ota-apply: cannot stat %s: %s\n", pending_path, strerror(errno));
         return 1;
     }
-
-#if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
-    if (!no_reboot) {
-        maybe_reexec_from_ram(argc, argv);
+    if (!S_ISREG(pending_st.st_mode)) {
+        fprintf(stderr, "silvering-ota-apply: %s is not a regular file\n", pending_path);
+        return 1;
     }
-#endif
 
     uint64_t start_ms = monotonic_ms();
     char err_buf[512];
+
+#if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
+    if (!no_reboot) {
+        if (!maybe_reexec_from_ram(argc, argv, err_buf, sizeof(err_buf))) {
+            record_failure(stage_dir, "ram_reexec_failed", err_buf, start_ms);
+            return 1;
+        }
+        struct stat stage_st;
+        if (stat(stage_dir, &stage_st) != 0 || !S_ISDIR(stage_st.st_mode)) {
+            record_failure(stage_dir, "insecure_stage_dir",
+                           "stage directory is missing or not a directory", start_ms);
+            return 1;
+        }
+        if ((stage_st.st_mode & S_IWOTH) != 0) {
+            record_failure(stage_dir, "insecure_stage_dir",
+                           "stage directory must not be world-writable", start_ms);
+            return 1;
+        }
+    }
+#endif
 
     uint8_t modulus[RSA2048_BYTES];
     memcpy(modulus, SILVERING_OTA_PUBKEY_MODULUS, RSA2048_BYTES);
@@ -1719,32 +1924,96 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* 6. Pre-validate system.img SHA-256 and sparse header/chunks BEFORE opening target R/W. */
+    /* 6. Open system.img ONCE (O_NOFOLLOW + S_ISREG) and pre-validate SHA-256 and
+     *    sparse header/chunks BEFORE unmounting /system or opening target R/W. */
+    int src_fd = open(image_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (src_fd < 0) {
+        snprintf(err_buf, sizeof(err_buf), "cannot open %.200s: %s", image_path, strerror(errno));
+        record_failure(stage_dir, "sparse_precheck_failed", err_buf, start_ms);
+        return 1;
+    }
+    struct stat src_st;
+    if (fstat(src_fd, &src_st) != 0 || !S_ISREG(src_st.st_mode) ||
+        src_st.st_size < (off_t)SPARSE_HEADER_SIZE) {
+        close(src_fd);
+        record_failure(stage_dir, "sparse_precheck_failed",
+                       "system.img is not a regular file or is too small", start_ms);
+        return 1;
+    }
+#if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
+    if (!no_reboot && (src_st.st_mode & S_IWOTH) != 0) {
+        close(src_fd);
+        record_failure(stage_dir, "insecure_image_perms",
+                       "system.img must not be world-writable", start_ms);
+        return 1;
+    }
+#endif
+
     sparse_header shdr;
-    if (!prevalidate_sparse_image(image_path, &manifest, &shdr, err_buf, sizeof(err_buf))) {
+    if (!prevalidate_sparse_image(src_fd, &manifest, &shdr, err_buf, sizeof(err_buf))) {
+        close(src_fd);
         record_failure(stage_dir, "sparse_precheck_failed", err_buf, start_ms);
         return 1;
     }
 
-    /* 7. In real Android mode (not --no-reboot / test mode), lock binary pages in RAM
-     *    and unmount (or remount read-only) /system before writing the block device. */
+    if (lseek(src_fd, (off_t)shdr.file_hdr_sz, SEEK_SET) != (off_t)shdr.file_hdr_sz) {
+        snprintf(err_buf, sizeof(err_buf), "lseek system.img to %u failed: %s",
+                 shdr.file_hdr_sz, strerror(errno));
+        close(src_fd);
+        record_failure(stage_dir, "sparse_precheck_failed", err_buf, start_ms);
+        return 1;
+    }
+
+    /* 7. In real Android mode (not --no-reboot / test mode), verify early-boot state,
+     *    stop /system/bin/rmt_storage if running, lock binary pages in RAM, and
+     *    unmount /system cleanly right before opening target_path O_RDWR. Never
+     *    overwrite a mounted /system. */
+    bool unmounted_system = false;
 #if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
     if (!no_reboot) {
+        if (!check_early_boot_and_stop_rmt_storage()) {
+            close(src_fd);
+            record_failure(stage_dir, "late_boot_refused",
+                           "system processes already running; early-boot required", start_ms);
+            return 1;
+        }
         (void)mlockall(MCL_CURRENT | MCL_FUTURE);
         sync();
-        if (umount("/system") != 0 && errno != EINVAL && errno != ENOENT) {
-            (void)mount(NULL, "/system", NULL, MS_REMOUNT | MS_RDONLY, NULL);
-            sync();
+        int umount_err = 0;
+        bool umount_ok = false;
+        for (int attempt = 0; attempt < 20; attempt++) {
+            if (umount("/system") == 0) {
+                umount_ok = true;
+                unmounted_system = true;
+                break;
+            }
+            umount_err = errno;
+            if (umount_err == EINVAL || umount_err == ENOENT) {
+                umount_ok = true;
+                break;
+            }
+            if (umount_err != EBUSY) {
+                break;
+            }
+            sleep_ms(50U);
+        }
+        if (!umount_ok) {
+            close(src_fd);
+            record_failure(stage_dir, "umount_busy", strerror(umount_err), start_ms);
+            return 1;
         }
     }
 #endif
 
-    /* 8. Open target block device O_RDWR and stream sparse image sequentially. */
+    /* 8. Open target block device O_RDWR and stream sparse image sequentially
+     *    from the exact same pre-validated src_fd. */
     int target_fd = open(target_path, O_RDWR | O_CLOEXEC);
     if (target_fd < 0) {
         snprintf(err_buf, sizeof(err_buf), "cannot open target %.200s O_RDWR: %s",
                  target_path, strerror(errno));
+        close(src_fd);
         record_failure(stage_dir, "target_open_rw_failed", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, false, no_reboot);
         return 1;
     }
 
@@ -1752,21 +2021,30 @@ int main(int argc, char **argv) {
     bool target_is_blk = false;
     if (!get_target_size(target_fd, &target_size, &target_is_blk, err_buf, sizeof(err_buf))) {
         close(target_fd);
+        close(src_fd);
         record_failure(stage_dir, "target_size_failed", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, false, no_reboot);
         return 1;
     }
     if (manifest.raw_size > target_size) {
         close(target_fd);
+        close(src_fd);
         snprintf(err_buf, sizeof(err_buf),
                  "manifest raw_size %" PRIu64 " exceeds target size %" PRIu64,
                  manifest.raw_size, target_size);
         record_failure(stage_dir, "target_too_small", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, false, no_reboot);
         return 1;
     }
 
-    if (!stream_sparse_to_target(image_path, target_fd, &shdr, manifest.raw_size, err_buf, sizeof(err_buf))) {
+    bool wrote_any = false;
+    bool stream_ok = stream_sparse_to_target(src_fd, target_fd, &shdr, manifest.raw_size,
+                                             &wrote_any, err_buf, sizeof(err_buf));
+    close(src_fd);
+    if (!stream_ok) {
         close(target_fd);
         record_failure(stage_dir, "write_failed", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, wrote_any, no_reboot);
         return 1;
     }
 
@@ -1774,6 +2052,7 @@ int main(int argc, char **argv) {
         snprintf(err_buf, sizeof(err_buf), "fsync on target failed: %s", strerror(errno));
         close(target_fd);
         record_failure(stage_dir, "fsync_failed", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, true, no_reboot);
         return 1;
     }
 
@@ -1783,6 +2062,7 @@ int main(int argc, char **argv) {
             snprintf(err_buf, sizeof(err_buf), "BLKFLSBUF on target failed: %s", strerror(errno));
             close(target_fd);
             record_failure(stage_dir, "blkflsbuf_failed", err_buf, start_ms);
+            handle_post_umount_failure(target_path, unmounted_system, true, no_reboot);
             return 1;
         }
     }
@@ -1792,6 +2072,7 @@ int main(int argc, char **argv) {
     if (!verify_target_readback(target_fd, manifest.raw_size, manifest.raw_sha256, err_buf, sizeof(err_buf))) {
         close(target_fd);
         record_failure(stage_dir, "readback_mismatch", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, true, no_reboot);
         return 1;
     }
 

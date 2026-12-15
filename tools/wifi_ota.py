@@ -18,22 +18,27 @@ import asyncio
 import base64
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import ext4image
+import install
 import mirrorctl
 import wifi_adb
 
@@ -47,7 +52,12 @@ CHUNK_DONT_CARE = 0xCAC3
 CHUNK_CRC32 = 0xCAC4
 IO_CHUNK = 256 * 1024
 RSA2048_SIG_BYTES = 256
+MAX_FRAMEWORK_RES_BYTES = 128 << 20
 RC_MARKER = "__SILVERING_RC="
+_PEM_CERT_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----",
+    re.S,
+)
 
 
 @dataclass(frozen=True)
@@ -130,6 +140,12 @@ def inspect_sparse_image(image_path: Path) -> SparseInfo:
                 raise ValueError(f"chunk {idx}: total_sz {total_sz} < chunk_hdr_sz {chunk_hdr_sz}")
             payload_sz = total_sz - chunk_hdr_sz
 
+            if chunk_type in (CHUNK_RAW, CHUNK_FILL, CHUNK_DONT_CARE):
+                if blocks_seen + chunk_sz > total_blks:
+                    raise ValueError(
+                        f"chunk {idx}: block count {blocks_seen + chunk_sz} exceeds total_blks ({total_blks})"
+                    )
+
             if chunk_type == CHUNK_RAW:
                 if chunk_sz == 0 or payload_sz != chunk_sz * blk_sz:
                     raise ValueError(
@@ -196,56 +212,138 @@ def inspect_sparse_image(image_path: Path) -> SparseInfo:
     )
 
 
+def _pem_certs_der_sha256(pem_text: str) -> list[str]:
+    hashes: list[str] = []
+    for match in _PEM_CERT_RE.finditer(pem_text):
+        der = base64.b64decode("".join(match.group(1).split()))
+        hashes.append(hashlib.sha256(der).hexdigest())
+    return hashes
+
+
 def pem_der_sha256(cert_path: Path) -> str:
-    text = cert_path.read_text(encoding="ascii")
-    match = re.search(
-        r"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----",
-        text,
-        re.S,
-    )
-    if not match:
+    hashes = _pem_certs_der_sha256(cert_path.read_text(encoding="ascii"))
+    if not hashes:
         raise ValueError(f"{cert_path} does not contain a PEM certificate")
-    der = base64.b64decode("".join(match.group(1).split()))
-    return hashlib.sha256(der).hexdigest()
+    return hashes[0]
+
+
+def extract_apk_cert_sha256(apk_bytes: bytes) -> str:
+    """Extract the signing certificate DER SHA-256 from an APK's META-INF signature block."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(apk_bytes))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"framework/framework-res.apk is not a valid ZIP archive: {exc}") from None
+
+    with zf:
+        sig_members = [
+            name
+            for name in zf.namelist()
+            if name.startswith("META-INF/")
+            and "/" not in name[len("META-INF/"):]
+            and name.upper().endswith((".RSA", ".DSA", ".EC"))
+        ]
+        if not sig_members:
+            raise ValueError(
+                "framework/framework-res.apk has no META-INF/*.RSA|.DSA|.EC signature block"
+            )
+
+        openssl_bin = wifi_adb.openssl()
+        cert_hashes: set[str] = set()
+        for member in sorted(sig_members):
+            pkcs7_der = zf.read(member)
+            proc = subprocess.run(
+                [openssl_bin, "pkcs7", "-inform", "DER", "-print_certs"],
+                input=pkcs7_der,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = proc.stderr.decode("utf-8", "replace").strip()
+                raise ValueError(
+                    f"failed parsing PKCS#7 certificate in framework-res.apk ({member}): {err}"
+                )
+            pem_out = proc.stdout.decode("ascii", "replace")
+            found = _pem_certs_der_sha256(pem_out)
+            if not found:
+                raise ValueError(
+                    f"no X.509 certificates found in framework-res.apk ({member})"
+                )
+            cert_hashes.update(found)
+
+    if len(cert_hashes) != 1:
+        raise ValueError(
+            f"expected exactly 1 signing certificate in framework/framework-res.apk, "
+            f"found {len(cert_hashes)}: {sorted(cert_hashes)}"
+        )
+    return next(iter(cert_hashes))
+
+
+def _extract_kernel_release_from_fs(fs: ext4image.Ext4) -> str | None:
+    try:
+        return install.image_kernel(fs)["kernelRelease"]
+    except ValueError:
+        pass
+    try:
+        inode, _ = install.image_entry(fs, "lib/modules/pronto/pronto_wlan.ko")
+        if not stat.S_ISREG(inode["mode"]) or inode["size"] > install.MAX_MODULE:
+            return None
+        vermagic = install.module_vermagic(b"".join(fs.data(inode)))["vermagic"]
+        release = vermagic.split(" ")[0]
+        if install.KERNEL_RELEASE.fullmatch(release):
+            return release
+    except ValueError:
+        pass
+    return None
+
+
+def _extract_build_id_from_fs(fs: ext4image.Ext4) -> str | None:
+    try:
+        inode, _ = install.image_entry(fs, "build.prop")
+    except ValueError:
+        return None
+    if not stat.S_ISREG(inode["mode"]):
+        return None
+    prop_text = b"".join(fs.data(inode)).decode("utf-8", "replace")
+    props: dict[str, str] = {}
+    for line in prop_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        props[k.strip()] = v.strip()
+    return (
+        props.get("ro.build.version.incremental")
+        or props.get("ro.build.display.id")
+        or props.get("ro.build.fingerprint")
+        or props.get("ro.build.id")
+    )
+
+
+def _extract_framework_cert_from_fs(fs: ext4image.Ext4) -> str:
+    try:
+        inode, _ = install.image_entry(fs, "framework/framework-res.apk")
+    except ValueError as exc:
+        raise ValueError(f"system.img is missing framework/framework-res.apk: {exc}") from None
+    if not stat.S_ISREG(inode["mode"]):
+        raise ValueError("framework/framework-res.apk in system.img is not a regular file")
+    if inode["size"] > MAX_FRAMEWORK_RES_BYTES:
+        raise ValueError(
+            f"framework/framework-res.apk is unexpectedly large ({inode['size']} bytes)"
+        )
+    apk_bytes = b"".join(fs.data(inode))
+    return extract_apk_cert_sha256(apk_bytes)
 
 
 def _try_ext4_metadata(image_path: Path) -> tuple[str | None, str | None]:
-    """Best-effort extraction of (kernel_release, build_id) from ext4 system.img."""
-    kernel_rel: str | None = None
-    build_id: str | None = None
-    try:
-        import ext4image
-        import install
-    except Exception:
-        return None, None
-
-    try:
-        with image_path.open("rb") as stream:
-            fs = ext4image.Ext4(stream, image_path.stat().st_size)
-            try:
-                kernel_rel = install.image_kernel(fs)["kernelRelease"]
-            except Exception:
-                pass
-            try:
-                inode, _ = install.image_entry(fs, "build.prop")
-                prop_text = b"".join(fs.data(inode)).decode("utf-8", "replace")
-                props = {}
-                for line in prop_text.splitlines():
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    props[k.strip()] = v.strip()
-                build_id = (
-                    props.get("ro.build.version.incremental")
-                    or props.get("ro.build.fingerprint")
-                    or props.get("ro.build.id")
-                )
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return kernel_rel, build_id
+    """Read (kernel_release, build_id) from an ext4 system.img, or (None, None) if not ext4."""
+    with image_path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        try:
+            fs = ext4image.Ext4(ext4image.Unpacked(stream, size))
+        except ValueError:
+            return None, None
+        return _extract_kernel_release_from_fs(fs), _extract_build_id_from_fs(fs)
 
 
 def extract_manifest_metadata(
@@ -262,9 +360,6 @@ def extract_manifest_metadata(
     if not isinstance(unit, dict):
         raise ValueError("unit.json must contain a JSON object")
 
-    ext4_kernel: str | None = None
-    ext4_build: str | None = None
-
     resolved_kernel = (
         kernel_release
         or unit.get("kernel_release")
@@ -279,12 +374,28 @@ def extract_manifest_metadata(
         or (unit.get("baseline") or {}).get("buildId")
     )
 
-    if not resolved_kernel or not resolved_build:
-        ext4_kernel, ext4_build = _try_ext4_metadata(image_path)
-        if not resolved_kernel:
-            resolved_kernel = ext4_kernel
-        if not resolved_build:
-            resolved_build = ext4_build
+    platform_cert = keys_dir / "platform.x509.pem"
+    expected_platform_sha = pem_der_sha256(platform_cert) if platform_cert.is_file() else None
+    image_platform_sha: str | None = None
+
+    with image_path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        fs: ext4image.Ext4 | None
+        try:
+            fs = ext4image.Ext4(ext4image.Unpacked(stream, size))
+        except ValueError as exc:
+            if expected_platform_sha is not None:
+                raise ValueError(
+                    f"cannot verify framework/framework-res.apk against {platform_cert}: {exc}"
+                ) from None
+            fs = None
+
+        if fs is not None:
+            if not resolved_kernel:
+                resolved_kernel = _extract_kernel_release_from_fs(fs)
+            if not resolved_build:
+                resolved_build = _extract_build_id_from_fs(fs)
+            image_platform_sha = _extract_framework_cert_from_fs(fs)
 
     if not resolved_build:
         build_prop_hash = (unit.get("baseline") or {}).get("buildProp")
@@ -300,10 +411,22 @@ def extract_manifest_metadata(
             "cannot determine build_id from unit.json or system.img; pass --build-id"
         )
 
-    platform_cert = keys_dir / "platform.x509.pem"
     platform_sha: str | None = None
-    if platform_cert.is_file():
-        platform_sha = pem_der_sha256(platform_cert)
+    if expected_platform_sha is not None:
+        if image_platform_sha != expected_platform_sha:
+            raise ValueError(
+                f"framework/framework-res.apk certificate SHA-256 ({image_platform_sha}) "
+                f"does not match {platform_cert} ({expected_platform_sha})"
+            )
+        platform_sha = image_platform_sha
+    elif image_platform_sha is not None:
+        unit_plat = unit.get("platform_cert_sha256") or unit.get("platformCertSha256")
+        if isinstance(unit_plat, str) and unit_plat and unit_plat.lower() != image_platform_sha:
+            raise ValueError(
+                f"framework/framework-res.apk certificate SHA-256 ({image_platform_sha}) "
+                f"does not match unit.json platform_cert_sha256 ({unit_plat})"
+            )
+        platform_sha = image_platform_sha
     else:
         raw_sha = unit.get("platform_cert_sha256") or unit.get("platformCertSha256")
         if isinstance(raw_sha, str) and raw_sha:
@@ -690,6 +813,8 @@ def read_device_status(serial: str, stage_dir: str = DEFAULT_STAGE_DIR) -> dict[
 
     _, fingerprint = adb_shell_rc(serial, "getprop ro.build.fingerprint")
     _, kernel = adb_shell_rc(serial, "uname -r")
+    rc_boot, boot_id = adb_shell_rc(serial, "cat /proc/sys/kernel/random/boot_id")
+    boot_id = boot_id.strip() if rc_boot == 0 else ""
 
     parsed: dict[str, str] = {}
     for line in last_result.splitlines():
@@ -704,6 +829,7 @@ def read_device_status(serial: str, stage_dir: str = DEFAULT_STAGE_DIR) -> dict[
         "last_result": parsed,
         "fingerprint": fingerprint,
         "kernel_release": kernel,
+        "boot_id": boot_id,
     }
 
 
@@ -713,8 +839,13 @@ def _wait_for_reconnect(
     serial: str | None,
     identity: Path,
     stage_dir: str,
+    old_boot_id: str,
     timeout_seconds: int = 240,
 ) -> dict[str, object]:
+    if not old_boot_id or not old_boot_id.strip():
+        raise ValueError("old_boot_id must be a non-empty string")
+    old_boot_id = old_boot_id.strip()
+
     deadline = time.monotonic() + timeout_seconds
     # Give the device a moment to begin rebooting before polling.
     time.sleep(8)
@@ -723,9 +854,17 @@ def _wait_for_reconnect(
         try:
             with WifiAdbSession(ip=ip, serial=serial, identity=identity, seconds=120) as active_serial:
                 _, booted = adb_shell_rc(active_serial, "getprop sys.boot_completed", timeout=15)
-                if booted.strip() == "1":
-                    return read_device_status(active_serial, stage_dir=stage_dir)
-                last_err = f"device reachable, waiting for sys.boot_completed=1 (got {booted!r})"
+                if booted.strip() != "1":
+                    last_err = f"device reachable, waiting for sys.boot_completed=1 (got {booted!r})"
+                else:
+                    status = read_device_status(active_serial, stage_dir=stage_dir)
+                    new_boot_id = str(status.get("boot_id") or "").strip()
+                    if not new_boot_id:
+                        last_err = "device reachable, waiting for non-empty /proc/sys/kernel/random/boot_id"
+                    elif new_boot_id == old_boot_id:
+                        last_err = f"device still running pre-reboot boot_id {old_boot_id}"
+                    else:
+                        return status
         except Exception as exc:
             last_err = str(exc) or type(exc).__name__
         time.sleep(5)
@@ -749,6 +888,11 @@ def push_ota(
 ) -> dict[str, object]:
     if stage_only and reboot:
         raise ValueError("--stage-only and --reboot are mutually exclusive")
+    if reboot and stage_dir != DEFAULT_STAGE_DIR:
+        raise ValueError(
+            "--reboot requires the default --stage-dir (/data/silvering-ota) "
+            "because the boot helper only reads that path"
+        )
 
     with tempfile.TemporaryDirectory() as tmp:
         out_dir = Path(tmp)
@@ -763,6 +907,7 @@ def push_ota(
         manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
         sig_sha = hashlib.sha256(sig_path.read_bytes()).hexdigest()
 
+        old_boot_id: str | None = None
         with WifiAdbSession(ip=ip, serial=serial, identity=identity) as active_serial:
             preflight_device(active_serial, manifest, sparse.sparse_size, stage_dir)
 
@@ -799,10 +944,27 @@ def push_ota(
                 raise RuntimeError(f"failed writing atomic pending marker: {out}")
 
             if reboot:
+                rc_boot, pre_boot_id = adb_shell_rc(
+                    active_serial, "cat /proc/sys/kernel/random/boot_id", timeout=15
+                )
+                pre_boot_id = pre_boot_id.strip()
+                if rc_boot != 0 or not pre_boot_id:
+                    raise RuntimeError(
+                        f"failed reading pre-reboot /proc/sys/kernel/random/boot_id "
+                        f"(rc={rc_boot}): {pre_boot_id!r}"
+                    )
+                old_boot_id = pre_boot_id
                 try:
                     adb_run(active_serial, "reboot", timeout=30)
                 except RuntimeError:
-                    adb_shell_rc(active_serial, "setprop sys.powerctl reboot", timeout=15)
+                    rc_reb, out_reb = adb_shell_rc(
+                        active_serial,
+                        "if [ -x /system/xbin/su ]; then /system/xbin/su 0 setprop sys.powerctl reboot; "
+                        "else setprop sys.powerctl reboot; fi",
+                        timeout=15,
+                    )
+                    if rc_reb != 0:
+                        raise RuntimeError(f"failed triggering device reboot (rc={rc_reb}): {out_reb}")
 
         result: dict[str, object] = {
             "staged": True,
@@ -810,13 +972,36 @@ def push_ota(
             "manifest": manifest,
         }
         if reboot:
+            assert old_boot_id is not None
             post_status = _wait_for_reconnect(
                 ip=ip,
                 serial=serial,
                 identity=identity,
                 stage_dir=stage_dir,
+                old_boot_id=old_boot_id,
                 timeout_seconds=reconnect_timeout,
             )
+            last_result = post_status.get("last_result")
+            if not isinstance(last_result, dict):
+                last_result = {}
+            if post_status.get("pending") is not False:
+                raise RuntimeError(
+                    f"OTA pending marker is still present after reboot in {stage_dir}; update did not run"
+                )
+            if last_result.get("status") != "ok":
+                raise RuntimeError(
+                    f"OTA failed on device after reboot: {post_status.get('last_result_raw') or last_result}"
+                )
+            if last_result.get("raw_sha256") != manifest["raw_sha256"]:
+                raise RuntimeError(
+                    f"post-reboot last-result.txt raw_sha256 mismatch: expected {manifest['raw_sha256']!r}, "
+                    f"got {last_result.get('raw_sha256')!r}"
+                )
+            if last_result.get("build_id") != manifest["build_id"]:
+                raise RuntimeError(
+                    f"post-reboot last-result.txt build_id mismatch: expected {manifest['build_id']!r}, "
+                    f"got {last_result.get('build_id')!r}"
+                )
             result["post_reboot"] = post_status
         return result
 

@@ -47,6 +47,8 @@ SKIP_SUFFIXES = (".apk", ".jar", ".odex", ".oat", ".art", ".vdex", ".dex")
 SKIP_FILES = {
     "build.prop", "recovery-from-boot.p", "bin/install-recovery.sh",
     "etc/recovery-resource.dat",
+    # Silvering opt-in OTA applier is only installed by SILVERING_ENABLE_ROOT=1 builds.
+    "bin/silvering-ota-apply",
     # TrustZone-backed keymaster and gatekeeper need qseecomd, which the unit would not give up; Android's
     # software ones stand in (stage-image.sh).
     "vendor/lib64/hw/keystore.msm8916.so", "vendor/lib64/hw/gatekeeper.msm8916.so",
@@ -101,6 +103,18 @@ def system_path(name):
                 or ".." in rel.split("/")):
         raise Refused(f"unsafe path in the archive: {name!r}")
     return rel
+
+
+def _is_silvering_optin_module(member, tar):
+    """True when MEMBER is Silvering's opt-in root/OTA adsprpc.ko module rather than a factory module."""
+    if system_path(member.name) != "lib/modules/adsprpc.ko" or not member.isfile():
+        return False
+    extracted = tar.extractfile(member)
+    if extracted is None:
+        return False
+    with extracted:
+        data = extracted.read()
+    return b"Silvering opt-in" in data or b"silvering_root" in data
 
 
 def same_content(member, tar, built_file):
@@ -194,7 +208,7 @@ def extract(tar, built_system, files_dir):
             if rel.startswith(MODULE_PREFIX):
                 symlinks.append((rel, m.linkname))  # the whole module tree is replaced
                 continue
-            if rel.startswith(SKIP_PREFIXES) or rel.endswith(SKIP_SUFFIXES):
+            if rel in SKIP_FILES or rel.startswith(SKIP_PREFIXES) or rel.endswith(SKIP_SUFFIXES):
                 continue
             if os.path.lexists(built) and not os.path.islink(built):
                 continue  # the build makes a real file here; it wins
@@ -204,6 +218,8 @@ def extract(tar, built_system, files_dir):
         if not m.isfile() or rel in damaged:
             continue
         take, reason = classify(rel, os.path.isfile(built) and not os.path.islink(built))
+        if take and _is_silvering_optin_module(m, tar):
+            take, reason = False, "skipped"
         if take and reason in ("config", "board-hal") and same_content(m, tar, built):
             # Same bytes, but the unit's owner and mode still apply.
             take, reason = False, "same"

@@ -61,6 +61,15 @@ if [ -f /system/lib/modules/adsprpc.ko ] && ! grep -q '^silvering_root ' /proc/m
 fi
 EOF
     fi
+else
+    [ ! -e "$stage/system/bin/silvering-ota-apply" ] || {
+        echo "SILVERING_ENABLE_ROOT=0 must not include /system/bin/silvering-ota-apply" >&2; exit 1; }
+    if [ -f "$stage/system/lib/modules/adsprpc.ko" ] &&
+            { grep -qa 'silvering_root' "$stage/system/lib/modules/adsprpc.ko" ||
+              grep -qa 'Silvering opt-in' "$stage/system/lib/modules/adsprpc.ko"; }; then
+        echo "SILVERING_ENABLE_ROOT=0 must not include Silvering opt-in /system/lib/modules/adsprpc.ko" >&2
+        exit 1
+    fi
 fi
 # Every app must verify as Android 6 verifies it (ApkSigners.java), none may
 # carry one of AOSP's public keys, and the platform key must be the host's own

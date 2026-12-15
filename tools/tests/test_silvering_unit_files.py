@@ -315,6 +315,68 @@ class UnitFilesTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no kernel modules", err)
 
+    def test_skips_silvering_optin_root_artifacts_from_captured_unit_tar(self):
+        for marker in (
+            b"\x7fELF\x02\x01\x01\x00description=Silvering opt-in root and early-boot system OTA helper\x00",
+            b"\x7fELF\x02\x01\x01\x00name=silvering_root\x00",
+        ):
+            with self.subTest(marker=marker):
+                tar = self.make_tar(
+                    unit={
+                        **MODULES,
+                        "bin/silvering-ota-apply": (b"\x7fELFota-applier", 0o755, 0, 0),
+                        "lib/modules/adsprpc.ko": (marker, 0o644, 0, 0),
+                        "bin/qmuxd": b"daemon",
+                    },
+                )
+                code, out, err = self.run_tool(tar, self.make_built({}))
+                self.assertEqual(code, 0, err)
+                taken = self.taken(out)
+                self.assertNotIn("bin/silvering-ota-apply", taken)
+                self.assertNotIn("lib/modules/adsprpc.ko", taken)
+                self.assertEqual(taken, ["bin/qmuxd", "lib/modules/pronto/pronto_wlan.ko"])
+                summary = json.loads((out / "unit.json").read_text())
+                self.assertEqual(summary["counts"]["skipped"], 2)
+                self.assertEqual(
+                    summary["byReason"]["kernel-module"],
+                    ["lib/modules/pronto/pronto_wlan.ko"],
+                )
+
+        # Unread bin/silvering-ota-apply in MIRROR-FILES.json is not treated as missing.
+        tar_unread = self.make_tar(
+            MODULES,
+            skipped=[("/system/bin/silvering-ota-apply", "lstat failed: EACCES")],
+        )
+        code, out, err = self.run_tool(tar_unread, self.make_built({}))
+        self.assertEqual(code, 0, err)
+        summary = json.loads((out / "unit.json").read_text())
+        self.assertEqual(summary["unread"], [])
+        self.assertEqual(
+            summary["unreadNotNeeded"],
+            [["/system/bin/silvering-ota-apply", "skipped"]],
+        )
+
+    def test_preserves_genuine_factory_adsprpc_module(self):
+        factory_ko = b"\x7fELF\x02\x01\x01\x00name=adsprpc\x00description=Qualcomm ADSPRPC driver\x00"
+        tar = self.make_tar(
+            unit={
+                **MODULES,
+                "lib/modules/adsprpc.ko": (factory_ko, 0o644, 0, 0),
+            },
+        )
+        code, out, err = self.run_tool(tar, self.make_built({}))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            self.taken(out),
+            ["lib/modules/adsprpc.ko", "lib/modules/pronto/pronto_wlan.ko"],
+        )
+        self.assertEqual((out / "files/lib/modules/adsprpc.ko").read_bytes(), factory_ko)
+        summary = json.loads((out / "unit.json").read_text())
+        self.assertEqual(
+            summary["byReason"]["kernel-module"],
+            ["lib/modules/adsprpc.ko", "lib/modules/pronto/pronto_wlan.ko"],
+        )
+
     def test_fs_config_gives_unit_files_their_owners_and_modes(self):
         unit = self.tmp / "unit"
         unit.mkdir()

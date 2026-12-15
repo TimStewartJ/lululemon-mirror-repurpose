@@ -13,12 +13,17 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 TOOLS_DIR = REPO / "tools"
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
 OTA_DIR = REPO / "silvering" / "opt-in" / "ota"
 
 sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(TESTS_DIR))
+import ext4image  # noqa: E402
+import test_ext4image  # noqa: E402
 import wifi_adb  # noqa: E402
 import wifi_ota  # noqa: E402
 
@@ -125,6 +130,152 @@ def generate_rsa_keypair(
     return pk8_path, cert_path
 
 
+def make_ko_elf(vermagic: str) -> bytes:
+    """Build a minimal valid little-endian aarch64 ET_REL ELF .ko with .modinfo vermagic."""
+    info = b"license=GPL v2\x00name=wlan\x00" + f"vermagic={vermagic}\x00".encode("ascii")
+    names = b"\x00.shstrtab\x00.modinfo\x00"
+    header, entry = 64, "<IIQQQQIIQQ"
+    headers_at = header + len(info) + len(names)
+    sections = [
+        (0, 0, 0, 0),
+        (1, 3, header + len(info), len(names)),
+        (11, 1, header, len(info)),
+    ]
+    table = b"".join(
+        struct.pack(entry, name, stype, 0, 0, offset, size, 0, 0, 1, 0)
+        for name, stype, offset, size in sections
+    )
+    elf = (
+        b"\x7fELF"
+        + bytes([2, 1, 1])
+        + bytes(9)
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            1,
+            183,
+            1,
+            0,
+            0,
+            headers_at,
+            0,
+            header,
+            0,
+            0,
+            struct.calcsize(entry),
+            len(sections),
+            1,
+        )
+    )
+    return elf + info + names + table
+
+
+def make_signed_apk(pk8_path: pathlib.Path, cert_path: pathlib.Path, tmp_dir: pathlib.Path) -> bytes:
+    """Build a tiny valid APK zip containing META-INF/CERT.RSA PKCS#7 signed by pk8_path/cert_path."""
+    openssl = wifi_adb.openssl()
+    raw_key = pk8_path.read_bytes()
+    if raw_key.lstrip().startswith(b"-----BEGIN"):
+        pem_key = pk8_path
+    else:
+        pem_key = tmp_dir / f"{pk8_path.stem}.sign.pem"
+        subprocess.run(
+            [openssl, "pkcs8", "-inform", "DER", "-nocrypt", "-in", str(pk8_path), "-out", str(pem_key)],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+    sf_path = tmp_dir / "CERT.SF"
+    sf_bytes = b"Signature-Version: 1.0\r\nCreated-By: SilveringTest\r\n\r\n"
+    sf_path.write_bytes(sf_bytes)
+    rsa_path = tmp_dir / "CERT.RSA"
+    subprocess.run(
+        [
+            openssl,
+            "cms",
+            "-sign",
+            "-binary",
+            "-in",
+            str(sf_path),
+            "-signer",
+            str(cert_path),
+            "-inkey",
+            str(pem_key),
+            "-outform",
+            "DER",
+            "-out",
+            str(rsa_path),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("AndroidManifest.xml", b"stub")
+        zf.writestr("META-INF/CERT.SF", sf_bytes)
+        zf.writestr("META-INF/CERT.RSA", rsa_path.read_bytes())
+    return buf.getvalue()
+
+
+def make_ext4_sparse_system_img(
+    *,
+    kernel_release: str = "3.10.49-g52cbf28",
+    build_prop: bytes | None = None,
+    framework_res_apk: bytes | None = None,
+    blocks: int = 32,
+) -> tuple[bytes, bytes, list[tuple[int, int]]]:
+    """Build a valid ext4 system.img encoded as Android sparse with RAW, FILL, and DONT_CARE chunks.
+
+    Returns (sparse_bytes, expected_zero_expanded_raw_bytes, dont_care_block_ranges).
+    """
+    if build_prop is None:
+        build_prop = (
+            b"ro.build.version.incremental=silvering-inc-99\n"
+            b"ro.build.display.id=silvering-disp-99\n"
+            b"ro.build.fingerprint=mirror/silvering/msm8916_64:6.0.1/MMB29M/silvering-inc-99:userdebug/release-keys\n"
+        )
+    ko_bytes = make_ko_elf(f"{kernel_release} SMP preempt mod_unload modversions aarch64")
+    builder = test_ext4image.Builder(blocks=blocks)
+    root_entries = [("build.prop", 12), ("lib", 13), ("lost+found", 11)]
+    if framework_res_apk is not None:
+        root_entries.append(("framework", 18))
+    builder.directory(2, 2, 2, root_entries)
+    builder.directory(11, 11, 2, [], mode=0o40700)
+    builder.file(12, build_prop)
+    builder.directory(13, 13, 2, [("modules", 14)])
+    builder.directory(14, 14, 13, [("pronto", 15), ("wlan.ko", 17)])
+    builder.directory(15, 15, 14, [("pronto_wlan.ko", 16)])
+    builder.file(16, ko_bytes)
+    wlan_target = b"/system/lib/modules/pronto/pronto_wlan.ko"
+    builder.inode(17, 0o120777, len(wlan_target), wlan_target, flags=0)
+    if framework_res_apk is not None:
+        builder.directory(18, 18, 2, [("framework-res.apk", 19)])
+        builder.file(19, framework_res_apk)
+
+    raw_ext4 = bytearray(builder.image())
+    used_blocks = builder.next_block
+    assert used_blocks + 6 <= blocks, "ext4 fixture needs free blocks for FILL and DONT_CARE"
+
+    # Layout:
+    #   [0 .. used_blocks)             -> CHUNK_RAW (real ext4 metadata + files)
+    #   [used_blocks .. used_blocks+3) -> CHUNK_DONT_CARE (3 blocks)
+    #   [used_blocks+3 .. used_blocks+5) -> CHUNK_FILL (2 blocks of 0xCAFEBABE)
+    #   [used_blocks+5 .. blocks)      -> CHUNK_DONT_CARE (remaining free blocks)
+    dc1_start, dc1_count = used_blocks, 3
+    fill_start, fill_count = used_blocks + 3, 2
+    dc2_start, dc2_count = used_blocks + 5, blocks - (used_blocks + 5)
+    fill_pat = struct.pack("<I", 0xCAFEBABE)
+
+    chunks = [
+        (wifi_ota.CHUNK_RAW, used_blocks, bytes(raw_ext4[: used_blocks * 4096])),
+        (wifi_ota.CHUNK_DONT_CARE, dc1_count, b""),
+        (wifi_ota.CHUNK_FILL, fill_count, fill_pat),
+        (wifi_ota.CHUNK_DONT_CARE, dc2_count, b""),
+    ]
+    sparse_bytes, expected_raw = make_sparse_image(chunks, blk_sz=4096)
+    dont_care_ranges = [(dc1_start, dc1_start + dc1_count), (dc2_start, dc2_start + dc2_count)]
+    return sparse_bytes, expected_raw, dont_care_ranges
+
+
 class GenPubkeyHeaderTest(unittest.TestCase):
     def setUp(self):
         try:
@@ -209,23 +360,76 @@ class WifiOtaHostTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not an Android sparse"):
             wifi_ota.inspect_sparse_image(bad_magic)
 
+    def test_sparse_inspection_rejects_oversized_chunks_before_expanding(self):
+        # Malformed sparse images claiming huge chunk_sz > total_blks must fail immediately
+        # without attempting to hash beyond total_blks.
+        for ctype, payload in (
+            (wifi_ota.CHUNK_FILL, struct.pack("<I", 0x11223344)),
+            (wifi_ota.CHUNK_DONT_CARE, b""),
+            (wifi_ota.CHUNK_RAW, b"\x00" * (4096 * 3)),
+        ):
+            with self.subTest(chunk_type=hex(ctype)):
+                bad_blocks = 0xFFFFFFFF if ctype != wifi_ota.CHUNK_RAW else 3
+                file_hdr = struct.pack(
+                    "<IHHHHIIII",
+                    wifi_ota.SPARSE_MAGIC,
+                    1,
+                    0,
+                    28,
+                    12,
+                    4096,
+                    2,  # total_blks = 2
+                    1,  # total_chunks = 1
+                    0,
+                )
+                chunk_hdr = struct.pack("<HHII", ctype, 0, bad_blocks, 12 + len(payload))
+                img_path = self.tmp / f"overflow_{ctype:x}.img"
+                img_path.write_bytes(file_hdr + chunk_hdr + payload)
+                with self.assertRaisesRegex(ValueError, "exceeds total_blks"):
+                    wifi_ota.inspect_sparse_image(img_path)
+
     def test_sign_creates_deterministic_manifest_and_valid_signature(self):
-        img_path, sparse_bytes, expected_raw = self._build_fixture_sparse()
         keys = self.tmp / "keys"
         generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
-        _, plat_cert = generate_rsa_keypair(keys, "platform", bits=2048, der_pk8=True)
+        plat_pk8, plat_cert = generate_rsa_keypair(keys, "platform", bits=2048, der_pk8=True)
 
+        apk_bytes = make_signed_apk(plat_pk8, plat_cert, self.tmp)
+        build_prop = (
+            b"ro.build.version.incremental=silvering-inc-42\n"
+            b"ro.build.display.id=silvering-disp-42\n"
+            b"ro.build.fingerprint=mirror/silvering:6.0.1/MMB29M/silvering-inc-42:userdebug/release-keys\n"
+        )
+        sparse_bytes, expected_raw, _ = make_ext4_sparse_system_img(
+            kernel_release="3.10.49-g52cbf28",
+            build_prop=build_prop,
+            framework_res_apk=apk_bytes,
+        )
+        img_path = self.tmp / "system.img"
+        img_path.write_bytes(sparse_bytes)
+
+        # Realistic silvering-unit/2 unit.json (has NO kernel_release or build_id fields:
+        # both must be extracted from the ext4 system.img via ext4image.Ext4(ext4image.Unpacked(...))).
         unit_json = self.tmp / "unit.json"
         unit_json.write_text(
             json.dumps(
                 {
                     "schema": "silvering-unit/2",
-                    "kernel_release": "3.10.49-g52cbf28",
-                    "build_id": "silvering-abc123def456",
+                    "baseline": {"buildProp": hashlib.sha256(build_prop).hexdigest()},
+                    "taken": 1,
                 }
             ),
             encoding="utf-8",
         )
+
+        # Verify _try_ext4_metadata directly extracts kernel_release and build_id.
+        self.assertEqual(
+            wifi_ota._try_ext4_metadata(img_path),
+            ("3.10.49-g52cbf28", "silvering-inc-42"),
+        )
+        # And never swallows TypeError silently.
+        with mock.patch.object(ext4image, "Ext4", side_effect=TypeError("bad call")):
+            with self.assertRaises(TypeError):
+                wifi_ota._try_ext4_metadata(img_path)
 
         out1 = self.tmp / "out1"
         out2 = self.tmp / "out2"
@@ -237,12 +441,81 @@ class WifiOtaHostTest(unittest.TestCase):
         self.assertEqual(len(sp1.read_bytes()), 256)
         self.assertEqual(m1["schema"], "silvering-system-ota/1")
         self.assertEqual(m1["kernel_release"], "3.10.49-g52cbf28")
-        self.assertEqual(m1["build_id"], "silvering-abc123def456")
+        self.assertEqual(m1["build_id"], "silvering-inc-42")
         self.assertEqual(m1["sparse_sha256"], hashlib.sha256(sparse_bytes).hexdigest())
         self.assertEqual(m1["raw_sha256"], hashlib.sha256(expected_raw).hexdigest())
         self.assertEqual(m1["raw_size"], len(expected_raw))
         self.assertEqual(m1["platform_cert_sha256"], wifi_ota.pem_der_sha256(plat_cert))
         self.assertEqual(m1, m2)
+
+    def test_ext4_metadata_build_id_fallback_order(self):
+        cases = [
+            (
+                b"ro.build.display.id=disp-id-1\nro.build.fingerprint=fp-1\n",
+                "disp-id-1",
+            ),
+            (
+                b"ro.build.fingerprint=mirror/silvering:6.0.1/MMB29M/fp-only\n",
+                "mirror/silvering:6.0.1/MMB29M/fp-only",
+            ),
+        ]
+        for idx, (prop_bytes, expected_id) in enumerate(cases):
+            with self.subTest(expected_id=expected_id):
+                sparse_bytes, _, _ = make_ext4_sparse_system_img(
+                    kernel_release="3.10.49-g52cbf28",
+                    build_prop=prop_bytes,
+                    framework_res_apk=None,
+                )
+                img = self.tmp / f"bp_{idx}.img"
+                img.write_bytes(sparse_bytes)
+                self.assertEqual(
+                    wifi_ota._try_ext4_metadata(img),
+                    ("3.10.49-g52cbf28", expected_id),
+                )
+
+    def test_sign_rejects_mismatched_or_missing_framework_res_cert(self):
+        keys = self.tmp / "keys"
+        generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
+        _, expected_plat_cert = generate_rsa_keypair(keys, "platform", bits=2048, der_pk8=True)
+
+        other_keys = self.tmp / "other_plat"
+        wrong_plat_pk8, wrong_plat_cert = generate_rsa_keypair(other_keys, "platform", bits=2048, der_pk8=True)
+        wrong_apk = make_signed_apk(wrong_plat_pk8, wrong_plat_cert, self.tmp)
+
+        unit_json = self.tmp / "unit.json"
+        unit_json.write_text(json.dumps({"schema": "silvering-unit/2"}), encoding="utf-8")
+
+        # 1. framework-res.apk signed with a different platform key than keys/platform.x509.pem.
+        wrong_sparse, _, _ = make_ext4_sparse_system_img(framework_res_apk=wrong_apk)
+        wrong_img = self.tmp / "wrong_cert.img"
+        wrong_img.write_bytes(wrong_sparse)
+        with self.assertRaisesRegex(ValueError, "framework/framework-res.apk.*does not match"):
+            wifi_ota.sign_ota(wrong_img, unit_json, keys, self.tmp / "out_wrong")
+
+        # 2. ext4 system.img missing framework/framework-res.apk altogether.
+        no_apk_sparse, _, _ = make_ext4_sparse_system_img(framework_res_apk=None)
+        no_apk_img = self.tmp / "no_apk.img"
+        no_apk_img.write_bytes(no_apk_sparse)
+        with self.assertRaisesRegex(ValueError, "missing framework/framework-res.apk"):
+            wifi_ota.sign_ota(no_apk_img, unit_json, keys, self.tmp / "out_no_apk")
+
+        # 3. Non-ext4 synthetic sparse image while platform.x509.pem exists in keys_dir.
+        raw_sparse_path, _, _ = self._build_fixture_sparse()
+        unit_with_meta = self.tmp / "unit_meta.json"
+        unit_with_meta.write_text(
+            json.dumps({"kernel_release": "3.10.49-g52cbf28", "build_id": "b1"}),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "cannot verify framework/framework-res.apk"):
+            wifi_ota.sign_ota(raw_sparse_path, unit_with_meta, keys, self.tmp / "out_raw")
+
+        # Sanity: expected_plat_cert is unused above; confirm matching APK succeeds.
+        good_apk = make_signed_apk(keys / "platform.pk8", expected_plat_cert, self.tmp)
+        good_sparse, _, _ = make_ext4_sparse_system_img(framework_res_apk=good_apk)
+        good_img = self.tmp / "good_cert.img"
+        good_img.write_bytes(good_sparse)
+        manifest, _, _, _ = wifi_ota.sign_ota(good_img, unit_json, keys, self.tmp / "out_good")
+        self.assertEqual(manifest["platform_cert_sha256"], wifi_ota.pem_der_sha256(expected_plat_cert))
 
     def test_sign_rejects_mismatched_key_and_cert(self):
         img_path, _, _ = self._build_fixture_sparse()
@@ -444,6 +717,7 @@ class WifiOtaHostTest(unittest.TestCase):
             (0, "status=ok\nbuild_id=silvering-m3\nraw_sha256=abc\nelapsed_ms=1234"),
             (0, "mirror/silvering/msm8916_64:6.0.1/MMB29M/abcdef123456:userdebug/dev-keys"),
             (0, "3.10.49-g52cbf28"),
+            (0, "11111111-2222-3333-4444-555555555555"),
         ]
         with mock.patch.object(wifi_ota, "adb_shell_rc", side_effect=replies):
             info = wifi_ota.read_device_status("SER")
@@ -452,6 +726,165 @@ class WifiOtaHostTest(unittest.TestCase):
         self.assertEqual(info["last_result"]["build_id"], "silvering-m3")
         self.assertEqual(info["kernel_release"], "3.10.49-g52cbf28")
         self.assertIn("MMB29M", info["fingerprint"])
+        self.assertEqual(info["boot_id"], "11111111-2222-3333-4444-555555555555")
+
+    def test_push_reboot_rejects_alternate_stage_dir(self):
+        img_path, _, _ = self._build_fixture_sparse()
+        keys = self.tmp / "keys"
+        generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
+        unit_json = self.tmp / "unit.json"
+        unit_json.write_text(
+            json.dumps({"kernel_release": "3.10.49-g52cbf28", "build_id": "b1"}),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "--reboot requires the default --stage-dir"):
+            wifi_ota.push_ota(
+                ip=None,
+                serial="127.0.0.1:5555",
+                image_path=img_path,
+                unit_json_path=unit_json,
+                keys_dir=keys,
+                stage_dir="/data/custom-ota",
+                reboot=True,
+            )
+
+    def test_push_reboot_verifies_fresh_boot_id_and_exact_ota_result(self):
+        img_path, _, expected_raw = self._build_fixture_sparse()
+        expected_raw_sha = hashlib.sha256(expected_raw).hexdigest()
+        keys = self.tmp / "keys"
+        generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
+        unit_json = self.tmp / "unit.json"
+        unit_json.write_text(
+            json.dumps({"kernel_release": "3.10.49-g52cbf28", "build_id": "build-99"}),
+            encoding="utf-8",
+        )
+
+        def run_push_reboot(
+            *,
+            reboot_shell_rc: int = 0,
+            post_boot_ids: list[str] | None = None,
+            post_pending: bool = False,
+            post_last_result: str | None = None,
+            reconnect_timeout: int = 10,
+        ):
+            pushed_files: dict[str, bytes] = {}
+            shell_log: list[str] = []
+            boot_reads = {"n": 0}
+            boot_seq = post_boot_ids if post_boot_ids is not None else ["boot-old", "boot-new"]
+            result_txt = (
+                post_last_result
+                if post_last_result is not None
+                else f"status=ok\nbuild_id=build-99\nraw_sha256={expected_raw_sha}\nelapsed_ms=900"
+            )
+
+            def fake_adb_run(serial, *args, timeout=30):
+                if args and args[0] == "push":
+                    pushed_files[args[2]] = pathlib.Path(args[1]).read_bytes()
+                    return "1 file pushed"
+                if args and args[0] == "reboot":
+                    # Simulate wifi_adb, which does not expose ADB `reboot:`.
+                    raise RuntimeError("closed")
+                return ""
+
+            def fake_shell_rc(serial, cmd, timeout=60):
+                shell_log.append(cmd)
+                if cmd == "uname -r":
+                    return 0, "3.10.49-g52cbf28"
+                if cmd.startswith("[ -x "):
+                    return 0, ""
+                if cmd.startswith("df -k"):
+                    return 0, "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/x 999999 1000 998999 1% /data\n"
+                if cmd.startswith("mkdir -p") or cmd.startswith("rm -f") or "pending.tmp" in cmd:
+                    return 0, ""
+                if "sha256sum" in cmd:
+                    for rpath, data in pushed_files.items():
+                        if rpath in cmd:
+                            return 0, f"{hashlib.sha256(data).hexdigest()}  {rpath}"
+                    return 1, "not found"
+                if "setprop sys.powerctl reboot" in cmd:
+                    return reboot_shell_rc, "" if reboot_shell_rc == 0 else "permission denied"
+                if cmd == "getprop sys.boot_completed":
+                    return 0, "1"
+                if cmd == "getprop ro.build.fingerprint":
+                    return 0, "mirror/silvering:6.0.1/MMB29M/build-99:userdebug/release-keys"
+                if cmd == "cat /proc/sys/kernel/random/boot_id":
+                    idx = boot_reads["n"]
+                    boot_reads["n"] += 1
+                    if idx == 0:
+                        return 0, "boot-old"
+                    return 0, boot_seq[min(idx - 1, len(boot_seq) - 1)]
+                if cmd.startswith("[ -f ") and cmd.endswith("/pending ]"):
+                    return (0, "") if post_pending else (1, "")
+                if "last-result.txt" in cmd:
+                    return 0, result_txt
+                return 0, ""
+
+            monotonic_now = {"t": 0.0}
+
+            def fake_monotonic():
+                return monotonic_now["t"]
+
+            def fake_sleep(secs):
+                monotonic_now["t"] += secs
+
+            with mock.patch.object(wifi_ota, "adb_run", side_effect=fake_adb_run), \
+                 mock.patch.object(wifi_ota, "adb_shell_rc", side_effect=fake_shell_rc), \
+                 mock.patch.object(wifi_ota.time, "monotonic", side_effect=fake_monotonic), \
+                 mock.patch.object(wifi_ota.time, "sleep", side_effect=fake_sleep):
+                return wifi_ota.push_ota(
+                    ip=None,
+                    serial="127.0.0.1:5555",
+                    image_path=img_path,
+                    unit_json_path=unit_json,
+                    keys_dir=keys,
+                    reboot=True,
+                    reconnect_timeout=reconnect_timeout,
+                ), shell_log
+
+        # 1. Happy path: falls back to su setprop reboot, waits past stale boot-old, verifies boot-new + exact result.
+        res, log = run_push_reboot(post_boot_ids=["boot-old", "boot-new"], reconnect_timeout=30)
+        self.assertTrue(res["staged"])
+        self.assertEqual(res["post_reboot"]["boot_id"], "boot-new")
+        self.assertFalse(res["post_reboot"]["pending"])
+        self.assertTrue(
+            any("/system/xbin/su 0 setprop sys.powerctl reboot" in cmd for cmd in log)
+        )
+
+        # 2. Reboot command failure raises RuntimeError instead of waiting on a non-rebooting device.
+        with self.assertRaisesRegex(RuntimeError, "failed triggering device reboot"):
+            run_push_reboot(reboot_shell_rc=1)
+
+        # 3. Unchanged boot_id never satisfies reconnect and times out.
+        with self.assertRaisesRegex(TimeoutError, "pre-reboot boot_id"):
+            run_push_reboot(post_boot_ids=["boot-old"], reconnect_timeout=15)
+
+        # 4. Pending marker still present after reboot fails.
+        with self.assertRaisesRegex(RuntimeError, "pending marker is still present"):
+            run_push_reboot(post_boot_ids=["boot-new"], post_pending=True, reconnect_timeout=30)
+
+        # 5. status != ok fails.
+        with self.assertRaisesRegex(RuntimeError, "OTA failed on device"):
+            run_push_reboot(
+                post_boot_ids=["boot-new"],
+                post_last_result="status=error\nerror=invalid_signature",
+                reconnect_timeout=30,
+            )
+
+        # 6. Stale last-result.txt with wrong raw_sha256 fails.
+        with self.assertRaisesRegex(RuntimeError, "raw_sha256 mismatch"):
+            run_push_reboot(
+                post_boot_ids=["boot-new"],
+                post_last_result=f"status=ok\nbuild_id=build-99\nraw_sha256={'0' * 64}\n",
+                reconnect_timeout=30,
+            )
+
+        # 7. Stale last-result.txt with wrong build_id fails.
+        with self.assertRaisesRegex(RuntimeError, "build_id mismatch"):
+            run_push_reboot(
+                post_boot_ids=["boot-new"],
+                post_last_result=f"status=ok\nbuild_id=build-old\nraw_sha256={expected_raw_sha}\n",
+                reconnect_timeout=30,
+            )
 
 
 class SilveringOtaApplyCBinaryTest(unittest.TestCase):
@@ -494,25 +927,22 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
         self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.keys = self.tmp / "keys"
         _, self.release_cert = generate_rsa_keypair(self.keys, "releasekey", bits=2048, der_pk8=True)
-        _, self.platform_cert = generate_rsa_keypair(self.keys, "platform", bits=2048, der_pk8=True)
+        self.platform_pk8, self.platform_cert = generate_rsa_keypair(
+            self.keys, "platform", bits=2048, der_pk8=True
+        )
 
         self.modulus = gen_pubkey_header.extract_rsa2048_modulus(str(self.release_cert))
         self.modulus_file = self.tmp / "modulus.bin"
         self.modulus_file.write_bytes(self.modulus)
 
-        raw_a = bytes((i * 17 + 1) & 0xFF for i in range(4096 * 2))
-        raw_b = bytes((i * 31 + 5) & 0xFF for i in range(4096))
-        fill_pat = struct.pack("<I", 0xCAFEBABE)
-        chunks = [
-            (wifi_ota.CHUNK_RAW, 2, raw_a),
-            (wifi_ota.CHUNK_DONT_CARE, 3, b""),
-            (wifi_ota.CHUNK_FILL, 2, fill_pat),
-            (wifi_ota.CHUNK_DONT_CARE, 1, b""),
-            (wifi_ota.CHUNK_CRC32, 0, struct.pack("<I", 0x89ABCDEF)),
-            (wifi_ota.CHUNK_RAW, 1, raw_b),
-        ]
-        self.sparse_bytes, self.expected_raw = make_sparse_image(chunks)
         self.kernel_release = "3.10.49-g52cbf28-test"
+        apk_bytes = make_signed_apk(self.platform_pk8, self.platform_cert, self.tmp)
+        build_prop = b"ro.build.version.incremental=silvering-m3-e2e\n"
+        self.sparse_bytes, self.expected_raw, self.dont_care_ranges = make_ext4_sparse_system_img(
+            kernel_release=self.kernel_release,
+            build_prop=build_prop,
+            framework_res_apk=apk_bytes,
+        )
 
         self.stage_dir = self.tmp / "stage"
         self.stage_dir.mkdir()
@@ -524,8 +954,7 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
             json.dumps(
                 {
                     "schema": "silvering-unit/2",
-                    "kernel_release": self.kernel_release,
-                    "build_id": "silvering-m3-e2e",
+                    "baseline": {"buildProp": hashlib.sha256(build_prop).hexdigest()},
                 }
             ),
             encoding="utf-8",
@@ -630,13 +1059,12 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
 
         actual = self.target_path.read_bytes()
         self.assertEqual(len(actual), len(self.expected_raw))
-        # Verify DONT_CARE regions (blocks 2..4 and block 7) are strictly 0x00 (zero 0xAA bytes left!).
-        dc1 = actual[2 * 4096 : 5 * 4096]
-        dc2 = actual[7 * 4096 : 8 * 4096]
-        self.assertEqual(dc1, bytes(len(dc1)))
-        self.assertEqual(dc2, bytes(len(dc2)))
-        self.assertNotIn(0xAA, dc1)
-        self.assertNotIn(0xAA, dc2)
+        # Verify DONT_CARE regions are strictly 0x00 (zero 0xAA bytes left!).
+        self.assertTrue(self.dont_care_ranges)
+        for start_blk, end_blk in self.dont_care_ranges:
+            dc = actual[start_blk * 4096 : end_blk * 4096]
+            self.assertEqual(dc, bytes(len(dc)))
+            self.assertNotIn(0xAA, dc)
 
         # Full byte-for-byte & SHA-256 verification.
         self.assertEqual(actual, self.expected_raw)
