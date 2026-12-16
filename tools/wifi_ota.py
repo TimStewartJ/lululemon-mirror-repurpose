@@ -773,7 +773,7 @@ def preflight_device(serial: str, manifest: dict, sparse_size: int, stage_dir: s
         )
 
     quoted_dir = shlex.quote(stage_dir)
-    rc, out = adb_shell_rc(serial, f"mkdir -p {quoted_dir}")
+    rc, out = adb_shell_rc(serial, f"mkdir -p {quoted_dir} && chmod 0700 {quoted_dir}")
     if rc != 0:
         # /data is 0771 system:system on Android 6; create stage_dir via opt-in su
         # and give shell ownership so adb push can write without an open root daemon.
@@ -922,6 +922,19 @@ def push_ota(
                 (sig_path, "manifest.sig", 60),
             ):
                 adb_run(active_serial, "push", str(local_file), f"{stage_dir}/{remote_name}", timeout=push_timeout)
+
+            # Tighten permissions explicitly so Windows `adb push` never leaves
+            # staged files world-writable (rejected by silvering-ota-apply).
+            rc, out = adb_shell_rc(
+                active_serial,
+                f"chmod 0600 {qdir}/system.img {qdir}/manifest.json {qdir}/manifest.sig",
+            )
+            if rc != 0:
+                adb_shell_rc(
+                    active_serial,
+                    f"rm -f {qdir}/system.img {qdir}/manifest.json {qdir}/manifest.sig",
+                )
+                raise RuntimeError(f"failed tightening staged file permissions: {out}")
 
             expected_hashes = {
                 "system.img": manifest["sparse_sha256"],

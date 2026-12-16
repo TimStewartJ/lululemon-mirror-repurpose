@@ -580,7 +580,7 @@ class WifiOtaHostTest(unittest.TestCase):
                 return 0, ""
             if cmd.startswith("df -k"):
                 return 0, good_df
-            if cmd == "mkdir -p /data/silvering-ota":
+            if cmd == "mkdir -p /data/silvering-ota && chmod 0700 /data/silvering-ota":
                 return 1, "mkdir: '/data/silvering-ota': Permission denied"
             if cmd.startswith("/system/xbin/su 0 sh -c "):
                 return 0, ""
@@ -668,6 +668,14 @@ class WifiOtaHostTest(unittest.TestCase):
             },
         )
         self.assertEqual(pushed_files["/data/silvering-ota/system.img"], sparse_bytes)
+        self.assertTrue(any("chmod 0700 /data/silvering-ota" in cmd for cmd in shell_log))
+        self.assertTrue(
+            any(
+                "chmod 0600 /data/silvering-ota/system.img /data/silvering-ota/manifest.json /data/silvering-ota/manifest.sig"
+                in cmd
+                for cmd in shell_log
+            )
+        )
         self.assertTrue(any("pending.tmp" in cmd and "mv " in cmd for cmd in shell_log))
 
     def test_push_aborts_before_pending_if_remote_hash_mismatches(self):
@@ -1195,6 +1203,10 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
             "--fake-kernel", "x", binary=prod_bin
         )
         self.assertEqual(bad_kernel_flag.returncode, 2)
+        bad_selftest_flag = self._run_applier(
+            "--selftest-early-boot", binary=prod_bin
+        )
+        self.assertEqual(bad_selftest_flag.returncode, 2)
 
         # Production binary supports --sha256 cleanly without test mode.
         prod_sha = subprocess.run(
@@ -1226,6 +1238,46 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
         result_text = (self.stage_dir / "last-result.txt").read_text(encoding="utf-8")
         self.assertIn("status=ok", result_text)
         self.assertIn("build_id=silvering-prod-build", result_text)
+
+    def test_early_boot_selftest_zombie_and_proc_holders(self):
+        fake_proc = self.tmp / "fake_proc"
+        # 101: exe under /system/
+        (fake_proc / "101").mkdir(parents=True)
+        os.symlink("/system/bin/logd", fake_proc / "101" / "exe")
+        # 102: cwd under /system
+        (fake_proc / "102").mkdir(parents=True)
+        os.symlink("/sbin/sh", fake_proc / "102" / "exe")
+        os.symlink("/system/etc", fake_proc / "102" / "cwd")
+        # 103: maps referencing /system/lib64/libc.so
+        (fake_proc / "103").mkdir(parents=True)
+        os.symlink("/sbin/helper", fake_proc / "103" / "exe")
+        (fake_proc / "103" / "maps").write_text(
+            "7f00000000-7f00010000 r-xp 00000000 b3:18 123 /system/lib64/libc.so\n",
+            encoding="utf-8",
+        )
+        # 104: open fd under /system/
+        (fake_proc / "104" / "fd").mkdir(parents=True)
+        os.symlink("/sbin/helper", fake_proc / "104" / "exe")
+        os.symlink("/system/build.prop", fake_proc / "104" / "fd" / "3")
+        # 105: unrelated /sbin process holding no /system references
+        (fake_proc / "105" / "fd").mkdir(parents=True)
+        os.symlink("/sbin/adbd", fake_proc / "105" / "exe")
+        os.symlink("/", fake_proc / "105" / "cwd")
+        (fake_proc / "105" / "maps").write_text(
+            "00400000-00410000 r-xp 00000000 00:01 5 /sbin/adbd\n",
+            encoding="utf-8",
+        )
+        os.symlink("/dev/null", fake_proc / "105" / "fd" / "0")
+
+        res = subprocess.run(
+            [str(self.test_bin), "--selftest-early-boot", "--fake-proc", str(fake_proc)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("selftest_early_boot=ok", res.stdout)
 
 
 if __name__ == "__main__":

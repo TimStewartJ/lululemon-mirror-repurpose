@@ -36,6 +36,9 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/utsname.h>
+#ifdef SILVERING_OTA_TEST_MODE
+#include <sys/wait.h>
+#endif
 #ifndef BLKGETSIZE64
 #include <linux/fs.h>
 #endif
@@ -1499,17 +1502,7 @@ static int run_sha256_file(const char *path) {
     return 0;
 }
 
-#if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
-#define RAM_EXEC_PATH "/dev/silvering-ota-apply"
-
-static void sleep_ms(unsigned int ms) {
-    struct timespec req;
-    req.tv_sec = (time_t)(ms / 1000U);
-    req.tv_nsec = (long)((ms % 1000U) * 1000000UL);
-    while (nanosleep(&req, &req) != 0 && errno == EINTR) {
-    }
-}
-
+#ifdef __linux__
 static bool is_all_digits(const char *s) {
     if (!s || s[0] == '\0') {
         return false;
@@ -1522,99 +1515,381 @@ static bool is_all_digits(const char *s) {
     return true;
 }
 
-static bool wait_proc_pid_gone(pid_t pid, unsigned int timeout_ms) {
-    char proc_dir[64];
-    snprintf(proc_dir, sizeof(proc_dir), "/proc/%ld", (long)pid);
-    struct stat st;
-    unsigned int elapsed = 0;
-    while (elapsed < timeout_ms) {
-        if (stat(proc_dir, &st) != 0 && errno == ENOENT) {
+static bool is_system_path(const char *path) {
+    if (!path) {
+        return false;
+    }
+    return strcmp(path, "/system") == 0 ||
+           strncmp(path, "/system/", 8U) == 0 ||
+           strncmp(path, "/system ", 8U) == 0;
+}
+
+/* Android 6 class main / framework daemons that only start after init's
+ * `on boot` finishes (`on nonencrypted` -> `class_start main`). Their presence
+ * proves we are no longer in early boot (e.g., manual invocation or
+ * init.qcom.post_boot.sh fallback at sys.boot_completed=1). */
+static bool is_late_boot_exe(const char *exe_path) {
+    if (!exe_path) {
+        return false;
+    }
+    static const char *const LATE_EXES[] = {
+        "/system/bin/app_process",
+        "/system/bin/app_process32",
+        "/system/bin/app_process64",
+        "/system/bin/installd",
+        "/system/bin/keystore",
+        "/system/bin/mediaserver",
+        "/system/bin/netd",
+        "/system/bin/drmserver",
+        "/system/bin/sdcard",
+    };
+    const char *deleted_suffix = " (deleted)";
+    size_t len = strlen(exe_path);
+    size_t suffix_len = strlen(deleted_suffix);
+    if (len >= suffix_len && strcmp(exe_path + len - suffix_len, deleted_suffix) == 0) {
+        len -= suffix_len;
+    }
+    for (size_t i = 0; i < sizeof(LATE_EXES) / sizeof(LATE_EXES[0]); i++) {
+        size_t target_len = strlen(LATE_EXES[i]);
+        if (len == target_len && memcmp(exe_path, LATE_EXES[i], target_len) == 0) {
             return true;
+        }
+    }
+    return false;
+}
+
+/* Extract the single-character process state from a Linux /proc/<pid>/stat
+ * line, locating the LAST ')' to handle comm names containing spaces or parens. */
+static char parse_proc_stat_state(const char *stat_line) {
+    if (!stat_line) {
+        return '\0';
+    }
+    const char *rparen = strrchr(stat_line, ')');
+    if (!rparen || rparen[1] != ' ' || rparen[2] == '\0') {
+        return '\0';
+    }
+    return rparen[2];
+}
+
+/* True once PID has either exited completely or become a zombie ('Z'/'X'/'x').
+ * When PID 1 (init) is blocked synchronously inside insmod -> call_usermodehelper,
+ * init cannot reap killed children; they become zombies whose mm, cwd, and fds
+ * have already been released by kernel do_exit(). */
+static bool is_pid_dead_or_zombie(const char *proc_root, pid_t pid) {
+    char stat_path[128];
+    int n = snprintf(stat_path, sizeof(stat_path), "%s/%ld/stat", proc_root, (long)pid);
+    if (n <= 0 || (size_t)n >= sizeof(stat_path)) {
+        return false;
+    }
+    int fd = open(stat_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return errno == ENOENT || errno == ESRCH;
+    }
+    char buf[512];
+    ssize_t r;
+    do {
+        r = read(fd, buf, sizeof(buf) - 1U);
+    } while (r < 0 && errno == EINTR);
+    int read_err = (r < 0) ? errno : 0;
+    close(fd);
+    if (r < 0) {
+        return read_err == ENOENT || read_err == ESRCH;
+    }
+    if (r == 0) {
+        return false;
+    }
+    buf[r] = '\0';
+    char st = parse_proc_stat_state(buf);
+    return st == 'Z' || st == 'X' || st == 'x';
+}
+
+static void copy_label(char *dst, size_t cap, const char *prefix, const char *val) {
+    if (!dst || cap == 0) {
+        return;
+    }
+    size_t pos = 0;
+    if (prefix) {
+        while (prefix[pos] != '\0' && pos + 1U < cap) {
+            dst[pos] = prefix[pos];
+            pos++;
+        }
+    }
+    if (val) {
+        size_t i = 0;
+        while (val[i] != '\0' && pos + 1U < cap) {
+            dst[pos++] = val[i++];
+        }
+    }
+    dst[pos] = '\0';
+}
+
+static bool pid_references_system(const char *proc_root,
+                                  long pid_val,
+                                  char *exe_out,
+                                  size_t exe_cap) {
+    if (exe_out && exe_cap > 0) {
+        exe_out[0] = '\0';
+    }
+    char link_path[128];
+    char target[PATH_MAX];
+
+    int n = snprintf(link_path, sizeof(link_path), "%s/%ld/exe", proc_root, pid_val);
+    if (n > 0 && (size_t)n < sizeof(link_path)) {
+        ssize_t r = readlink(link_path, target, sizeof(target) - 1U);
+        if (r > 0) {
+            target[r] = '\0';
+            copy_label(exe_out, exe_cap, NULL, target);
+            if (is_system_path(target)) {
+                return true;
+            }
+        }
+    }
+
+    n = snprintf(link_path, sizeof(link_path), "%s/%ld/cwd", proc_root, pid_val);
+    if (n > 0 && (size_t)n < sizeof(link_path)) {
+        ssize_t r = readlink(link_path, target, sizeof(target) - 1U);
+        if (r > 0) {
+            target[r] = '\0';
+            if (is_system_path(target)) {
+                if (exe_out && exe_cap > 0 && exe_out[0] == '\0') {
+                    copy_label(exe_out, exe_cap, "cwd:", target);
+                }
+                return true;
+            }
+        }
+    }
+
+    n = snprintf(link_path, sizeof(link_path), "%s/%ld/maps", proc_root, pid_val);
+    if (n > 0 && (size_t)n < sizeof(link_path)) {
+        FILE *fp = fopen(link_path, "r");
+        if (fp) {
+            char line[512];
+            bool found = false;
+            while (fgets(line, sizeof(line), fp) != NULL) {
+                char *slash = strchr(line, '/');
+                if (slash && slash > line && slash[-1] == ' ') {
+                    size_t slen = strlen(slash);
+                    while (slen > 0 && (slash[slen - 1U] == '\n' || slash[slen - 1U] == '\r')) {
+                        slash[--slen] = '\0';
+                    }
+                    if (is_system_path(slash)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            fclose(fp);
+            if (found) {
+                if (exe_out && exe_cap > 0 && exe_out[0] == '\0') {
+                    copy_label(exe_out, exe_cap, "maps:", "/system");
+                }
+                return true;
+            }
+        }
+    }
+
+    char fd_dir_path[128];
+    n = snprintf(fd_dir_path, sizeof(fd_dir_path), "%s/%ld/fd", proc_root, pid_val);
+    if (n > 0 && (size_t)n < sizeof(fd_dir_path)) {
+        DIR *fddir = opendir(fd_dir_path);
+        if (fddir) {
+            struct dirent *dent;
+            bool found = false;
+            while ((dent = readdir(fddir)) != NULL) {
+                if (!is_all_digits(dent->d_name)) {
+                    continue;
+                }
+                char fd_entry[384];
+                int fn = snprintf(fd_entry, sizeof(fd_entry), "%s/%s", fd_dir_path, dent->d_name);
+                if (fn <= 0 || (size_t)fn >= sizeof(fd_entry)) {
+                    continue;
+                }
+                ssize_t r = readlink(fd_entry, target, sizeof(target) - 1U);
+                if (r > 0) {
+                    target[r] = '\0';
+                    if (is_system_path(target)) {
+                        if (exe_out && exe_cap > 0 && exe_out[0] == '\0') {
+                            copy_label(exe_out, exe_cap, "fd:", target);
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            closedir(fddir);
+            if (found) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+#endif
+
+#if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
+#define RAM_EXEC_PATH "/dev/silvering-ota-apply"
+
+static void sleep_ms(unsigned int ms) {
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000U);
+    req.tv_nsec = (long)((ms % 1000U) * 1000000UL);
+    while (nanosleep(&req, &req) != 0 && errno == EINTR) {
+    }
+}
+
+static bool wait_pids_dead_or_zombie(const pid_t *pids, size_t count, unsigned int timeout_ms) {
+    unsigned int elapsed = 0;
+    for (;;) {
+        bool all_done = true;
+        for (size_t i = 0; i < count; i++) {
+            if (!is_pid_dead_or_zombie("/proc", pids[i])) {
+                all_done = false;
+                break;
+            }
+        }
+        if (all_done) {
+            return true;
+        }
+        if (elapsed >= timeout_ms) {
+            return false;
         }
         sleep_ms(10U);
         elapsed += 10U;
     }
-    return stat(proc_dir, &st) != 0 && errno == ENOENT;
 }
 
-static bool is_rmt_storage_exe(const char *exe_path) {
-    return strcmp(exe_path, "/system/bin/rmt_storage") == 0 ||
-           strcmp(exe_path, "/system/bin/rmt_storage (deleted)") == 0;
-}
-
-/* Refuse late-boot apply if any process under /system/ other than rmt_storage is
- * running. Only after confirming no other /system/ processes exist, stop
- * /system/bin/rmt_storage cleanly so /system can be unmounted. */
-static bool check_early_boot_and_stop_rmt_storage(void) {
-    DIR *proc = opendir("/proc");
-    if (!proc) {
-        fprintf(stderr, "silvering-ota-apply: cannot open /proc: %s\n", strerror(errno));
-        return false;
+/* Refuse late-boot apply if any Android class-main / framework daemon is
+ * running. Otherwise, stop early-boot /system holders (logd, class core
+ * daemons like servicemanager/vold/lmkd/surfaceflinger/ssr_setup/rmt_storage,
+ * and one-shot core shell scripts) while PID 1 (init) is paused inside insmod,
+ * so /system can be unmounted cleanly before writing. */
+static bool quiesce_early_boot_system_users(bool *out_stopped_any, char *err_buf, size_t err_cap) {
+    if (out_stopped_any) {
+        *out_stopped_any = false;
     }
-
     pid_t self_pid = getpid();
-    pid_t rmt_pids[64];
-    size_t rmt_count = 0;
 
-    struct dirent *ent;
-    while ((ent = readdir(proc)) != NULL) {
-        if (!is_all_digits(ent->d_name)) {
-            continue;
-        }
-        char *endptr = NULL;
-        errno = 0;
-        long pid_val = strtol(ent->d_name, &endptr, 10);
-        if (errno != 0 || !endptr || *endptr != '\0' || pid_val <= 0) {
-            continue;
-        }
-        pid_t pid = (pid_t)pid_val;
-        if (pid == self_pid) {
-            continue;
+    for (int pass = 0; pass < 3; pass++) {
+        DIR *proc = opendir("/proc");
+        if (!proc) {
+            snprintf(err_buf, err_cap, "cannot open /proc: %s", strerror(errno));
+            return false;
         }
 
-        char exe_link[64];
-        snprintf(exe_link, sizeof(exe_link), "/proc/%ld/exe", pid_val);
-        char exe_target[PATH_MAX];
-        ssize_t n = readlink(exe_link, exe_target, sizeof(exe_target) - 1U);
-        if (n <= 0) {
-            continue;
-        }
-        exe_target[n] = '\0';
-
-        if (strncmp(exe_target, "/system/", 8U) == 0) {
-            if (is_rmt_storage_exe(exe_target)) {
-                if (rmt_count < (sizeof(rmt_pids) / sizeof(rmt_pids[0]))) {
-                    rmt_pids[rmt_count++] = pid;
-                }
-            } else {
-                fprintf(stderr,
-                        "silvering-ota-apply: refusing late-boot apply: pid %ld running %s\n",
-                        pid_val, exe_target);
-                closedir(proc);
-                return false;
+        pid_t holders[128];
+        size_t holder_count = 0;
+        struct dirent *ent;
+        while ((ent = readdir(proc)) != NULL) {
+            if (!is_all_digits(ent->d_name)) {
+                continue;
             }
-        }
-    }
-    closedir(proc);
+            char *endptr = NULL;
+            errno = 0;
+            long pid_val = strtol(ent->d_name, &endptr, 10);
+            if (errno != 0 || !endptr || *endptr != '\0' || pid_val <= 1) {
+                continue;
+            }
+            pid_t pid = (pid_t)pid_val;
+            if (pid == self_pid || is_pid_dead_or_zombie("/proc", pid)) {
+                continue;
+            }
 
-    for (size_t i = 0; i < rmt_count; i++) {
-        pid_t pid = rmt_pids[i];
-        if (kill(pid, SIGTERM) == 0) {
-            if (!wait_proc_pid_gone(pid, 500U)) {
-                if (kill(pid, SIGKILL) == 0) {
-                    (void)wait_proc_pid_gone(pid, 500U);
+            char exe_target[PATH_MAX];
+            exe_target[0] = '\0';
+            if (pass == 0) {
+                char exe_link[64];
+                snprintf(exe_link, sizeof(exe_link), "/proc/%ld/exe", pid_val);
+                ssize_t n = readlink(exe_link, exe_target, sizeof(exe_target) - 1U);
+                if (n > 0) {
+                    exe_target[n] = '\0';
+                    if (is_late_boot_exe(exe_target)) {
+                        snprintf(err_buf, err_cap,
+                                 "late-boot process running: pid %ld (%.200s)",
+                                 pid_val, exe_target);
+                        closedir(proc);
+                        return false;
+                    }
+                }
+            }
+
+            if (pid_references_system("/proc", pid_val, exe_target, sizeof(exe_target))) {
+                if (holder_count < (sizeof(holders) / sizeof(holders[0]))) {
+                    holders[holder_count++] = pid;
                 }
             }
         }
+        closedir(proc);
+
+        if (holder_count == 0) {
+            return true;
+        }
+
+        if (out_stopped_any) {
+            *out_stopped_any = true;
+        }
+
+        if (pass == 0) {
+            for (size_t i = 0; i < holder_count; i++) {
+                (void)kill(holders[i], SIGTERM);
+            }
+            if (wait_pids_dead_or_zombie(holders, holder_count, 500U)) {
+                continue;
+            }
+        }
+
+        for (size_t i = 0; i < holder_count; i++) {
+            if (!is_pid_dead_or_zombie("/proc", holders[i])) {
+                (void)kill(holders[i], SIGKILL);
+            }
+        }
+        (void)wait_pids_dead_or_zombie(holders, holder_count, 500U);
     }
 
     return true;
 }
 
+static void format_system_holders(char *out, size_t cap) {
+    out[0] = '\0';
+    DIR *proc = opendir("/proc");
+    if (!proc) {
+        return;
+    }
+    pid_t self_pid = getpid();
+    size_t used = 0;
+    int shown = 0;
+    struct dirent *ent;
+    while ((ent = readdir(proc)) != NULL && shown < 6) {
+        if (!is_all_digits(ent->d_name)) {
+            continue;
+        }
+        long pid_val = strtol(ent->d_name, NULL, 10);
+        if (pid_val <= 0 || (pid_t)pid_val == self_pid || is_pid_dead_or_zombie("/proc", (pid_t)pid_val)) {
+            continue;
+        }
+        char ref[128];
+        if (pid_references_system("/proc", pid_val, ref, sizeof(ref))) {
+            int n = snprintf(out + used, cap - used, "%s%ld:%s",
+                             shown > 0 ? "," : "", pid_val, ref[0] ? ref : "?");
+            if (n <= 0 || (size_t)n >= cap - used) {
+                break;
+            }
+            used += (size_t)n;
+            shown++;
+        }
+    }
+    closedir(proc);
+}
+
 static bool maybe_reexec_from_ram(int argc, char **argv, char *err_buf, size_t err_cap) {
     if (argc > 0 && strcmp(argv[0], RAM_EXEC_PATH) == 0) {
-        /* Already running from tmpfs RAM; remove the transient path immediately. */
+        /* Already running from tmpfs RAM; remove the transient path and release
+         * any /system cwd immediately. */
         (void)unlink(RAM_EXEC_PATH);
+        if (chdir("/") != 0) {
+            snprintf(err_buf, err_cap, "chdir(/) failed: %s", strerror(errno));
+            return false;
+        }
         return true;
     }
     int src = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
@@ -1683,8 +1958,92 @@ static bool maybe_reexec_from_ram(int argc, char **argv, char *err_buf, size_t e
 }
 #endif
 
+#if defined(__linux__) && defined(SILVERING_OTA_TEST_MODE)
+static int run_selftest_early_boot(const char *fake_proc_root) {
+    /* 1. Verify /proc/<pid>/stat parsing including spaces & parens in comm. */
+    if (parse_proc_stat_state("123 (rmt_storage) S 1 1 1") != 'S' ||
+        parse_proc_stat_state("456 (kworker/u8:1) Z 1 1 1") != 'Z' ||
+        parse_proc_stat_state("789 (a (b) c) X 1 1 1") != 'X' ||
+        parse_proc_stat_state("malformed") != '\0') {
+        fprintf(stderr, "selftest: parse_proc_stat_state failed\n");
+        return 1;
+    }
+
+    /* 2. Verify early-boot vs late-boot exe classification. */
+    if (is_late_boot_exe("/system/bin/logd") ||
+        is_late_boot_exe("/system/bin/servicemanager") ||
+        is_late_boot_exe("/system/bin/vold") ||
+        is_late_boot_exe("/system/bin/lmkd") ||
+        is_late_boot_exe("/system/bin/surfaceflinger") ||
+        is_late_boot_exe("/system/bin/rmt_storage") ||
+        is_late_boot_exe("/system/bin/ssr_setup") ||
+        is_late_boot_exe("/system/bin/sh")) {
+        fprintf(stderr, "selftest: early-boot daemon misclassified as late-boot\n");
+        return 1;
+    }
+    if (!is_late_boot_exe("/system/bin/app_process64") ||
+        !is_late_boot_exe("/system/bin/app_process32") ||
+        !is_late_boot_exe("/system/bin/app_process64 (deleted)") ||
+        !is_late_boot_exe("/system/bin/installd") ||
+        !is_late_boot_exe("/system/bin/keystore") ||
+        !is_late_boot_exe("/system/bin/mediaserver") ||
+        !is_late_boot_exe("/system/bin/netd") ||
+        !is_late_boot_exe("/system/bin/drmserver") ||
+        !is_late_boot_exe("/system/bin/sdcard")) {
+        fprintf(stderr, "selftest: late-boot daemon not rejected\n");
+        return 1;
+    }
+
+    /* 3. Verify real Linux zombie detection while parent has not reaped child. */
+    pid_t child = fork();
+    if (child < 0) {
+        fprintf(stderr, "selftest: fork failed: %s\n", strerror(errno));
+        return 1;
+    }
+    if (child == 0) {
+        _exit(0);
+    }
+    bool became_zombie = false;
+    for (int i = 0; i < 100; i++) {
+        if (is_pid_dead_or_zombie("/proc", child)) {
+            became_zombie = true;
+            break;
+        }
+        struct timespec req = { 0, 10000000L };
+        (void)nanosleep(&req, NULL);
+    }
+    int status = 0;
+    (void)waitpid(child, &status, 0);
+    if (!became_zombie) {
+        fprintf(stderr, "selftest: zombie child was not detected as dead/zombie\n");
+        return 1;
+    }
+    if (is_pid_dead_or_zombie("/proc", getpid())) {
+        fprintf(stderr, "selftest: running self process misclassified as dead/zombie\n");
+        return 1;
+    }
+
+    /* 4. Optional synthetic proc root check for exe/cwd/maps/fd /system detection. */
+    if (fake_proc_root != NULL) {
+        char ref[128];
+        if (!pid_references_system(fake_proc_root, 101, ref, sizeof(ref)) ||
+            !pid_references_system(fake_proc_root, 102, ref, sizeof(ref)) ||
+            !pid_references_system(fake_proc_root, 103, ref, sizeof(ref)) ||
+            !pid_references_system(fake_proc_root, 104, ref, sizeof(ref)) ||
+            pid_references_system(fake_proc_root, 105, ref, sizeof(ref))) {
+            fprintf(stderr, "selftest: pid_references_system synthetic check failed\n");
+            return 1;
+        }
+    }
+
+    printf("selftest_early_boot=ok\n");
+    return 0;
+}
+#endif
+
 static void handle_post_umount_failure(const char *target_path,
                                        bool unmounted_system,
+                                       bool stopped_services,
                                        bool wrote_any,
                                        bool no_reboot) {
 #if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
@@ -1693,6 +2052,11 @@ static void handle_post_umount_failure(const char *target_path,
         if (!no_reboot) {
             (void)reboot(RB_AUTOBOOT);
         }
+    } else if (stopped_services && !no_reboot) {
+        /* We stopped early-boot core daemons before a pre-write failure; pending
+         * is already removed, so reboot cleanly into the untouched old /system. */
+        sync();
+        (void)reboot(RB_AUTOBOOT);
     } else if (unmounted_system && !no_reboot) {
         if (mount(target_path, "/system", "ext4", MS_RDONLY, NULL) != 0) {
             fprintf(stderr, "silvering-ota-apply: failed to remount /system read-only: %s\n",
@@ -1702,6 +2066,7 @@ static void handle_post_umount_failure(const char *target_path,
 #else
     (void)target_path;
     (void)unmounted_system;
+    (void)stopped_services;
     (void)wrote_any;
     (void)no_reboot;
 #endif
@@ -1716,6 +2081,10 @@ int main(int argc, char **argv) {
     const char *pubkey_modulus_path = NULL;
     const char *fake_kernel = NULL;
     const char *expected_platform_cert = SILVERING_OTA_EXPECTED_PLATFORM_CERT_SHA256;
+#ifdef __linux__
+    bool selftest_early_boot = false;
+    const char *fake_proc_root = NULL;
+#endif
 #else
     const char *expected_platform_cert = SILVERING_OTA_EXPECTED_PLATFORM_CERT_SHA256;
 #endif
@@ -1736,6 +2105,12 @@ int main(int argc, char **argv) {
             fake_kernel = argv[++i];
         } else if (strcmp(argv[i], "--expected-platform-cert") == 0 && i + 1 < argc) {
             expected_platform_cert = argv[++i];
+#ifdef __linux__
+        } else if (strcmp(argv[i], "--selftest-early-boot") == 0) {
+            selftest_early_boot = true;
+        } else if (strcmp(argv[i], "--fake-proc") == 0 && i + 1 < argc) {
+            fake_proc_root = argv[++i];
+#endif
 #endif
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
@@ -1746,6 +2121,12 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+
+#if defined(__linux__) && defined(SILVERING_OTA_TEST_MODE)
+    if (selftest_early_boot) {
+        return run_selftest_early_boot(fake_proc_root);
+    }
+#endif
 
     if (sha256_path != NULL) {
         return run_sha256_file(sha256_path);
@@ -1965,23 +2346,23 @@ int main(int argc, char **argv) {
     }
 
     /* 7. In real Android mode (not --no-reboot / test mode), verify early-boot state,
-     *    stop /system/bin/rmt_storage if running, lock binary pages in RAM, and
-     *    unmount /system cleanly right before opening target_path O_RDWR. Never
-     *    overwrite a mounted /system. */
+     *    quiesce early-boot /system holders (logd, class core daemons, rmt_storage),
+     *    lock binary pages in RAM, and unmount /system cleanly right before opening
+     *    target_path O_RDWR. Never overwrite a mounted /system. */
     bool unmounted_system = false;
+    bool stopped_services = false;
 #if defined(__linux__) && !defined(SILVERING_OTA_TEST_MODE)
     if (!no_reboot) {
-        if (!check_early_boot_and_stop_rmt_storage()) {
+        if (!quiesce_early_boot_system_users(&stopped_services, err_buf, sizeof(err_buf))) {
             close(src_fd);
-            record_failure(stage_dir, "late_boot_refused",
-                           "system processes already running; early-boot required", start_ms);
+            record_failure(stage_dir, "late_boot_refused", err_buf, start_ms);
             return 1;
         }
         (void)mlockall(MCL_CURRENT | MCL_FUTURE);
         sync();
         int umount_err = 0;
         bool umount_ok = false;
-        for (int attempt = 0; attempt < 20; attempt++) {
+        for (int attempt = 0; attempt < 40; attempt++) {
             if (umount("/system") == 0) {
                 umount_ok = true;
                 unmounted_system = true;
@@ -1999,7 +2380,16 @@ int main(int argc, char **argv) {
         }
         if (!umount_ok) {
             close(src_fd);
-            record_failure(stage_dir, "umount_busy", strerror(umount_err), start_ms);
+            char holders[256];
+            format_system_holders(holders, sizeof(holders));
+            if (holders[0] != '\0') {
+                snprintf(err_buf, sizeof(err_buf), "%s (holders: %.200s)",
+                         strerror(umount_err), holders);
+            } else {
+                snprintf(err_buf, sizeof(err_buf), "%s", strerror(umount_err));
+            }
+            record_failure(stage_dir, "umount_busy", err_buf, start_ms);
+            handle_post_umount_failure(target_path, false, stopped_services, false, no_reboot);
             return 1;
         }
     }
@@ -2013,7 +2403,7 @@ int main(int argc, char **argv) {
                  target_path, strerror(errno));
         close(src_fd);
         record_failure(stage_dir, "target_open_rw_failed", err_buf, start_ms);
-        handle_post_umount_failure(target_path, unmounted_system, false, no_reboot);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, false, no_reboot);
         return 1;
     }
 
@@ -2023,7 +2413,7 @@ int main(int argc, char **argv) {
         close(target_fd);
         close(src_fd);
         record_failure(stage_dir, "target_size_failed", err_buf, start_ms);
-        handle_post_umount_failure(target_path, unmounted_system, false, no_reboot);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, false, no_reboot);
         return 1;
     }
     if (manifest.raw_size > target_size) {
@@ -2033,7 +2423,7 @@ int main(int argc, char **argv) {
                  "manifest raw_size %" PRIu64 " exceeds target size %" PRIu64,
                  manifest.raw_size, target_size);
         record_failure(stage_dir, "target_too_small", err_buf, start_ms);
-        handle_post_umount_failure(target_path, unmounted_system, false, no_reboot);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, false, no_reboot);
         return 1;
     }
 
@@ -2044,7 +2434,7 @@ int main(int argc, char **argv) {
     if (!stream_ok) {
         close(target_fd);
         record_failure(stage_dir, "write_failed", err_buf, start_ms);
-        handle_post_umount_failure(target_path, unmounted_system, wrote_any, no_reboot);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, wrote_any, no_reboot);
         return 1;
     }
 
@@ -2052,7 +2442,7 @@ int main(int argc, char **argv) {
         snprintf(err_buf, sizeof(err_buf), "fsync on target failed: %s", strerror(errno));
         close(target_fd);
         record_failure(stage_dir, "fsync_failed", err_buf, start_ms);
-        handle_post_umount_failure(target_path, unmounted_system, true, no_reboot);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, true, no_reboot);
         return 1;
     }
 
@@ -2062,7 +2452,7 @@ int main(int argc, char **argv) {
             snprintf(err_buf, sizeof(err_buf), "BLKFLSBUF on target failed: %s", strerror(errno));
             close(target_fd);
             record_failure(stage_dir, "blkflsbuf_failed", err_buf, start_ms);
-            handle_post_umount_failure(target_path, unmounted_system, true, no_reboot);
+            handle_post_umount_failure(target_path, unmounted_system, stopped_services, true, no_reboot);
             return 1;
         }
     }
@@ -2072,7 +2462,7 @@ int main(int argc, char **argv) {
     if (!verify_target_readback(target_fd, manifest.raw_size, manifest.raw_sha256, err_buf, sizeof(err_buf))) {
         close(target_fd);
         record_failure(stage_dir, "readback_mismatch", err_buf, start_ms);
-        handle_post_umount_failure(target_path, unmounted_system, true, no_reboot);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, true, no_reboot);
         return 1;
     }
 
