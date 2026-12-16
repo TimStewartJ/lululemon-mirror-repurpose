@@ -2,15 +2,42 @@
 
 ## Unreleased
 
+- Silvering: backlight sleep fix, opt-in persistent root
+  (`SILVERING_ENABLE_ROOT=1`), and signed early-boot wireless `system.img`
+  OTA (`tools/wifi_ota.py`) — all implemented and awaiting hardware
+  verification on the project's unit:
+  - **Backlight sleep:** added framework overlay
+    `silvering/device/overlay/frameworks/base/core/res/res/values/config.xml`
+    (`config_screenBrightnessSettingMinimum=0`) and updated
+    `silvering/unit-files.py` to keep the unit's `lib/hw/lights.msm8916.so`
+    and `lib64/hw/lights.msm8916.so` under `board-hal` for `gpio1000`
+    backlight switching.
+  - **Opt-in persistent root (`SILVERING_ENABLE_ROOT=1`, default `0`):**
+    clean-room GPL-2.0 kernel module in `silvering/opt-in/root/`
+    (`silvering_root.c`, `build_module.py`, `extract_abi.py`, `LICENSE`),
+    installed at `/system/lib/modules/adsprpc.ko` with an
+    `init.qcom.post_boot.sh` fallback. Keeps `/system` mounted `ro` by
+    default, gates `su` behind mTLS `tools/wifi_adb.py` (`:8792`), and opens
+    no raw `:5555` TCP ADB or `/data/local/rootd/cmd` dropbox.
+  - **Signed wireless `system.img` OTA:** static
+    `silvering/opt-in/ota/silvering_ota_apply.c` (embedding
+    `SILVERING_KEYS/releasekey` RSA-2048 modulus) plus `tools/wifi_ota.py`
+    (`sign`, `push`, `status`). Stages in `/data/silvering-ota/`, verifies
+    RSA-2048 PKCS#1 v1.5 SHA-256 signature, kernel release, and sparse
+    SHA-256 before writing, re-execs from `/dev` RAM, unmounts `/system`,
+    explicitly zero-fills `DONT_CARE` chunks, verifies full readback SHA-256,
+    cleans up, and reboots. Single-slot: healthy future OS updates need no
+    cable, while a broken OS image that prevents boot or Wi-Fi still needs
+    USB `fastboot flash system` recovery.
+
 - Silvering was first written to a unit, the project's own
   (`msm8916-g52cbf28`), on 2026-12-11, and has run stably there since
   2026-12-14. Wi-Fi, pairing, the device owner, an
   OTA update of Mirror Home and an automatic rollback of a failed one
   (2026-12-15; also on the Android 6 emulator), motion and inactivity sleep
   (with a privately built camera daemon), a cold boot with the cable out and
-  private Wi-Fi debugging work there. The heat watch with a film playing and
-  audio are not yet proven on a unit, and the backlight does not go fully
-  off in sleep.
+  private Wi-Fi debugging work there. The heat watch with a film playing,
+  audio, and the backlight sleep fix above are not yet proven on a unit.
 
 - Board profiles define `install`, the accepted Silvering image, in the
   schema (#44): the date it was accepted, the first flash, the recipe

@@ -9,7 +9,17 @@ PRODUCT_BRAND := mirror
 PRODUCT_MODEL := MIRROR
 PRODUCT_MANUFACTURER := Silvering
 
+# Silvering resource overlays ahead of inherited device overlays (e.g.
+# config_screenBrightnessSettingMinimum=0 so sleep reaches brightness 0 instead of 10/255).
+DEVICE_PACKAGE_OVERLAYS := device/mirror/silvering/overlay $(DEVICE_PACKAGE_OVERLAYS)
+
 PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug ssr_setup rmt_storage
+
+# Opt-in persistent root and signed early-boot wireless system.img OTA applier.
+# Disabled by default (SILVERING_ENABLE_ROOT=0) so standard builds keep SELinux enforcing.
+ifeq ($(SILVERING_ENABLE_ROOT),1)
+PRODUCT_PACKAGES += silvering-ota-apply
+endif
 
 # An owner's own additions that cannot be published (for example a camera daemon built from vendor
 # source) live in the build host's source tree at vendor/mirror-private, never in this repository.
