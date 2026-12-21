@@ -1486,10 +1486,10 @@ static bool load_test_pubkey_modulus(const char *path, uint8_t out[RSA2048_BYTES
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [--stage-dir DIR] [--target DEV] [--no-reboot]"
+            "Usage: %s [--stage-dir DIR] [--target DEV]"
             " | --sha256 FILE"
 #ifdef SILVERING_OTA_TEST_MODE
-            " [--pubkey-modulus FILE] [--fake-kernel STR] [--expected-platform-cert HEX]"
+            " [--no-reboot] [--pubkey-modulus FILE] [--fake-kernel STR] [--expected-platform-cert HEX]"
 #endif
             "\n",
             prog);
@@ -2125,9 +2125,10 @@ int main(int argc, char **argv) {
             target_path = argv[++i];
         } else if (strcmp(argv[i], "--sha256") == 0 && i + 1 < argc) {
             sha256_path = argv[++i];
-        } else if (strcmp(argv[i], "--no-reboot") == 0) {
-            no_reboot = true;
 #ifdef SILVERING_OTA_TEST_MODE
+        } else if (strcmp(argv[i], "--no-reboot") == 0) {
+            /* Test builds only: it also skips unmounting the target. */
+            no_reboot = true;
         } else if (strcmp(argv[i], "--pubkey-modulus") == 0 && i + 1 < argc) {
             pubkey_modulus_path = argv[++i];
         } else if (strcmp(argv[i], "--fake-kernel") == 0 && i + 1 < argc) {

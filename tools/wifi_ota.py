@@ -980,9 +980,16 @@ def push_ota(
 
         old_boot_id: str | None = None
         with WifiAdbSession(ip=ip, serial=serial, identity=identity) as active_serial:
+            qdir = shlex.quote(stage_dir)
+            # Disarm and drop an earlier or interrupted push first, so that its files do
+            # not count against the free space. A missing or unreadable folder is
+            # handled by the preflight.
+            adb_shell_rc(
+                active_serial,
+                f"rm -rf {qdir}/pending {qdir}/pending.tmp {qdir}/system.img {qdir}/system.img.parts",
+            )
             preflight_device(active_serial, manifest, sparse.sparse_size, stage_dir)
 
-            qdir = shlex.quote(stage_dir)
             rc, out = adb_shell_rc(active_serial, f"rm -f {qdir}/pending {qdir}/pending.tmp")
             if rc != 0:
                 raise RuntimeError(f"failed clearing old pending marker: {out}")
