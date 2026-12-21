@@ -580,20 +580,20 @@ class WifiOtaHostTest(unittest.TestCase):
                 return 0, ""
             if cmd.startswith("df -k"):
                 return 0, good_df
-            if cmd == "mkdir -p /data/silvering-ota && chmod 0700 /data/silvering-ota":
+            if cmd.startswith("{ [ -d /data/silvering-ota ]"):
                 return 1, "mkdir: '/data/silvering-ota': Permission denied"
-            if cmd.startswith("/system/xbin/su 0 sh -c "):
+            if cmd.startswith("/system/xbin/su 1000,2000 sh -c "):
                 return 0, ""
             return 1, f"unexpected command: {cmd}"
 
         with mock.patch.object(wifi_ota, "adb_shell_rc", side_effect=fake_shell_rc):
             wifi_ota.preflight_device("SER", manifest, 10_000, "/data/silvering-ota")
 
-        su_cmds = [cmd for cmd in seen_cmds if cmd.startswith("/system/xbin/su 0 sh -c ")]
+        su_cmds = [cmd for cmd in seen_cmds if cmd.startswith("/system/xbin/su 1000,2000 sh -c ")]
         self.assertEqual(len(su_cmds), 1)
         self.assertIn("mkdir -p /data/silvering-ota", su_cmds[0])
-        self.assertIn("chown shell:shell /data/silvering-ota", su_cmds[0])
-        self.assertIn("chmod 0700 /data/silvering-ota", su_cmds[0])
+        self.assertIn("chgrp shell /data/silvering-ota", su_cmds[0])
+        self.assertIn("chmod 0770 /data/silvering-ota", su_cmds[0])
 
         # Both shell mkdir and su fallback failing raises a clear error.
         with mock.patch.object(
@@ -607,8 +607,45 @@ class WifiOtaHostTest(unittest.TestCase):
                 (1, "su: not found"),
             ],
         ):
-            with self.assertRaisesRegex(RuntimeError, "cannot create stage directory"):
+            with self.assertRaisesRegex(RuntimeError, "cannot create stage directory.*prepare --serial"):
                 wifi_ota.preflight_device("SER", manifest, 10_000, "/data/silvering-ota")
+
+    def test_writable_stage_dir_needs_no_su(self):
+        # A Wi-Fi ADB session cannot use su, so an existing folder must be enough.
+        with mock.patch.object(wifi_ota, "adb_shell_rc", return_value=(0, "")) as shell:
+            wifi_ota.ensure_stage_dir("SER", "/data/silvering-ota")
+        self.assertEqual(shell.call_count, 1)
+        self.assertNotIn("su", shell.call_args.args[1].split())
+
+    def test_large_image_is_pushed_in_parts_and_joined_in_order(self):
+        image = self.tmp / "big.img"
+        image.write_bytes(bytes(range(256)) * 10 + b"tail")
+        device: dict[str, bytes] = {}
+        commands: list[str] = []
+
+        def fake_run(serial, *args, timeout=30):
+            self.assertEqual(args[0], "push")
+            device[args[2]] = pathlib.Path(args[1]).read_bytes()
+            return ""
+
+        def fake_shell(serial, cmd, timeout=60):
+            commands.append(cmd)
+            return 0, ""
+
+        with mock.patch.object(wifi_ota, "PART_BYTES", 1000), \
+                mock.patch.object(wifi_ota, "adb_run", side_effect=fake_run), \
+                mock.patch.object(wifi_ota, "adb_shell_rc", side_effect=fake_shell):
+            wifi_ota.push_image("SER", image, "/d/system.img")
+        self.assertEqual(b"".join(device[k] for k in sorted(device)), image.read_bytes())
+        self.assertEqual(sorted(device), [f"/d/system.img.parts/000{i}" for i in range(3)])
+        self.assertIn("for p in 0000 0001 0002; do cat", commands[-1])
+
+        with mock.patch.object(wifi_ota, "PART_BYTES", 1000), \
+                mock.patch.object(wifi_ota, "adb_run", side_effect=RuntimeError("link lost")), \
+                mock.patch.object(wifi_ota, "adb_shell_rc", side_effect=fake_shell):
+            with self.assertRaisesRegex(RuntimeError, "link lost"):
+                wifi_ota.push_image("SER", image, "/d/system.img")
+        self.assertEqual(commands[-1], "rm -rf /d/system.img.parts /d/system.img")
 
     def test_push_stages_and_verifies_all_three_hashes_before_arming_pending(self):
         img_path, sparse_bytes, _ = self._build_fixture_sparse()
@@ -855,7 +892,7 @@ class WifiOtaHostTest(unittest.TestCase):
         self.assertEqual(res["post_reboot"]["boot_id"], "boot-new")
         self.assertFalse(res["post_reboot"]["pending"])
         self.assertTrue(
-            any("/system/xbin/su 0 setprop sys.powerctl reboot" in cmd for cmd in log)
+            any(cmd == "setprop sys.powerctl reboot" for cmd in log)
         )
 
         # 2. Reboot command failure raises RuntimeError instead of waiting on a non-rebooting device.

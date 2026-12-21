@@ -1147,6 +1147,35 @@ fail:
     return false;
 }
 
+/* fs_mgr marks every partition it mounts read-only with BLKROSET, and that outlives the
+ * unmount: writes then fail with EPERM. Clear it. The next boot sets it again. */
+static bool make_target_writable(int fd, char *err_buf, size_t err_cap) {
+#if defined(__linux__) && defined(BLKROSET) && defined(BLKROGET)
+    struct stat st;
+    int read_only = 0;
+    if (fstat(fd, &st) != 0) {
+        snprintf(err_buf, err_cap, "fstat on target failed: %s", strerror(errno));
+        return false;
+    }
+    if (!S_ISBLK(st.st_mode)) {
+        return true;
+    }
+    if (ioctl(fd, BLKROSET, &read_only) != 0) {
+        snprintf(err_buf, err_cap, "BLKROSET 0 on target failed: %s", strerror(errno));
+        return false;
+    }
+    if (ioctl(fd, BLKROGET, &read_only) != 0 || read_only != 0) {
+        snprintf(err_buf, err_cap, "target is still read-only after BLKROSET 0");
+        return false;
+    }
+#else
+    (void)fd;
+    (void)err_buf;
+    (void)err_cap;
+#endif
+    return true;
+}
+
 static bool get_target_size(int fd, uint64_t *out_size, bool *out_is_blk, char *err_buf, size_t err_cap) {
     struct stat st;
     if (fstat(fd, &st) != 0) {
@@ -2403,6 +2432,14 @@ int main(int argc, char **argv) {
                  target_path, strerror(errno));
         close(src_fd);
         record_failure(stage_dir, "target_open_rw_failed", err_buf, start_ms);
+        handle_post_umount_failure(target_path, unmounted_system, stopped_services, false, no_reboot);
+        return 1;
+    }
+
+    if (!make_target_writable(target_fd, err_buf, sizeof(err_buf))) {
+        close(target_fd);
+        close(src_fd);
+        record_failure(stage_dir, "target_read_only", err_buf, start_ms);
         handle_post_umount_failure(target_path, unmounted_system, stopped_services, false, no_reboot);
         return 1;
     }

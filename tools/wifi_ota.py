@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import re
 import shlex
@@ -45,6 +46,8 @@ import wifi_adb
 SCHEMA = "silvering-system-ota/1"
 DEFAULT_STAGE_DIR = "/data/silvering-ota"
 APPLY_BIN = "/system/bin/silvering-ota-apply"
+PART_BYTES = 16 * 1024 * 1024
+PARALLEL_PARTS = 16
 SPARSE_MAGIC = 0xED26FF3A
 CHUNK_RAW = 0xCAC1
 CHUNK_FILL = 0xCAC2
@@ -772,18 +775,86 @@ def preflight_device(serial: str, manifest: dict, sparse_size: int, stage_dir: s
             f"insufficient /data free space: have {free_bytes} bytes, need at least {required_bytes} bytes (1.5x system.img)"
         )
 
+    ensure_stage_dir(serial, stage_dir)
+
+
+def ensure_stage_dir(serial: str, stage_dir: str) -> None:
+    """Make stage_dir writable by the ADB shell. It persists in userdata, so once is enough."""
     quoted_dir = shlex.quote(stage_dir)
-    rc, out = adb_shell_rc(serial, f"mkdir -p {quoted_dir} && chmod 0700 {quoted_dir}")
+    rc, out = adb_shell_rc(
+        serial,
+        f"{{ [ -d {quoted_dir} ] && [ -w {quoted_dir} ] && [ -x {quoted_dir} ]; }} || "
+        f"{{ mkdir -p {quoted_dir} && chmod 0700 {quoted_dir}; }}",
+    )
     if rc != 0:
-        # /data is 0771 system:system on Android 6; create stage_dir via opt-in su
-        # and give shell ownership so adb push can write without an open root daemon.
+        # /data is 0771 system:system on Android 6. adbd limits the USB shell's capability
+        # bounding set to SETUID/SETGID, so `su 0` has no CAP_DAC_OVERRIDE or CAP_CHOWN
+        # and cannot write there. Create stage_dir as its owner, system (1000), with
+        # group shell (2000) so adb push can write; it is never world-accessible.
+        # A Wi-Fi ADB session has an empty bounding set, so su always fails there and
+        # this step needs USB once (the `prepare` command).
         su_cmd = (
-            f"/system/xbin/su 0 sh -c "
-            f"{shlex.quote(f'mkdir -p {quoted_dir} && chown shell:shell {quoted_dir} && chmod 0700 {quoted_dir}')}"
+            f"/system/xbin/su 1000,2000 sh -c "
+            f"{shlex.quote(f'mkdir -p {quoted_dir} && chgrp shell {quoted_dir} && chmod 0770 {quoted_dir}')}"
         )
         rc, out = adb_shell_rc(serial, su_cmd)
     if rc != 0:
-        raise RuntimeError(f"cannot create stage directory {stage_dir} (check root/permissions): {out}")
+        raise RuntimeError(
+            f"cannot create stage directory {stage_dir}: {out}. Over Wi-Fi this is expected until it "
+            f"exists: connect USB once and run `wifi_ota.py prepare --serial DEVICE_SERIAL`"
+        )
+
+
+def push_image(serial: str, image_path: Path, remote_path: str) -> None:
+    """Push a large file as parallel parts, then join them on the device.
+
+    ADB waits for a reply after every packet, so one stream over a sleepy Wi-Fi link
+    moves under 1 MB/s and a full image outlasts the 900 s session. Parallel streams
+    were over six times faster on the project's unit. The caller verifies the SHA-256.
+    """
+    size = image_path.stat().st_size
+    if size <= PART_BYTES:
+        adb_run(serial, "push", str(image_path), remote_path, timeout=600)
+        return
+    parts_dir = f"{remote_path}.parts"
+    q_parts, q_remote = shlex.quote(parts_dir), shlex.quote(remote_path)
+    rc, out = adb_shell_rc(serial, f"rm -rf {q_parts} {q_remote} && mkdir {q_parts}")
+    if rc != 0:
+        raise RuntimeError(f"cannot prepare {parts_dir}: {out}")
+    names = [f"{index:04d}" for index in range((size + PART_BYTES - 1) // PART_BYTES)]
+
+    def push_part(index: int) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / names[index]
+            with image_path.open("rb") as source:
+                source.seek(index * PART_BYTES)
+                local.write_bytes(source.read(PART_BYTES))
+            adb_run(serial, "push", str(local), f"{parts_dir}/{names[index]}", timeout=600)
+
+    try:
+        with ThreadPoolExecutor(PARALLEL_PARTS) as pool:
+            futures = [pool.submit(push_part, index) for index in range(len(names))]
+            try:
+                for future in as_completed(futures):
+                    future.result()
+            except BaseException:
+                pool.shutdown(cancel_futures=True)
+                raise
+        # Remove each part once appended, so joining needs only one spare part of space.
+        rc, out = adb_shell_rc(
+            serial,
+            f"for p in {' '.join(names)}; do cat {q_parts}/$p >> {q_remote} && rm {q_parts}/$p || exit 1; done; "
+            f"rmdir {q_parts}",
+            timeout=300,
+        )
+        if rc != 0:
+            raise RuntimeError(f"cannot join {parts_dir}: {out}")
+    except BaseException:
+        try:
+            adb_shell_rc(serial, f"rm -rf {q_parts} {q_remote}")
+        except Exception:
+            pass  # The session may be gone; the next push clears both paths first.
+        raise
 
 
 def _remote_sha256(serial: str, remote_path: str) -> str:
@@ -916,12 +987,9 @@ def push_ota(
             if rc != 0:
                 raise RuntimeError(f"failed clearing old pending marker: {out}")
 
-            for local_file, remote_name, push_timeout in (
-                (image_path, "system.img", 600),
-                (manifest_path, "manifest.json", 60),
-                (sig_path, "manifest.sig", 60),
-            ):
-                adb_run(active_serial, "push", str(local_file), f"{stage_dir}/{remote_name}", timeout=push_timeout)
+            push_image(active_serial, image_path, f"{stage_dir}/system.img")
+            for local_file, remote_name in ((manifest_path, "manifest.json"), (sig_path, "manifest.sig")):
+                adb_run(active_serial, "push", str(local_file), f"{stage_dir}/{remote_name}", timeout=60)
 
             # Tighten permissions explicitly so Windows `adb push` never leaves
             # staged files world-writable (rejected by silvering-ota-apply).
@@ -972,8 +1040,9 @@ def push_ota(
                 except RuntimeError:
                     rc_reb, out_reb = adb_shell_rc(
                         active_serial,
-                        "if [ -x /system/xbin/su ]; then /system/xbin/su 0 setprop sys.powerctl reboot; "
-                        "else setprop sys.powerctl reboot; fi",
+                        # The Wi-Fi session serves no reboot: command and cannot use su. This is
+                        # what adbd itself does, and the shell user may set it.
+                        "setprop sys.powerctl reboot",
                         timeout=15,
                     )
                     if rc_reb != 0:
@@ -1045,6 +1114,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_push.add_argument("--build-id", default=None, help="Explicit build_id override")
     p_push.add_argument("--identity", type=Path, default=wifi_adb.IDENTITY, help="Wi-Fi ADB identity directory")
 
+    p_prepare = sub.add_parser("prepare", help="Create the staging folder once over USB, before the first Wi-Fi push")
+    p_prepare.add_argument("--serial", required=True, help="USB ADB serial of the Mirror")
+
     p_status = sub.add_parser("status", help="Read staged/last OTA status from a device")
     conn_status = p_status.add_mutually_exclusive_group(required=True)
     conn_status.add_argument("--ip", type=wifi_adb.private_ip, help="Private Wi-Fi IPv4 address of the Mirror")
@@ -1081,6 +1153,11 @@ def main(argv: list[str] | None = None) -> int:
                     sort_keys=True,
                 )
             )
+            return 0
+
+        if args.command == "prepare":
+            ensure_stage_dir(args.serial, DEFAULT_STAGE_DIR)
+            print(f"{DEFAULT_STAGE_DIR} is ready for Wi-Fi updates")
             return 0
 
         if args.command == "push":
