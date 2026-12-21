@@ -171,11 +171,13 @@ At boot it sets `selinux_enforcing` to `0` and synchronously runs
 `/system/bin/silvering-ota-apply` via `call_usermodehelper` before the Android
 framework starts.
 
-`/system` stays mounted read-only (`ro`) during normal operation, `su` is
-reached only over enrolled mutual-TLS [`tools/wifi_adb.py`](../tools/wifi_adb.py)
-(TCP `:8792`) or authorized USB ADB, and nothing opens raw `:5555` TCP ADB or
-any `/data/local/rootd/cmd` dropbox. Implemented and awaiting hardware
-verification on the project's unit.
+`/system` stays mounted read-only (`ro`) during normal operation, and nothing
+opens raw `:5555` TCP ADB or any `/data/local/rootd/cmd` dropbox. `su` works
+only over authorized USB ADB, and only to change user: `adbd` leaves its shell
+no capability except `SETUID` and `SETGID`, so uid 0 there cannot override file
+permissions. Use the owner's uid instead, such as `su 1000` for `system` files.
+The private Wi-Fi session ([`tools/wifi_adb.py`](../tools/wifi_adb.py)) has no
+capabilities at all, so `su` fails there.
 
 ## Wireless `system.img` updates (`tools/wifi_ota.py`)
 
@@ -186,7 +188,11 @@ statically into `/system/bin/silvering-ota-apply`, embedding the host's
 SHA-256) at build time. Future `system.img` updates can then be signed and
 staged over enrolled Wi-Fi ADB without a USB cable:
 
+The staging folder is made once over USB and then stays in `userdata`. Repeat
+`prepare` after a wipe:
+
 ```sh
+python tools/wifi_ota.py prepare --serial DEVICE_SERIAL
 python tools/wifi_ota.py sign --image system.img --unit-json unit.json --keys-dir ~/silvering/keys --out-dir out/
 python tools/wifi_ota.py push --ip MIRROR_IP --image system.img --unit-json unit.json --keys-dir ~/silvering/keys --reboot
 python tools/wifi_ota.py status --ip MIRROR_IP
@@ -199,7 +205,8 @@ the unit, and only then atomically writes `/data/silvering-ota/pending`. On
 the next early boot, `silvering-ota-apply` verifies the RSA-2048 PKCS#1 v1.5
 SHA-256 signature, kernel release (`uname -r`), partition size, and sparse
 image SHA-256 before touching the block device; it then re-execs from `/dev`
-RAM, unmounts `/system`, streams the sparse image while explicitly zero-filling
+RAM, unmounts `/system`, clears the read-only flag Android's `fs_mgr` sets on
+its block device, streams the sparse image while explicitly zero-filling
 `DONT_CARE` chunks, verifies the full readback SHA-256 against `raw_sha256`,
 removes `pending` and `system.img`, records `last-result.txt`, and reboots.
 

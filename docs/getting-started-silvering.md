@@ -812,12 +812,17 @@ Silvering with `SILVERING_ENABLE_ROOT=1` (see
 the image includes the opt-in GPL-2.0 kernel module
 (`/system/lib/modules/adsprpc.ko`) and `/system/bin/silvering-ota-apply`,
 compiled with your build host's `releasekey` RSA-2048 public key embedded.
-`/system` stays mounted read-only, `su` is gated behind enrolled mutual-TLS
-`wifi_adb.py` (`:8792`), and no raw `:5555` TCP ADB or command dropbox is
-opened.
+`/system` stays mounted read-only, `su` works only over USB, and no raw `:5555`
+TCP ADB or command dropbox is opened.
 
-Once private Wi-Fi debugging is enrolled, future `system.img` updates can be
-pushed without a USB cable:
+Enroll private Wi-Fi debugging, then make the staging folder once over USB
+(again after a wipe):
+
+```powershell
+python tools\wifi_ota.py prepare --serial DEVICE_SERIAL
+```
+
+After that, `system.img` updates need no USB cable:
 
 ```powershell
 python tools\wifi_ota.py push --ip MIRROR_IP --image system.img --unit-json unit.json --keys-dir PATH_TO_KEYS --reboot
