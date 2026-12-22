@@ -1231,19 +1231,19 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
         )
         self.assertEqual(compile_res.returncode, 0, compile_res.stderr)
 
-        # Production binary MUST reject test-only flags.
-        bad_flag = self._run_applier(
-            "--pubkey-modulus", str(self.modulus_file), binary=prod_bin
-        )
-        self.assertEqual(bad_flag.returncode, 2)
-        bad_kernel_flag = self._run_applier(
-            "--fake-kernel", "x", binary=prod_bin
-        )
-        self.assertEqual(bad_kernel_flag.returncode, 2)
-        bad_selftest_flag = self._run_applier(
-            "--selftest-early-boot", binary=prod_bin
-        )
-        self.assertEqual(bad_selftest_flag.returncode, 2)
+        # Production binary MUST reject test-only flags. --no-reboot also skips
+        # unmounting the target, so it must never reach a real device.
+        for flags in (
+            ("--no-reboot",),
+            ("--pubkey-modulus", str(self.modulus_file)),
+            ("--fake-kernel", "x"),
+            ("--selftest-early-boot",),
+        ):
+            refused = subprocess.run(
+                [str(prod_bin), *flags], capture_output=True, text=True, check=False, timeout=30
+            )
+            self.assertEqual(refused.returncode, 2, flags)
+            self.assertIn(f"unknown argument: {flags[0]}", refused.stderr)
 
         # Production binary supports --sha256 cleanly without test mode.
         prod_sha = subprocess.run(
@@ -1258,23 +1258,6 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
             wifi_ota.parse_sha256sum_output(prod_sha.stdout),
             hashlib.sha256(self.sparse_bytes).hexdigest(),
         )
-
-        # Re-sign manifest for host's real uname().release and prove production binary succeeds!
-        real_kernel = platform.uname().release
-        unit_json = self.tmp / "unit_real.json"
-        unit_json.write_text(
-            json.dumps({"kernel_release": real_kernel, "build_id": "silvering-prod-build"}),
-            encoding="utf-8",
-        )
-        wifi_ota.sign_ota(self.img_path, unit_json, self.keys, self.stage_dir)
-        (self.stage_dir / "pending").write_text("silvering-prod-build\n", encoding="utf-8")
-
-        prod_res = self._run_applier(binary=prod_bin)
-        self.assertEqual(prod_res.returncode, 0, prod_res.stderr)
-        self.assertEqual(self.target_path.read_bytes(), self.expected_raw)
-        result_text = (self.stage_dir / "last-result.txt").read_text(encoding="utf-8")
-        self.assertIn("status=ok", result_text)
-        self.assertIn("build_id=silvering-prod-build", result_text)
 
     def test_early_boot_selftest_zombie_and_proc_holders(self):
         fake_proc = self.tmp / "fake_proc"

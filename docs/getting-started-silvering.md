@@ -17,9 +17,7 @@ a camera daemon the owner built privately; stage 6), a cold boot with the
 cable out, and private Wi-Fi debugging. Not yet proven on a unit:
 
 - stage 13's ten-minute heat watch with a film playing;
-- audio;
-- the backlight sleep fix (stage 6) and opt-in wireless `system.img` OTA
-  (both implemented and awaiting hardware verification on the project's unit).
+- audio.
 
 The guide stays a draft until an owner outside the project has followed it.
 
@@ -352,8 +350,8 @@ wrong time; they catch up once the time is right.
 10 of 255 and left the backlight enable line on in sleep. Silvering now
 sets `config_screenBrightnessSettingMinimum` to `0` via its framework overlay
 and keeps the unit's own `lights.msm8916.so` HAL (`board-hal`) for `gpio1000`
-backlight switching; this fix is implemented and awaiting hardware
-verification on the project's unit.
+backlight switching. On the project's unit (2026-12-21) sleep reaches 0 with
+the enable line off, and waking restores both.
 
 **The camera.** Among the unread files is `mm-qcamera-daemon`, so Silvering
 has no camera and Mirror Home's motion sleep cannot see anyone (the display
@@ -836,8 +834,8 @@ partition, re-execs from `/dev` RAM, unmounts `/system`, zero-fills
 reboots. **Single-slot limitation:** healthy future OS updates need no USB
 cable, but a broken OS image that prevents boot or Wi-Fi still requires USB
 `fastboot flash system` recovery ([If it does not start](#if-it-does-not-start)).
-Opt-in root and wireless `system.img` OTA are implemented and awaiting hardware
-verification on the project's unit.
+Proven on the project's unit on 2026-12-21, where an update takes about seven
+minutes, most of it with the display off or on the boot logo.
 
 ## 14. Set the Mirror up again
 

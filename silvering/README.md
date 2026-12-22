@@ -146,8 +146,7 @@ glowing in sleep on early Silvering images. Two pieces fix this:
   `lib64/hw/lights.msm8916.so` under the `board-hal` category so the board's
   backlight enable GPIO (`gpio1000`) switches off in sleep.
 
-This fix is implemented and awaiting hardware verification on the project's
-unit.
+Proven on the project's unit on 2026-12-21.
 
 ## Opt-in persistent root (`SILVERING_ENABLE_ROOT=1`)
 
@@ -212,8 +211,8 @@ removes `pending` and `system.img`, records `last-result.txt`, and reboots.
 
 **Single-slot limitation:** the board has only one `system` partition. Healthy
 future OS updates need no USB cable, but a broken OS image that prevents boot
-or Wi-Fi still requires USB `fastboot flash system` recovery. Implemented and
-awaiting hardware verification on the project's unit.
+or Wi-Fi still requires USB `fastboot flash system` recovery. Proven on the
+project's unit on 2026-12-21, with two updates in a row.
 
 ## Private additions
 

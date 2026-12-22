@@ -911,7 +911,7 @@ def _wait_for_reconnect(
     identity: Path,
     stage_dir: str,
     old_boot_id: str,
-    timeout_seconds: int = 240,
+    timeout_seconds: int = 480,
 ) -> dict[str, object]:
     if not old_boot_id or not old_boot_id.strip():
         raise ValueError("old_boot_id must be a non-empty string")
@@ -955,7 +955,7 @@ def push_ota(
     kernel_release: str | None = None,
     build_id: str | None = None,
     identity: Path = wifi_adb.IDENTITY,
-    reconnect_timeout: int = 240,
+    reconnect_timeout: int = 480,
 ) -> dict[str, object]:
     if stage_only and reboot:
         raise ValueError("--stage-only and --reboot are mutually exclusive")
