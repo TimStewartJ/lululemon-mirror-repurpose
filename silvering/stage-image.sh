@@ -39,6 +39,38 @@ rm -f "$stage/system/lib/hw/keystore.qcom.so" "$stage/system/lib64/hw/keystore.q
 # A MIRROR has no cellular service. The phone app (TeleService) expects Qualcomm's extphone service, which the
 # image lacks, and crashes in a loop that keeps the system busy; leave it out.
 rm -rf "$stage/system/priv-app/TeleService"
+
+# Opt-in root & signed early-boot system.img OTA helper (SILVERING_ENABLE_ROOT=1).
+# Default builds (0) keep SELinux enforcing and include neither the module nor the applier.
+if [ "${SILVERING_ENABLE_ROOT:-0}" = "1" ]; then
+    [ -f /optin-root/adsprpc.ko ] || { echo "SILVERING_ENABLE_ROOT=1 requires /optin-root/adsprpc.ko" >&2; exit 1; }
+    [ ! -e "$stage/system/lib/modules/adsprpc.ko" ] || {
+        echo "refusing to overwrite an existing /system/lib/modules/adsprpc.ko" >&2; exit 1; }
+    [ -f "$stage/system/bin/silvering-ota-apply" ] || {
+        echo "SILVERING_ENABLE_ROOT=1 requires /system/bin/silvering-ota-apply in built /system" >&2; exit 1; }
+    mkdir -p "$stage/system/lib/modules"
+    cp /optin-root/adsprpc.ko "$stage/system/lib/modules/adsprpc.ko"
+    chmod 0644 "$stage/system/lib/modules/adsprpc.ko"
+    if [ -f "$stage/system/etc/init.qcom.post_boot.sh" ] &&
+            ! grep -q 'silvering_root' "$stage/system/etc/init.qcom.post_boot.sh"; then
+        cat >> "$stage/system/etc/init.qcom.post_boot.sh" <<'EOF'
+
+# Silvering opt-in root fallback loader (if init.target.rc did not insmod adsprpc.ko)
+if [ -f /system/lib/modules/adsprpc.ko ] && ! grep -q '^silvering_root ' /proc/modules 2>/dev/null; then
+    insmod /system/lib/modules/adsprpc.ko
+fi
+EOF
+    fi
+else
+    [ ! -e "$stage/system/bin/silvering-ota-apply" ] || {
+        echo "SILVERING_ENABLE_ROOT=0 must not include /system/bin/silvering-ota-apply" >&2; exit 1; }
+    if [ -f "$stage/system/lib/modules/adsprpc.ko" ] &&
+            { grep -qa 'silvering_root' "$stage/system/lib/modules/adsprpc.ko" ||
+              grep -qa 'Silvering opt-in' "$stage/system/lib/modules/adsprpc.ko"; }; then
+        echo "SILVERING_ENABLE_ROOT=0 must not include Silvering opt-in /system/lib/modules/adsprpc.ko" >&2
+        exit 1
+    fi
+fi
 # Every app must verify as Android 6 verifies it (ApkSigners.java), none may
 # carry one of AOSP's public keys, and the platform key must be the host's own
 # (build.sh passes its folder as SILVERING_KEYS).

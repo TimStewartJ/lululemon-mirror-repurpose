@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Allow the backlight to reach 0 so Mirror Home's sleep fade turns the panel dark
+         instead of clamping at AOSP's default floor of 10/255. Matches factory framework-res.apk. -->
+    <integer name="config_screenBrightnessSettingMinimum">0</integer>
+</resources>

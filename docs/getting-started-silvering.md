@@ -19,9 +19,7 @@ cable out, and private Wi-Fi debugging. Not yet proven on a unit:
 - stage 13's ten-minute heat watch with a film playing;
 - audio.
 
-Known issue: the backlight stays at 10 of 255 while the display sleeps
-(stage 6). The guide stays a draft until an owner outside the project has
-followed it.
+The guide stays a draft until an owner outside the project has followed it.
 
 Silvering is this project's rebuilt Android 6.0.1 for MIRROR units, with
 Mirror Home as HOME and the OTA supervisor built in
@@ -348,9 +346,12 @@ time over Wi-Fi; on the project's unit, with network time reachable, that
 took about a minute. Until then Mirror Home's schedules may act at the
 wrong time; they catch up once the time is right.
 
-**The backlight in sleep.** Sleep draws the glass black, but the backlight
-stays at 10 of 255: Silvering does not carry the factory's zero-minimum
-backlight or its board-specific backlight switching. A fix is pending.
+**The backlight in sleep.** Earlier Silvering images clamped brightness at
+10 of 255 and left the backlight enable line on in sleep. Silvering now
+sets `config_screenBrightnessSettingMinimum` to `0` via its framework overlay
+and keeps the unit's own `lights.msm8916.so` HAL (`board-hal`) for `gpio1000`
+backlight switching. On the project's unit (2026-12-21) sleep reaches 0 with
+the enable line off, and waking restores both.
 
 **The camera.** Among the unread files is `mm-qcamera-daemon`, so Silvering
 has no camera and Mirror Home's motion sleep cannot see anyone (the display
@@ -800,6 +801,43 @@ To change computers or replace a lost key, revoke and enroll over USB again.
 After a wipe or revocation move the old `silvering-wifi` folder aside; never
 accept a changed device certificate over the network. If Android cannot read
 its saved keys, or the build lacks this component, access fails closed.
+
+### Wireless `system.img` updates (opt-in)
+
+Optional and **off by default** (`SILVERING_ENABLE_ROOT=0`). If you build
+Silvering with `SILVERING_ENABLE_ROOT=1` (see
+[silvering/README.md](../silvering/README.md#opt-in-persistent-root-silvering_enable_root1)),
+the image includes the opt-in GPL-2.0 kernel module
+(`/system/lib/modules/adsprpc.ko`) and `/system/bin/silvering-ota-apply`,
+compiled with your build host's `releasekey` RSA-2048 public key embedded.
+`/system` stays mounted read-only, `su` works only over USB, and no raw `:5555`
+TCP ADB or command dropbox is opened.
+
+Enroll private Wi-Fi debugging, then make the staging folder once over USB
+(again after a wipe):
+
+```powershell
+python tools\wifi_ota.py prepare --serial DEVICE_SERIAL
+```
+
+After that, `system.img` updates need no USB cable:
+
+```powershell
+python tools\wifi_ota.py push --ip MIRROR_IP --image system.img --unit-json unit.json --keys-dir PATH_TO_KEYS --reboot
+python tools\wifi_ota.py status --ip MIRROR_IP
+```
+
+`silvering-ota-apply` verifies the RSA-2048 PKCS#1 v1.5 SHA-256 signature,
+running kernel release, and sparse image SHA-256 before touching the `system`
+partition, re-execs from `/dev` RAM, unmounts `/system`, zero-fills
+`DONT_CARE` chunks, verifies the full readback SHA-256, cleans up, and
+reboots. **Keep the power on while an update installs:** losing it during the
+about two minutes of writing can leave the unit unable to start until you flash
+it over USB. **Single-slot limitation:** healthy future OS updates need no USB
+cable, but a broken OS image that prevents boot or Wi-Fi still requires USB
+`fastboot flash system` recovery ([If it does not start](#if-it-does-not-start)).
+Proven on the project's unit on 2026-12-21, where an update takes about seven
+minutes, most of it with the display off or on the boot logo.
 
 ## 14. Set the Mirror up again
 

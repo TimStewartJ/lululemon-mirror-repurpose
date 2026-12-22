@@ -4,3 +4,15 @@ Copyright 2026 Mirror Repurpose contributors
 The optional compatibility tooling implements the file-layout behavior
 described by CVE-2017-13156 and Android's December 2017 security fix. It does
 not include or redistribute proprietary MIRROR software.
+
+Silvering builds from Qualcomm's public CodeLinaro/CAF LA.BR.1.2.7-01010-8x16.0
+Android 6.0.1 sources combined at build time with files extracted from the
+owner's own unit. No Qualcomm or MIRROR proprietary binaries are hosted here.
+
+The opt-in Linux kernel module sources under `silvering/opt-in/root/`
+(`SILVERING_ENABLE_ROOT=1`, disabled by default) link against Linux 3.10
+`EXPORT_SYMBOL_GPL` kernel symbols and are licensed separately under the GNU
+General Public License, version 2 only (`silvering/opt-in/root/LICENSE`). They
+are built on the owner's host as standalone loadable kernel modules and are not
+linked with Apache-2.0 userland binaries.
+
