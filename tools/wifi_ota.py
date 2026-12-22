@@ -403,11 +403,13 @@ def extract_manifest_metadata(
             # The image's own modules decide which kernel it needs. The device checks only
             # the signed claim, so a wrong one would pass there and break Wi-Fi.
             image_kernel = _extract_kernel_release_from_fs(fs)
-            if image_kernel and resolved_kernel and resolved_kernel != image_kernel:
+            if not image_kernel:
+                raise ValueError("system.img has no readable Wi-Fi module, so its kernel cannot be checked")
+            if resolved_kernel and resolved_kernel != image_kernel:
                 raise ValueError(
                     f"system.img is for kernel {image_kernel}, not {resolved_kernel}"
                 )
-            resolved_kernel = resolved_kernel or image_kernel
+            resolved_kernel = image_kernel
             if not resolved_build:
                 resolved_build = _extract_build_id_from_fs(fs)
             image_platform_sha = _extract_framework_cert_from_fs(fs)

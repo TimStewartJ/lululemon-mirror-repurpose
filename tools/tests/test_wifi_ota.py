@@ -417,6 +417,11 @@ class WifiOtaHostTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "is for kernel 3.10.49-g52cbf28"):
                     wifi_ota.sign_ota(img, unit_json, keys, self.tmp / "out", kernel_release=override)
 
+        # Nor is a claim trusted for an image whose Wi-Fi module cannot be read.
+        with mock.patch.object(wifi_ota, "_extract_kernel_release_from_fs", return_value=None), \
+             self.assertRaisesRegex(ValueError, "no readable Wi-Fi module"):
+            wifi_ota.sign_ota(img, unit_json, keys, self.tmp / "out", kernel_release="3.10.49-g52cbf28")
+
     def test_sign_creates_deterministic_manifest_and_valid_signature(self):
         keys = self.tmp / "keys"
         generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
