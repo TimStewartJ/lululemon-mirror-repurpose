@@ -171,12 +171,22 @@ At boot it sets `selinux_enforcing` to `0` and synchronously runs
 framework starts.
 
 `/system` stays mounted read-only (`ro`) during normal operation, and nothing
-opens raw `:5555` TCP ADB or any `/data/local/rootd/cmd` dropbox. `su` works
-only over authorized USB ADB, and only to change user: `adbd` leaves its shell
-no capability except `SETUID` and `SETGID`, so uid 0 there cannot override file
-permissions. Use the owner's uid instead, such as `su 1000` for `system` files.
-The private Wi-Fi session ([`tools/wifi_adb.py`](../tools/wifi_adb.py)) has no
-capabilities at all, so `su` fails there.
+opens raw `:5555` TCP ADB or any `/data/local/rootd/cmd` dropbox.
+
+`su` gives full root in the private Wi-Fi session
+([`tools/wifi_adb.py`](../tools/wifi_adb.py)). Android strips every app, and all
+that it starts, of the right to gain capabilities, so the module also starts
+[`silvering-sessiond`](opt-in/session/silvering_sessiond.c), a small root daemon
+that opens the session for the app. It has no network access, takes no commands,
+answers only the shell user, and starts only `silvering-session`, which still
+runs as the shell user until you type `su`. **Whoever holds the enrolled
+computer's Wi-Fi debugging keys can therefore replace the system without
+`SILVERING_KEYS`.** Remove an enrollment with `wifi_adb.py revoke`. Proven on the
+project's unit on 2026-12-21.
+
+Over USB ADB `su` only changes user: `adbd` leaves its shell no capability except
+`SETUID` and `SETGID`, so uid 0 there cannot override file permissions. Use the
+owner's uid instead, such as `su 1000` for `system` files.
 
 ## Wireless `system.img` updates (`tools/wifi_ota.py`)
 
@@ -187,8 +197,8 @@ statically into `/system/bin/silvering-ota-apply`, embedding the host's
 SHA-256) at build time. Future `system.img` updates can then be signed and
 staged over enrolled Wi-Fi ADB without a USB cable:
 
-The staging folder is made once over USB and then stays in `userdata`. Repeat
-`prepare` after a wipe:
+`push` makes the staging folder itself where `su` works over Wi-Fi. On an earlier
+opt-in image, make it once over USB with `prepare`; it stays in `userdata`:
 
 ```sh
 python tools/wifi_ota.py prepare --serial DEVICE_SERIAL

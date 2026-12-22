@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Silvering: `su` gives full root in the private Wi-Fi debugging session of
+  `SILVERING_ENABLE_ROOT=1` images. A small root daemon, `silvering-sessiond`,
+  opens the session, because Android strips apps and all that they start of the
+  right to gain capabilities. Default images are unchanged. Proven on the
+  project's unit on 2026-12-21.
+
 - Silvering: backlight sleep fix, opt-in persistent root
   (`SILVERING_ENABLE_ROOT=1`), and signed early-boot wireless `system.img`
   OTA (`tools/wifi_ota.py`), all proven on the project's unit on
@@ -17,7 +23,7 @@
     (`silvering_root.c`, `build_module.py`, `extract_abi.py`, `LICENSE`),
     installed at `/system/lib/modules/adsprpc.ko` with an
     `init.qcom.post_boot.sh` fallback. Keeps `/system` mounted `ro` by
-    default, allows `su` only over USB, and opens
+    default, and opens
     no raw `:5555` TCP ADB or `/data/local/rootd/cmd` dropbox.
   - **Signed wireless `system.img` OTA:** static
     `silvering/opt-in/ota/silvering_ota_apply.c` (embedding

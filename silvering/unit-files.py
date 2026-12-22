@@ -47,8 +47,8 @@ SKIP_SUFFIXES = (".apk", ".jar", ".odex", ".oat", ".art", ".vdex", ".dex")
 SKIP_FILES = {
     "build.prop", "recovery-from-boot.p", "bin/install-recovery.sh",
     "etc/recovery-resource.dat",
-    # Silvering opt-in OTA applier is only installed by SILVERING_ENABLE_ROOT=1 builds.
-    "bin/silvering-ota-apply",
+    # Silvering's opt-in helpers are only installed by SILVERING_ENABLE_ROOT=1 builds.
+    "bin/silvering-ota-apply", "bin/silvering-sessiond",
     # TrustZone-backed keymaster and gatekeeper need qseecomd, which the unit would not give up; Android's
     # software ones stand in (stage-image.sh).
     "vendor/lib64/hw/keystore.msm8916.so", "vendor/lib64/hw/gatekeeper.msm8916.so",

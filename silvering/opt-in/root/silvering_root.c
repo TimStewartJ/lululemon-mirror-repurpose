@@ -9,20 +9,24 @@
  * What this module does at boot (loaded via init's `insmod /system/lib/modules/adsprpc.ko`
  * or fallback from init.qcom.post_boot.sh):
  *   1. Sets the kernel's `selinux_enforcing` variable to 0 (Permissive) so that
- *      authorized owner debugging over Silvering's mTLS wifi_adb (/system/xbin/su)
- *      has uid 0 access without opening raw TCP ADB or any root command dropbox.
+ *      authorized owner debugging over USB or Silvering's mTLS wifi_adb
+ *      (/system/xbin/su) has uid 0 access without opening raw TCP ADB or any root command dropbox.
  *   2. Synchronously invokes `/system/bin/silvering-ota-apply` with kernel
  *      capabilities via `call_usermodehelper(..., UMH_WAIT_PROC)` before Android's
  *      framework starts. On normal boots (no `/data/silvering-ota/pending`), that
  *      helper exits 0 in milliseconds; when a signed, verified update is staged,
  *      it copies itself to tmpfs RAM, writes the update, verifies the partition
  *      hash, and reboots cleanly.
+ *   3. Starts `/system/bin/silvering-sessiond`, which opens the private Wi-Fi debugging
+ *      session with a full capability bounding set so that su works in it. Anything that
+ *      Android starts has lost those capabilities for good.
  *
  * `/system` is intentionally kept mounted read-only during normal operation.
  */
 
 #include "silvering_abi.h"
 
+#define UMH_WAIT_EXEC 1
 #define UMH_WAIT_PROC 2
 
 extern int printk(const char *fmt, ...);
@@ -45,9 +49,11 @@ int init_module(void)
     static char arg2[] = "/data/silvering-ota";
     static char arg3[] = "--target";
     static char arg4[] = "/dev/block/bootdevice/by-name/system";
+    static char session[] = "/system/bin/silvering-sessiond";
     static char env0[] = "HOME=/";
     static char env1[] = "PATH=/sbin:/system/sbin:/system/bin:/system/xbin";
     char *argv[] = { path, arg1, arg2, arg3, arg4, (char *)0 };
+    char *session_argv[] = { session, (char *)0 };
     char *envp[] = { env0, env1, (char *)0 };
     int rc;
 
@@ -62,6 +68,12 @@ int init_module(void)
     rc = call_usermodehelper(path, argv, envp, UMH_WAIT_PROC);
     if (rc != 0) {
         printk("\0014silvering_root: ota helper exited with %d\n", rc);
+    }
+
+    /* Wait only for the exec: this one keeps running. */
+    rc = call_usermodehelper(session, session_argv, envp, UMH_WAIT_EXEC);
+    if (rc != 0) {
+        printk("\0014silvering_root: session helper did not start: %d\n", rc);
     }
 
     return 0;
