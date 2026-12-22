@@ -181,7 +181,8 @@ that opens the session for the app. It has no network access, takes no commands,
 answers only the shell user, and starts only `silvering-session`, which still
 runs as the shell user until you type `su`. **Whoever holds the enrolled
 computer's Wi-Fi debugging keys can therefore replace the system without
-`SILVERING_KEYS`.** Remove an enrollment with `wifi_adb.py revoke`.
+`SILVERING_KEYS`.** Remove an enrollment with `wifi_adb.py revoke`. Proven on the
+project's unit on 2026-12-21.
 
 Over USB ADB `su` only changes user: `adbd` leaves its shell no capability except
 `SETUID` and `SETGID`, so uid 0 there cannot override file permissions. Use the

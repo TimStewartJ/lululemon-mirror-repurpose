@@ -5,7 +5,8 @@
 - Silvering: `su` gives full root in the private Wi-Fi debugging session of
   `SILVERING_ENABLE_ROOT=1` images. A small root daemon, `silvering-sessiond`,
   opens the session, because Android strips apps and all that they start of the
-  right to gain capabilities. Default images are unchanged.
+  right to gain capabilities. Default images are unchanged. Proven on the
+  project's unit on 2026-12-21.
 
 - Silvering: backlight sleep fix, opt-in persistent root
   (`SILVERING_ENABLE_ROOT=1`), and signed early-boot wireless `system.img`
