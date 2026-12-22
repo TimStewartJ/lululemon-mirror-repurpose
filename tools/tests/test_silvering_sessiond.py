@@ -27,6 +27,7 @@ class SessiondTest(unittest.TestCase):
 
     def start(self, script, uid=None):
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tmp.chmod(0o755)  # As root, the program runs as the shell user.
         program = tmp / "session"
         program.write_text("#!/bin/sh\n" + script, encoding="utf-8")
         program.chmod(0o755)
@@ -97,6 +98,24 @@ class SessiondTest(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("a finished session still counts: " + self.read_log())
+
+    def test_kills_a_stalled_session_when_the_client_leaves(self):
+        # It reads nothing, so the end of its input would never stop it.
+        self.start('echo $$; exec sleep 600\n')
+        client = self.connect()
+        pid = int(client.recv(32))
+        client.close()
+        for _ in range(100):
+            if not pathlib.Path(f"/proc/{pid}").exists():
+                return
+            time.sleep(0.05)
+        self.fail("the session outlived its client")
+
+    def test_client_sees_the_end_of_a_session_whose_child_lives_on(self):
+        self.start("sleep 5 &\necho done\n")
+        started = time.monotonic()
+        self.assertEqual(self.read_all(self.connect()), b"done\n")
+        self.assertLess(time.monotonic() - started, 4)
 
     def test_production_build_takes_no_arguments_and_needs_root(self):
         binary = self.build / "production"

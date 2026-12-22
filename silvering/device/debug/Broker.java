@@ -155,8 +155,8 @@ public final class Broker extends Service {
                     public InputStream input() throws IOException { return socket.getInputStream(); }
                     public OutputStream output() throws IOException { return socket.getOutputStream(); }
                     public void end() {
-                        // Closing alone does not wake a blocked read. The process ends itself when
-                        // its input ends.
+                        // Closing alone does not wake a blocked read here. The helper kills the
+                        // process when the connection ends.
                         try {
                             socket.shutdownInput();
                             socket.shutdownOutput();
@@ -212,15 +212,18 @@ public final class Broker extends Service {
                 int seconds = fromHost.readUnsignedShort();
                 if (seconds < 5 || seconds > 900) throw new IOException("Invalid lifetime");
                 byte[] key = Enrollment.trustedKey(keyPin);
-                final InputStream output;
-                final OutputStream input;
+                // Starting it may block, so end() must not have to wait for that.
+                Worker started = startWorker();
                 synchronized (this) {
-                    if (peer.isClosed() || SystemClock.elapsedRealtime() >= deadline) return;
+                    if (peer.isClosed() || SystemClock.elapsedRealtime() >= deadline) {
+                        started.end();
+                        return;
+                    }
                     deadline = SystemClock.elapsedRealtime() + seconds * 1000L;
-                    worker = startWorker();
-                    output = worker.input();
-                    input = worker.output();
+                    worker = started;
                 }
+                final InputStream output = started.input();
+                OutputStream input = started.output();
                 input.write(key);
                 input.flush();
                 toHost.write(1);

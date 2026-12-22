@@ -10,7 +10,8 @@
  * It has no network access and takes no input: a connection from the shell user to a root-owned
  * local socket starts one fixed program with that connection as its input and output. The app has
  * by then authenticated the enrolled computer (Broker.java), and the session checks its ADB key
- * and ends itself after 15 minutes (session.cpp).
+ * and ends itself after 15 minutes (session.cpp). When the app closes the connection, this daemon
+ * kills the session.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -19,6 +20,8 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,9 +42,15 @@ static const char *socket_path = "/dev/socket/silvering-sessiond";
 static const char *session_path = "/system/bin/silvering-session";
 static uid_t client_uid = SHELL_ID;
 
+static struct session {
+    pid_t pid; /* 0 when free. */
+    int conn;
+    bool killed;
+} sessions[MAX_SESSIONS];
+
 /* The groups Android 6's adbd gives its shell: input, log, adb, sdcard_rw, sdcard_r,
- * net_bt_admin, net_bt, inet, net_bw_stats. */
-static const gid_t shell_groups[] = {1004, 1007, 1011, 1015, 1028, 3001, 3002, 3003, 3006};
+ * net_bt_admin, net_bt, inet, net_bw_stats; and media_rw (1023), which the app has. */
+static const gid_t shell_groups[] = {1004, 1007, 1011, 1015, 1023, 1028, 3001, 3002, 3003, 3006};
 
 static bool write_file(const char *path, const char *value) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
@@ -74,10 +83,12 @@ static char **client_environment(pid_t pid) {
     return env;
 }
 
-static void run_session(int conn, char **env) {
+static void run_session(int conn, char **env, const sigset_t *mask) {
     char *const argv[] = {(char *)session_path, NULL};
     int sink = open("/dev/null", O_RDWR | O_CLOEXEC);
     if (sink < 0 || dup2(conn, 0) < 0 || dup2(conn, 1) < 0) _exit(126);
+    signal(SIGCHLD, SIG_DFL);
+    sigprocmask(SIG_SETMASK, mask, NULL);
     setsid();
     umask(022);
     (void)write_file("/proc/self/oom_score_adj", "0");
@@ -119,13 +130,52 @@ static int listen_socket(void) {
 #else
         chown(socket_path, 0, SHELL_ID) != 0 ||
 #endif
-        chmod(socket_path, 0660) != 0 || listen(fd, 4) != 0) {
+        chmod(socket_path, 0660) != 0 || listen(fd, 8) != 0) {
         int err = errno;
         close(fd);
         errno = err;
         return -1;
     }
     return fd;
+}
+
+static void child_ended(int sig) {
+    (void)sig; /* Only interrupts ppoll. */
+}
+
+static void accept_client(int server, const sigset_t *session_mask) {
+    int conn = accept4(server, NULL, NULL, SOCK_CLOEXEC);
+    if (conn < 0) {
+        if (errno != EINTR && errno != ECONNABORTED && errno != EAGAIN) {
+            fprintf(stderr, "<3>silvering-sessiond: accept: %s\n", strerror(errno));
+            sleep(1);
+        }
+        return;
+    }
+    struct session *free_slot = NULL;
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        if (sessions[i].pid <= 0) free_slot = &sessions[i];
+    }
+    struct ucred peer;
+    socklen_t len = sizeof(peer);
+    if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != client_uid) {
+        fprintf(stderr, "<4>silvering-sessiond: refused a client that is not the shell user\n");
+    } else if (free_slot == NULL) {
+        fprintf(stderr, "<4>silvering-sessiond: refused, %d sessions are open\n", MAX_SESSIONS);
+    } else {
+        char **env = client_environment(peer.pid);
+        pid_t pid = fork();
+        if (pid == 0) run_session(conn, env, session_mask);
+        if (pid > 0) {
+            free_slot->pid = pid;
+            free_slot->conn = conn;
+            free_slot->killed = false;
+            fprintf(stderr, "<6>silvering-sessiond: session %d\n", (int)pid);
+            return;
+        }
+        fprintf(stderr, "<3>silvering-sessiond: fork: %s\n", strerror(errno));
+    }
+    close(conn);
 }
 
 int main(int argc, char **argv) {
@@ -160,35 +210,48 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "<6>silvering-sessiond: ready\n");
 
-    int running = 0;
+    /* SIGCHLD is let in only while waiting, so that no exit is missed between the checks. */
+    sigset_t waiting, blocked;
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = child_ended;
+    sigaction(SIGCHLD, &action, NULL);
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &blocked, &waiting);
+    sigdelset(&waiting, SIGCHLD);
+
     for (;;) {
-        int conn = accept4(server, NULL, NULL, SOCK_CLOEXEC);
-        if (conn < 0) {
-            if (errno != EINTR && errno != ECONNABORTED) {
-                fprintf(stderr, "<3>silvering-sessiond: accept: %s\n", strerror(errno));
-                sleep(1);
-            }
+        /* No events are asked of the sessions: a hang-up is always reported. */
+        struct pollfd fds[1 + MAX_SESSIONS];
+        fds[0].fd = server;
+        fds[0].events = POLLIN;
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            fds[1 + i].fd = sessions[i].pid > 0 && !sessions[i].killed ? sessions[i].conn : -1;
+            fds[1 + i].events = 0;
+        }
+        for (int i = 0; i <= MAX_SESSIONS; i++) fds[i].revents = 0;
+        if (ppoll(fds, 1 + MAX_SESSIONS, NULL, &waiting) < 0 && errno != EINTR) {
+            fprintf(stderr, "<3>silvering-sessiond: poll: %s\n", strerror(errno));
+            sleep(1);
             continue;
         }
-        while (running > 0 && waitpid(-1, NULL, WNOHANG) > 0) running--;
 
-        struct ucred peer;
-        socklen_t len = sizeof(peer);
-        if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != client_uid) {
-            fprintf(stderr, "<4>silvering-sessiond: refused a client that is not the shell user\n");
-        } else if (running >= MAX_SESSIONS) {
-            fprintf(stderr, "<4>silvering-sessiond: refused, %d sessions are open\n", running);
-        } else {
-            char **env = client_environment(peer.pid);
-            pid_t pid = fork();
-            if (pid == 0) run_session(conn, env);
-            if (pid > 0) {
-                running++;
-                fprintf(stderr, "<6>silvering-sessiond: session %d\n", (int)pid);
-            } else {
-                fprintf(stderr, "<3>silvering-sessiond: fork: %s\n", strerror(errno));
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            struct session *one = &sessions[i];
+            if (one->pid <= 0) continue;
+            /* The app closed the connection (the computer left, time ran out, or the enrollment
+             * was revoked) or died. A stalled session would not notice by itself. */
+            if ((fds[1 + i].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+                kill(one->pid, SIGKILL);
+                one->killed = true;
+            }
+            if (waitpid(one->pid, NULL, WNOHANG) != 0) {
+                shutdown(one->conn, SHUT_RDWR); /* Tell the app, whoever else holds it open. */
+                close(one->conn);
+                one->pid = 0;
             }
         }
-        close(conn);
+        if ((fds[0].revents & POLLIN) != 0) accept_client(server, &waiting);
     }
 }
