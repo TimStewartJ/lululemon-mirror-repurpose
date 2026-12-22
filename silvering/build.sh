@@ -14,8 +14,9 @@
 #                   a file listing the approved paths (the image is made only
 #                   if they are exactly those), or 1 for a test image
 #   SILVERING_ENABLE_ROOT  set to 1 to include the opt-in GPL-2.0 kernel module
-#                   (adsprpc.ko) and signed early-boot wireless system.img OTA
-#                   applier (silvering-ota-apply). Default 0 (SELinux enforcing).
+#                   (adsprpc.ko), the signed early-boot wireless system.img OTA
+#                   applier (silvering-ota-apply) and the helper that makes su
+#                   work over Wi-Fi debugging (silvering-sessiond). Default 0 (SELinux enforcing).
 #   SILVERING_KEYS  the host's signing keys for silvering-* targets (default
 #                   $SILVERING_ROOT/keys; made on the first build). Keep a
 #                   backup: a unit's next system image must carry the same
@@ -142,8 +143,10 @@ case "$enable_root" in
 esac
 rm -rf "$product/opt-in"
 if [ "$enable_root" = "1" ]; then
-    mkdir -p "$product/opt-in/ota"
-    rsync -a --delete "$here/opt-in/ota/" "$product/opt-in/ota/"
+    for part in ota session; do
+        mkdir -p "$product/opt-in/$part"
+        rsync -a --delete "$here/opt-in/$part/" "$product/opt-in/$part/"
+    done
 fi
 rm -rf "$product/apps/prebuilt"
 mkdir -p "$product/apps/prebuilt"

@@ -46,8 +46,10 @@ if [ "${SILVERING_ENABLE_ROOT:-0}" = "1" ]; then
     [ -f /optin-root/adsprpc.ko ] || { echo "SILVERING_ENABLE_ROOT=1 requires /optin-root/adsprpc.ko" >&2; exit 1; }
     [ ! -e "$stage/system/lib/modules/adsprpc.ko" ] || {
         echo "refusing to overwrite an existing /system/lib/modules/adsprpc.ko" >&2; exit 1; }
-    [ -f "$stage/system/bin/silvering-ota-apply" ] || {
-        echo "SILVERING_ENABLE_ROOT=1 requires /system/bin/silvering-ota-apply in built /system" >&2; exit 1; }
+    for helper in silvering-ota-apply silvering-sessiond; do
+        [ -f "$stage/system/bin/$helper" ] || {
+            echo "SILVERING_ENABLE_ROOT=1 requires /system/bin/$helper in built /system" >&2; exit 1; }
+    done
     mkdir -p "$stage/system/lib/modules"
     cp /optin-root/adsprpc.ko "$stage/system/lib/modules/adsprpc.ko"
     chmod 0644 "$stage/system/lib/modules/adsprpc.ko"
@@ -62,8 +64,10 @@ fi
 EOF
     fi
 else
-    [ ! -e "$stage/system/bin/silvering-ota-apply" ] || {
-        echo "SILVERING_ENABLE_ROOT=0 must not include /system/bin/silvering-ota-apply" >&2; exit 1; }
+    for helper in silvering-ota-apply silvering-sessiond; do
+        [ ! -e "$stage/system/bin/$helper" ] || {
+            echo "SILVERING_ENABLE_ROOT=0 must not include /system/bin/$helper" >&2; exit 1; }
+    done
     if [ -f "$stage/system/lib/modules/adsprpc.ko" ] &&
             { grep -qa 'silvering_root' "$stage/system/lib/modules/adsprpc.ko" ||
               grep -qa 'Silvering opt-in' "$stage/system/lib/modules/adsprpc.ko"; }; then

@@ -805,8 +805,8 @@ def ensure_stage_dir(serial: str, stage_dir: str) -> None:
         # bounding set to SETUID/SETGID, so `su 0` has no CAP_DAC_OVERRIDE or CAP_CHOWN
         # and cannot write there. Create stage_dir as its owner, system (1000), with
         # group shell (2000) so adb push can write; it is never world-accessible.
-        # A Wi-Fi ADB session has an empty bounding set, so su always fails there and
-        # this step needs USB once (the `prepare` command).
+        # On images without silvering-sessiond a Wi-Fi ADB session has an empty bounding
+        # set, so su fails there and this step needs USB once (the `prepare` command).
         su_cmd = (
             f"/system/xbin/su 1000,2000 sh -c "
             f"{shlex.quote(f'mkdir -p {quoted_dir} && chgrp shell {quoted_dir} && chmod 0770 {quoted_dir}')}"
@@ -814,8 +814,8 @@ def ensure_stage_dir(serial: str, stage_dir: str) -> None:
         rc, out = adb_shell_rc(serial, su_cmd)
     if rc != 0:
         raise RuntimeError(
-            f"cannot create stage directory {stage_dir}: {out}. Over Wi-Fi this is expected until it "
-            f"exists: connect USB once and run `wifi_ota.py prepare --serial DEVICE_SERIAL`"
+            f"cannot create stage directory {stage_dir}: {out}. Over Wi-Fi an image without "
+            f"silvering-sessiond cannot make it: connect USB once and run `wifi_ota.py prepare --serial DEVICE_SERIAL`"
         )
 
 
@@ -1066,8 +1066,8 @@ def push_ota(
                 except RuntimeError:
                     rc_reb, out_reb = adb_shell_rc(
                         active_serial,
-                        # The Wi-Fi session serves no reboot: command and cannot use su. This is
-                        # what adbd itself does, and the shell user may set it.
+                        # The Wi-Fi session serves no reboot: command. This is what adbd itself
+                        # does, and the shell user may set it.
                         "setprop sys.powerctl reboot",
                         timeout=15,
                     )

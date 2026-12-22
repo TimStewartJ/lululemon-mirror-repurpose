@@ -6,11 +6,14 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.DataInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -28,6 +31,7 @@ import javax.net.ssl.SSLSocket;
 
 public final class Broker extends Service {
     private static final String TAG = "SilveringDebug";
+    private static final File SESSIOND = new File("/dev/socket/silvering-sessiond");
     private Thread listener;
 
     public static final class Boot extends BroadcastReceiver {
@@ -129,12 +133,58 @@ public final class Broker extends Service {
         }
     }
 
+    /** The debugging process, and the streams to talk to it. */
+    private interface Worker {
+        InputStream input() throws IOException;
+        OutputStream output() throws IOException;
+        void end();
+    }
+
+    /**
+     * Images built with SILVERING_ENABLE_ROOT=1 have a root helper that starts the session, so
+     * that su works in it (silvering-sessiond). Any other image starts it from this app.
+     */
+    private static Worker startWorker() throws IOException {
+        if (SESSIOND.exists()) {
+            final LocalSocket socket = new LocalSocket();
+            try {
+                socket.connect(new LocalSocketAddress(SESSIOND.getPath(),
+                        LocalSocketAddress.Namespace.FILESYSTEM));
+                if (socket.getPeerCredentials().getUid() != 0) throw new IOException("Not root's helper");
+                return new Worker() {
+                    public InputStream input() throws IOException { return socket.getInputStream(); }
+                    public OutputStream output() throws IOException { return socket.getOutputStream(); }
+                    public void end() {
+                        // Closing alone does not wake a blocked read. The process ends itself when
+                        // its input ends.
+                        try {
+                            socket.shutdownInput();
+                            socket.shutdownOutput();
+                        } catch (IOException e) {
+                            Log.i(TAG, "Session had ended");
+                        }
+                        try { socket.close(); } catch (IOException e) { Log.w(TAG, "Close failed", e); }
+                    }
+                };
+            } catch (IOException e) {
+                socket.close();
+                Log.w(TAG, "Root helper unavailable; su will not work in this session", e);
+            }
+        }
+        final Process process = new ProcessBuilder("/system/bin/silvering-session").start();
+        return new Worker() {
+            public InputStream input() { return process.getInputStream(); }
+            public OutputStream output() { return process.getOutputStream(); }
+            public void end() { process.destroy(); }
+        };
+    }
+
     private static final class Session extends Thread {
         final Socket peer;
         final SSLContext tls;
         final String keyPin;
         volatile long deadline = SystemClock.elapsedRealtime() + 10000;
-        private Process worker;
+        private Worker worker;
 
         Session(Socket peer, SSLContext tls, String keyPin) {
             this.peer = peer;
@@ -144,7 +194,8 @@ public final class Broker extends Service {
 
         synchronized void end() {
             try { peer.close(); } catch (IOException e) { Log.w(TAG, "Close failed", e); }
-            if (worker != null) worker.destroy();
+            if (worker != null) worker.end();
+            worker = null;
         }
 
         @Override public void run() {
@@ -161,18 +212,21 @@ public final class Broker extends Service {
                 int seconds = fromHost.readUnsignedShort();
                 if (seconds < 5 || seconds > 900) throw new IOException("Invalid lifetime");
                 byte[] key = Enrollment.trustedKey(keyPin);
+                final InputStream output;
+                final OutputStream input;
                 synchronized (this) {
                     if (peer.isClosed() || SystemClock.elapsedRealtime() >= deadline) return;
                     deadline = SystemClock.elapsedRealtime() + seconds * 1000L;
-                    worker = new ProcessBuilder("/system/bin/silvering-session").start();
+                    worker = startWorker();
+                    output = worker.input();
+                    input = worker.output();
                 }
-                OutputStream input = worker.getOutputStream();
                 input.write(key);
                 input.flush();
                 toHost.write(1);
                 toHost.flush();
                 new Thread(new Runnable() {
-                    public void run() { relay(worker.getInputStream(), toHost); }
+                    public void run() { relay(output, toHost); }
                 }).start();
                 relay(fromHost, input);
             } catch (IOException | GeneralSecurityException e) {

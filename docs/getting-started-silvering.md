@@ -810,11 +810,12 @@ Silvering with `SILVERING_ENABLE_ROOT=1` (see
 the image includes the opt-in GPL-2.0 kernel module
 (`/system/lib/modules/adsprpc.ko`) and `/system/bin/silvering-ota-apply`,
 compiled with your build host's `releasekey` RSA-2048 public key embedded.
-`/system` stays mounted read-only, `su` works only over USB, and no raw `:5555`
-TCP ADB or command dropbox is opened.
+`/system` stays mounted read-only, and no raw `:5555` TCP ADB or command dropbox
+is opened. `su` gives full root in the private Wi-Fi session, so whoever holds
+this computer's Wi-Fi debugging keys can change anything on the unit.
 
-Enroll private Wi-Fi debugging, then make the staging folder once over USB
-(again after a wipe):
+Enroll private Wi-Fi debugging. If the unit runs an earlier opt-in image without
+`/system/bin/silvering-sessiond`, make the staging folder once over USB:
 
 ```powershell
 python tools\wifi_ota.py prepare --serial DEVICE_SERIAL

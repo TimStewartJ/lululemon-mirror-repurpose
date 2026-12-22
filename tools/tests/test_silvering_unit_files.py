@@ -325,6 +325,7 @@ class UnitFilesTest(unittest.TestCase):
                     unit={
                         **MODULES,
                         "bin/silvering-ota-apply": (b"\x7fELFota-applier", 0o755, 0, 0),
+                        "bin/silvering-sessiond": (b"\x7fELFsessiond", 0o755, 0, 0),
                         "lib/modules/adsprpc.ko": (marker, 0o644, 0, 0),
                         "bin/qmuxd": b"daemon",
                     },
@@ -336,7 +337,7 @@ class UnitFilesTest(unittest.TestCase):
                 self.assertNotIn("lib/modules/adsprpc.ko", taken)
                 self.assertEqual(taken, ["bin/qmuxd", "lib/modules/pronto/pronto_wlan.ko"])
                 summary = json.loads((out / "unit.json").read_text())
-                self.assertEqual(summary["counts"]["skipped"], 2)
+                self.assertEqual(summary["counts"]["skipped"], 3)
                 self.assertEqual(
                     summary["byReason"]["kernel-module"],
                     ["lib/modules/pronto/pronto_wlan.ko"],

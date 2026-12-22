@@ -15,10 +15,11 @@ DEVICE_PACKAGE_OVERLAYS := device/mirror/silvering/overlay $(DEVICE_PACKAGE_OVER
 
 PRODUCT_PACKAGES += MirrorHome MirrorUpdater SilveringDebug ssr_setup rmt_storage
 
-# Opt-in persistent root and signed early-boot wireless system.img OTA applier.
+# Opt-in persistent root (silvering-sessiond makes su work over private Wi-Fi debugging) and
+# signed early-boot wireless system.img OTA applier.
 # Disabled by default (SILVERING_ENABLE_ROOT=0) so standard builds keep SELinux enforcing.
 ifeq ($(SILVERING_ENABLE_ROOT),1)
-PRODUCT_PACKAGES += silvering-ota-apply
+PRODUCT_PACKAGES += silvering-ota-apply silvering-sessiond
 endif
 
 # An owner's own additions that cannot be published (for example a camera daemon built from vendor
