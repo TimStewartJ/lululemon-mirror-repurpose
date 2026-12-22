@@ -67,6 +67,7 @@ static const uint8_t SILVERING_OTA_PUBKEY_MODULUS[256] = { 0 };
 #define MAX_MANIFEST_BYTES (64U * 1024U)
 #define IO_BUF_SIZE (256U * 1024U)
 #define MAX_SPARSE_BLK_SZ (64U * 1024U * 1024U)
+#define MAX_APPLY_ATTEMPTS 3
 
 /* Android sparse format constants */
 #define SPARSE_HEADER_MAGIC 0xED26FF3AU
@@ -551,10 +552,64 @@ static bool write_result_file(const char *stage_dir, const char *content) {
     return true;
 }
 
+/* Durably count this attempt BEFORE anything is written to the target. If the stage
+ * folder cannot be written, `pending` could not be removed afterwards either, and the
+ * update would repeat on every boot; refusing here lets the unit boot normally. The
+ * limit covers storage that fails only later. An interrupted write may still retry. */
+static bool count_attempt(const char *stage_dir, char *err_buf, size_t err_cap) {
+    char path[PATH_MAX];
+    if (!path_join(path, sizeof(path), stage_dir, "attempts")) {
+        snprintf(err_buf, err_cap, "attempts path too long");
+        return false;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        snprintf(err_buf, err_cap, "cannot record the attempt: %s", strerror(errno));
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        snprintf(err_buf, err_cap, "attempts is not a regular file");
+        close(fd);
+        return false;
+    }
+    if (st.st_size >= MAX_APPLY_ATTEMPTS) {
+        snprintf(err_buf, err_cap, "gave up after %d attempts", MAX_APPLY_ATTEMPTS);
+        close(fd);
+        return false;
+    }
+    bool ok = write_all_fd(fd, (const uint8_t *)"x", 1) && fsync(fd) == 0;
+    int io_err = errno;
+    if (close(fd) != 0 && ok) {
+        io_err = errno;
+        ok = false;
+    }
+    int dir_fd = ok ? open(stage_dir, O_RDONLY | O_CLOEXEC) : -1;
+    if (ok && (dir_fd < 0 || fsync(dir_fd) != 0)) {
+        io_err = errno;
+        ok = false;
+    }
+    if (dir_fd >= 0) {
+        close(dir_fd);
+    }
+    if (!ok) {
+        snprintf(err_buf, err_cap, "cannot record the attempt: %s", strerror(io_err));
+    }
+    return ok;
+}
+
+static void clear_attempts(const char *stage_dir) {
+    char path[PATH_MAX];
+    if (path_join(path, sizeof(path), stage_dir, "attempts")) {
+        unlink(path);
+    }
+}
+
 static void record_failure(const char *stage_dir, const char *code, const char *detail, uint64_t start_ms) {
     char pending_path[PATH_MAX];
-    if (path_join(pending_path, sizeof(pending_path), stage_dir, "pending")) {
-        unlink(pending_path);
+    if (path_join(pending_path, sizeof(pending_path), stage_dir, "pending") &&
+        (unlink(pending_path) == 0 || errno == ENOENT)) {
+        clear_attempts(stage_dir);
     }
     uint64_t elapsed = monotonic_ms() - start_ms;
     char msg[1024];
@@ -2358,6 +2413,14 @@ int main(int argc, char **argv) {
                        "system.img must not be world-writable", start_ms);
         return 1;
     }
+    /* The ADB shell staged this file. Take it over before hashing it, so that the
+     * bytes verified below are the bytes written later. */
+    if (!no_reboot && (fchown(src_fd, 0, 0) != 0 || fchmod(src_fd, 0600) != 0)) {
+        snprintf(err_buf, sizeof(err_buf), "cannot take over system.img: %s", strerror(errno));
+        close(src_fd);
+        record_failure(stage_dir, "insecure_image_perms", err_buf, start_ms);
+        return 1;
+    }
 #endif
 
     sparse_header shdr;
@@ -2372,6 +2435,12 @@ int main(int argc, char **argv) {
                  shdr.file_hdr_sz, strerror(errno));
         close(src_fd);
         record_failure(stage_dir, "sparse_precheck_failed", err_buf, start_ms);
+        return 1;
+    }
+
+    if (!count_attempt(stage_dir, err_buf, sizeof(err_buf))) {
+        close(src_fd);
+        record_failure(stage_dir, "attempt_refused", err_buf, start_ms);
         return 1;
     }
 
@@ -2507,7 +2576,14 @@ int main(int argc, char **argv) {
     close(target_fd);
 
     /* 10. Clean up pending + system.img, write last-result.txt, sync, and reboot. */
-    unlink(pending_path);
+    bool disarmed = unlink(pending_path) == 0 || errno == ENOENT;
+    if (disarmed) {
+        clear_attempts(stage_dir);
+    } else {
+        /* Keep the count: the next boot must not repeat this without limit. */
+        fprintf(stderr, "silvering-ota-apply: warning: cannot remove %s: %s\n",
+                pending_path, strerror(errno));
+    }
     unlink(image_path);
 
     uint64_t elapsed_ms = monotonic_ms() - start_ms;
@@ -2527,7 +2603,9 @@ int main(int argc, char **argv) {
     if (!no_reboot) {
 #ifdef __linux__
         (void)reboot(RB_AUTOBOOT);
+        fprintf(stderr, "silvering-ota-apply: reboot failed: %s\n", strerror(errno));
+        return 1;
 #endif
     }
-    return 0;
+    return disarmed ? 0 : 1;
 }

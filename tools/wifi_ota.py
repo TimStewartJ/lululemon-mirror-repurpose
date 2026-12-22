@@ -54,6 +54,10 @@ CHUNK_FILL = 0xCAC2
 CHUNK_DONT_CARE = 0xCAC3
 CHUNK_CRC32 = 0xCAC4
 IO_CHUNK = 256 * 1024
+# The device applier refuses larger blocks; the size bound stops a malformed header from
+# making the hashing below run without end.
+MAX_SPARSE_BLOCK = 64 << 20
+MAX_RAW_BYTES = 8 << 30
 RSA2048_SIG_BYTES = 256
 MAX_FRAMEWORK_RES_BYTES = 128 << 20
 RC_MARKER = "__SILVERING_RC="
@@ -118,7 +122,7 @@ def inspect_sparse_image(image_path: Path) -> SparseInfo:
             raise ValueError(f"unsupported sparse major version: {major}")
         if file_hdr_sz < 28 or chunk_hdr_sz < 12:
             raise ValueError(f"invalid sparse header sizes ({file_hdr_sz}, {chunk_hdr_sz})")
-        if blk_sz == 0 or (blk_sz % 4) != 0:
+        if blk_sz == 0 or (blk_sz % 4) != 0 or blk_sz > MAX_SPARSE_BLOCK:
             raise ValueError(f"invalid sparse block size: {blk_sz}")
         if total_blks == 0 or total_chunks == 0:
             raise ValueError(f"empty sparse image (blocks={total_blks}, chunks={total_chunks})")
@@ -126,6 +130,8 @@ def inspect_sparse_image(image_path: Path) -> SparseInfo:
         raw_size = total_blks * blk_sz
         if (raw_size % 4096) != 0:
             raise ValueError(f"expanded raw_size {raw_size} is not a multiple of 4096")
+        if raw_size > MAX_RAW_BYTES:
+            raise ValueError(f"expanded raw_size {raw_size} is larger than any supported system partition")
 
         if file_hdr_sz > 28:
             _read_exact(stream, file_hdr_sz - 28, sparse_hash)
@@ -394,8 +400,14 @@ def extract_manifest_metadata(
             fs = None
 
         if fs is not None:
-            if not resolved_kernel:
-                resolved_kernel = _extract_kernel_release_from_fs(fs)
+            # The image's own modules decide which kernel it needs. The device checks only
+            # the signed claim, so a wrong one would pass there and break Wi-Fi.
+            image_kernel = _extract_kernel_release_from_fs(fs)
+            if image_kernel and resolved_kernel and resolved_kernel != image_kernel:
+                raise ValueError(
+                    f"system.img is for kernel {image_kernel}, not {resolved_kernel}"
+                )
+            resolved_kernel = resolved_kernel or image_kernel
             if not resolved_build:
                 resolved_build = _extract_build_id_from_fs(fs)
             image_platform_sha = _extract_framework_cert_from_fs(fs)
@@ -990,9 +1002,14 @@ def push_ota(
             )
             preflight_device(active_serial, manifest, sparse.sparse_size, stage_dir)
 
-            rc, out = adb_shell_rc(active_serial, f"rm -f {qdir}/pending {qdir}/pending.tmp")
+            # The last result goes too: a leftover "ok" for the same image must never pass
+            # for the result of this update.
+            rc, out = adb_shell_rc(
+                active_serial,
+                f"rm -f {qdir}/pending {qdir}/pending.tmp {qdir}/attempts {qdir}/last-result.txt",
+            )
             if rc != 0:
-                raise RuntimeError(f"failed clearing old pending marker: {out}")
+                raise RuntimeError(f"failed clearing the previous update's state: {out}")
 
             push_image(active_serial, image_path, f"{stage_dir}/system.img")
             for local_file, remote_name in ((manifest_path, "manifest.json"), (sig_path, "manifest.sig")):

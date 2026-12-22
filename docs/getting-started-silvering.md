@@ -831,7 +831,9 @@ python tools\wifi_ota.py status --ip MIRROR_IP
 running kernel release, and sparse image SHA-256 before touching the `system`
 partition, re-execs from `/dev` RAM, unmounts `/system`, zero-fills
 `DONT_CARE` chunks, verifies the full readback SHA-256, cleans up, and
-reboots. **Single-slot limitation:** healthy future OS updates need no USB
+reboots. **Keep the power on while an update installs:** losing it during the
+about two minutes of writing can leave the unit unable to start until you flash
+it over USB. **Single-slot limitation:** healthy future OS updates need no USB
 cable, but a broken OS image that prevents boot or Wi-Fi still requires USB
 `fastboot flash system` recovery ([If it does not start](#if-it-does-not-start)).
 Proven on the project's unit on 2026-12-21, where an update takes about seven

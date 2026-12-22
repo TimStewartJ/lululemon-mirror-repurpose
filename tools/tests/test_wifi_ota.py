@@ -388,6 +388,35 @@ class WifiOtaHostTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "exceeds total_blks"):
                     wifi_ota.inspect_sparse_image(img_path)
 
+    def test_sparse_inspection_rejects_huge_expansion_before_hashing(self):
+        for blk_sz, total in ((64 << 20, 0xFFFFFFFF), (128 << 20, 1)):
+            with self.subTest(blk_sz=blk_sz):
+                img = self.tmp / "huge.img"
+                img.write_bytes(
+                    struct.pack("<IHHHHIIII", wifi_ota.SPARSE_MAGIC, 1, 0, 28, 12, blk_sz, total, 1, 0)
+                    + struct.pack("<HHII", wifi_ota.CHUNK_DONT_CARE, 0, total, 12)
+                )
+                with self.assertRaisesRegex(ValueError, "larger than any|invalid sparse block size"):
+                    wifi_ota.inspect_sparse_image(img)
+
+    def test_sign_rejects_kernel_claim_that_the_image_contradicts(self):
+        keys = self.tmp / "keys"
+        generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
+        plat_pk8, plat_cert = generate_rsa_keypair(keys, "platform", bits=2048, der_pk8=True)
+        sparse_bytes, _, _ = make_ext4_sparse_system_img(
+            kernel_release="3.10.49-g52cbf28",
+            build_prop=b"ro.build.version.incremental=x\n",
+            framework_res_apk=make_signed_apk(plat_pk8, plat_cert, self.tmp),
+        )
+        img = self.tmp / "system.img"
+        img.write_bytes(sparse_bytes)
+        unit_json = self.tmp / "unit.json"
+        for unit, override in (({"kernel_release": "3.10.49-other"}, None), ({}, "3.10.49-other")):
+            with self.subTest(unit=unit, override=override):
+                unit_json.write_text(json.dumps(unit), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "is for kernel 3.10.49-g52cbf28"):
+                    wifi_ota.sign_ota(img, unit_json, keys, self.tmp / "out", kernel_release=override)
+
     def test_sign_creates_deterministic_manifest_and_valid_signature(self):
         keys = self.tmp / "keys"
         generate_rsa_keypair(keys, "releasekey", bits=2048, der_pk8=True)
@@ -713,7 +742,11 @@ class WifiOtaHostTest(unittest.TestCase):
                 for cmd in shell_log
             )
         )
-        self.assertTrue(any("pending.tmp" in cmd and "mv " in cmd for cmd in shell_log))
+        armed = next(i for i, cmd in enumerate(shell_log) if "pending.tmp" in cmd and "mv " in cmd)
+        # A leftover "ok" must be gone before arming, or it could pass for this update's result.
+        cleared = next(i for i, cmd in enumerate(shell_log)
+                       if cmd.startswith("rm -f") and "/last-result.txt" in cmd and "/attempts" in cmd)
+        self.assertLess(cleared, armed)
 
     def test_push_aborts_before_pending_if_remote_hash_mismatches(self):
         img_path, _, _ = self._build_fixture_sparse()
@@ -1187,6 +1220,36 @@ class SilveringOtaApplyCBinaryTest(unittest.TestCase):
         result_text = (self.stage_dir / "last-result.txt").read_text(encoding="utf-8")
         self.assertIn("status=error", result_text)
         self.assertIn("error=target_too_small", result_text)
+
+    def test_repeated_attempts_stop_before_writing(self):
+        attempts = self.stage_dir / "attempts"
+        args = ("--pubkey-modulus", str(self.modulus_file), "--fake-kernel", self.kernel_release)
+
+        # Three attempts already counted: give up, disarm and leave the target alone.
+        (self.stage_dir / "pending").write_text("x\n", encoding="utf-8")
+        attempts.write_bytes(b"xxx")
+        res = self._run_applier(*args)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self.target_path.read_bytes(), self.dirty_bytes)
+        self.assertFalse((self.stage_dir / "pending").exists())
+        self.assertFalse(attempts.exists())
+        self.assertIn("error=attempt_refused", (self.stage_dir / "last-result.txt").read_text(encoding="utf-8"))
+
+        # The attempt cannot be recorded (as when /data is read-only): nothing is written.
+        (self.stage_dir / "pending").write_text("x\n", encoding="utf-8")
+        attempts.mkdir()
+        res = self._run_applier(*args)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self.target_path.read_bytes(), self.dirty_bytes)
+        attempts.rmdir()
+
+        # An interrupted earlier attempt may still finish, and clears the count.
+        (self.stage_dir / "pending").write_text("x\n", encoding="utf-8")
+        attempts.write_bytes(b"xx")
+        res = self._run_applier(*args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.target_path.read_bytes(), self.expected_raw)
+        self.assertFalse(attempts.exists())
 
     def test_platform_cert_mismatch_fails_without_touching_target(self):
         (self.stage_dir / "pending").write_text("silvering-m3-e2e\n", encoding="utf-8")

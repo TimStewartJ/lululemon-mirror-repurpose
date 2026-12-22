@@ -209,6 +209,10 @@ its block device, streams the sparse image while explicitly zero-filling
 `DONT_CARE` chunks, verifies the full readback SHA-256 against `raw_sha256`,
 removes `pending` and `system.img`, records `last-result.txt`, and reboots.
 
+**Keep the power on while an update installs.** After the restart the unit writes
+its only `system` partition for about two minutes, then restarts again. Losing
+power in that time can leave it unable to start until you flash it over USB.
+
 **Single-slot limitation:** the board has only one `system` partition. Healthy
 future OS updates need no USB cable, but a broken OS image that prevents boot
 or Wi-Fi still requires USB `fastboot flash system` recovery. Proven on the
