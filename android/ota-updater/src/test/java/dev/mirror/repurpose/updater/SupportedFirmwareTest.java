@@ -20,6 +20,13 @@ public final class SupportedFirmwareTest {
         // Signed with the build host's own keys.
         assertTrue(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:6.0.1/MMB29M/54b14ca1d2e3:userdebug/dev-keys"));
+        // Clean-source AOSP 6.0.1 (MMB29M) builds from lulu-mirror-software-only.
+        assertTrue(SupportedFirmware.supports(
+                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/builder10280100:userdebug/test-keys"));
+        assertTrue(SupportedFirmware.supports(
+                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/54b14ca1d2e3:userdebug/dev-keys"));
+        assertTrue(SupportedFirmware.supports(
+                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/1:user/release-keys"));
     }
 
     @Test
@@ -41,22 +48,30 @@ public final class SupportedFirmwareTest {
         assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8909:6.0.1/MMB29M/54b14ca1d2e3:userdebug/test-keys"));
         assertFalse(SupportedFirmware.supports(
+                "google/bullhead/bullhead:6.0.1/MMB29M/2431559:user/release-keys"));
+        assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:7.1.2/MMB29M/54b14ca1d2e3:userdebug/test-keys"));
         assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:6.0.1/LMY47V/54b14ca1d2e3:userdebug/test-keys"));
-        // A plain CAF build is not Silvering; neither is an eng build.
-        assertFalse(SupportedFirmware.supports(
-                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/builder10280100:userdebug/test-keys"));
+        // Eng builds are not accepted for either Silvering or recovered AOSP.
         assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:6.0.1/MMB29M/54b14ca1d2e3:eng/test-keys"));
+        assertFalse(SupportedFirmware.supports(
+                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/builder10280100:eng/test-keys"));
         // Nothing missing, nothing extra.
         assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:6.0.1/MMB29M/:userdebug/test-keys"));
+        assertFalse(SupportedFirmware.supports(
+                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/:userdebug/test-keys"));
+        assertFalse(SupportedFirmware.supports(
+                "Android/msm8916_64/msm8916_64:6.0.1/MMB29M"));
         assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:6.0.1/MMB29M/a/b:userdebug/test-keys"));
         assertFalse(SupportedFirmware.supports(
                 "mirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/test-keys\n"));
         assertFalse(SupportedFirmware.supports(
                 "xmirror/silvering/msm8916_64:6.0.1/MMB29M/1:userdebug/test-keys"));
+        assertFalse(SupportedFirmware.supports(
+                "xAndroid/msm8916_64/msm8916_64:6.0.1/MMB29M/1:userdebug/test-keys"));
     }
 }
