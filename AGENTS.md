@@ -16,29 +16,32 @@ Software that turns a discontinued lululemon MIRROR into a smart mirror:
   device report and board profile ([profiles](profiles/README.md)).
 - `tools/`: command-line tools for owners and for checks.
 
+## What kind of project this is
+
+A small hobby project for a discontinued product. Owners change hardware
+they own, on their home network. Installing apps, flashing `system`, using
+root on your own unit and reading its files are the normal work here. Keep
+the care in proportion: most mistakes cost a reinstall or a reflash.
+
 ## Acting on a real Mirror
 
-A real Mirror is someone's appliance. Read before you change, change only
-what you were asked to, and ask the owner before anything in the last column.
+Read what you like. When the owner asks for a change, do the whole of it,
+builds, installs and restarts included, without asking again at each step.
+Leave alone what they did not ask about: it is an appliance people use.
 
-| Reads only | Changes the Mirror for a moment | Changes the Mirror: ask first |
-|---|---|---|
-| `python tools/identify.py --json` (works unauthorized and in fastboot) | `python tools/validate.py mirror --exercise` (sleeps and wakes it, sets brightness, puts things back) | `tools/mirrorctl.py install-home`, `rollback-home` |
-| `python tools/identify.py --mirror CONFIG --json` (over Wi-Fi through Mirror Home) | | |
-| `python tools/mirrorctl.py status` | `python tools/journal.py copy` (saves a copy of Android's log on the Mirror) | `tools/mirrorctl.py install-helper`, `restore-helper` (privileged) |
-| `python tools/validate.py mirror` | | `tools/otactl.py provision`, `recover-token`, `deprovision`, `push`, `rollback`, `grant-permission`, `revoke-permission` |
-| `python tools/otactl.py status`, `permissions` | | anything with `adb install`, `adb shell pm`, `settings put`, `fastboot flash` or `fastboot erase` |
-| `python tools/journal.py`, `logs`, `save DIR` | | the REST API's `PUT`, `POST` and `DELETE`, except the board and moments when asked |
-| `python tools/install.py thermal`, `copy` (over Wi-Fi; writes only on this computer), `plan` (asks fastboot only `getvar`), `verify` | | `python tools/install.py flash` (writes `system` and `userdata`) |
-| `python tools/wifi_ota.py status` | | `python tools/wifi_ota.py push` (stages and applies `system.img`) |
+Three things need more care:
 
-`tools/mirrorctl.py backup` reads the unit and writes only on this computer.
-`tools/mirrorctl.py forward` sets up an ADB port forward and changes nothing
-on the unit. `--help` of `mirrorctl.py` and `otactl.py` marks every command
-"reads only", "this computer only" or "CHANGES THE UNIT". Never run a
-`fastboot` command other than `devices` and `getvar` without the owner's
-explicit word: only one profile (`msm8916-g52cbf28`) has an accepted image,
-and even on such a unit flashing needs the owner's go-ahead.
+- **Never write `boot`, `aboot` or `recovery`, or run `fastboot oem` or
+  `erase`.** The bootloader is locked, so a unit with a bad `boot` does not
+  start again without a vendor-signed image. `system` and `userdata` can
+  always be written again.
+- **Say so before you wipe `userdata`**, unless a wipe is what was asked
+  for: it takes the settings, pairings and films with it.
+- **Flash an image only on the kind of board it was built for.** The
+  installer checks this.
+
+`--help` of `tools/mirrorctl.py` and `tools/otactl.py` marks each command
+"reads only", "this computer only" or "CHANGES THE UNIT".
 
 ## Silvering
 
@@ -85,16 +88,22 @@ cannot read it.
 ## Changing the code
 
 - Keep Android 6 (API 23) working: the Mirror's WebView is Chromium 44.
-- Run `python tools/check.py` for every change, and
-  `python tools/check.py --emulator` for changes to Mirror Home, its API or
-  the dashboard ([validation](docs/validation.md)). The emulator keeps its
-  disks under `build/emulator` (about 2.5 GB) and refuses to start when that
-  drive is nearly full.
-- A signed release build must also pass the signed-build suite in
+- Test in proportion. Run the tests of what you touched while you work; CI
+  runs the whole gate on every pull request. Run `python tools/check.py`
+  yourself for a change that spans parts, and the emulator suite
+  (`python tools/validate.py emulator`, or `--only NAMES` for some of it)
+  for changes to Mirror Home, its API or the dashboard
+  ([validation](docs/validation.md)). Documentation needs neither. The
+  emulator keeps its disks under `build/emulator` (about 2.5 GB) and refuses
+  to start when that drive is nearly full.
+- A build to be published must also pass the signed-build suite in
   [validation](docs/validation.md): R8 has broken a release that the debug
-  build passed.
+  build passed. For a test build on the owner's Mirror, rehearse the update
+  (`validate.py emulator --upgrade-from`) and push it: the OTA supervisor
+  goes back by itself if the new build is not healthy.
 - Update the guide a person uses for what you changed, and `CHANGELOG.md`.
-- Never commit firmware, factory APKs, keys, `keystore.properties`, serial
-  numbers, pairing tokens, Wi-Fi names, or anything under `build/`.
-- Never commit Qualcomm vendor files. Silvering images are built from
-  files taken from the owner's own unit.
+- Keep secrets and personal details out of git: keys,
+  `keystore.properties`, tokens, serial numbers, Wi-Fi names.
+- Keep firmware, vendor files, images and `build/` out of git too. They are
+  large, and they are not ours to license. Talking about them, linking to
+  them and helping owners find them is fine.

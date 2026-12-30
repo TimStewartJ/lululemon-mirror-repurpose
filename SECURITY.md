@@ -1,6 +1,9 @@
 # Security policy
 
-This project is for hardware you own or are explicitly authorized to modify.
+This is a hobby project for a discontinued appliance on a home network. It aims
+to keep strangers out of your Mirror and to keep one bad message from stopping
+it. It does not aim to withstand someone who holds the unit or already
+controls your network.
 
 ## Secrets
 
@@ -13,7 +16,7 @@ Never commit:
 - background-video client and bootstrap tokens
 - Android release keystores and their passwords
 - device certificates or private keys
-- proprietary APKs, firmware, or partition dumps
+- factory APKs, firmware or partition dumps, which are not ours to license
 
 Local configuration belongs in ignored `.env`, `local.properties`,
 `keystore.properties`, or `.secrets/` paths.
@@ -90,15 +93,10 @@ TLS-capable current components.
 
 ## Reporting
 
-Report a vulnerability privately before publishing it, above all one that
-affects devices beyond the discontinued MIRROR hardware profile:
-
-1. If the repository's **Security** tab offers **Report a vulnerability**,
-   use it: only the maintainers see the report.
-2. Otherwise open a public issue titled "Security contact request" that says
-   only that you have something to report privately. Leave out what is
-   affected, how, and any proof; a maintainer will reply with a private way
-   to send it.
+If something can be exploited from outside the home network, use **Report a
+vulnerability** in the repository's **Security** tab; only the maintainers see
+it. For anything else, such as a crash that needs access to the same Wi-Fi, an
+ordinary issue or pull request is fine.
 
 Never put secrets from the list above, or a unit's serial number or
 network details, in a report.

@@ -2,13 +2,14 @@
 
 ## Principles
 
-- Support only hardware profiles that can be verified on-device.
-- Preserve a tested rollback path before adding privileged behavior.
-- Never commit proprietary firmware, APKs, credentials, device serials, or
-  pairing tokens.
-- Keep the normal HOME app useful without the optional system helper.
-- Prefer allowlisted capabilities over shell or arbitrary file APIs.
-- Maintain Android 6/API 23 runtime compatibility.
+This is a small hobby project, and imperfect contributions are welcome.
+
+- Say what you tested and on what. If you could not test on a Mirror, say so
+  and send it anyway.
+- Small pull requests get answered soonest.
+- Keep Android 6 (API 23) working.
+- Keep a way back for anything that changes the system.
+- Keep secrets, serial numbers, firmware and vendor files out of git.
 
 ## Reporting a board
 
@@ -29,7 +30,8 @@ Agents working in this repository: start with [AGENTS.md](AGENTS.md).
 
 ## Validation
 
-Run the complete local gate:
+CI runs the complete gate on every pull request, so running it yourself first is
+optional:
 
 ```powershell
 python tools/check.py
@@ -72,7 +74,7 @@ For a focused loop:
 python -m unittest discover -s tools\tests
 ```
 
-Hardware-affecting changes should also document:
+If you tried a change on a Mirror, these help whoever reads it:
 
 1. the exact device profile used,
 2. the pre-change state,

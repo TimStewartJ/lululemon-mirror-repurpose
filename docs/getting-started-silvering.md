@@ -5,8 +5,8 @@ first written to the project's own Mirror (profile `msm8916-g52cbf28`) on
 2026-12-11, and has run stably there since 2026-12-14. That
 [board profile](../profiles/README.md) is the only one with an accepted
 image, so only a unit that matches it gets past stage 2; every other unit
-stops there. Writing it still needs the owner's go-ahead. On another unit,
-check [Supported devices](supported-devices.md) first:
+stops there. On another unit, check
+[Supported devices](supported-devices.md) first:
 [Getting started](getting-started.md), which keeps the factory Android, fits
 only units on the factory firmware it names.
 
@@ -170,8 +170,9 @@ files, which an app may not read; stage 8 reads them over USB. Exit 3:
 
 The image needs the board's own files: Qualcomm's libraries, daemons and
 firmware, the kernel modules for its kernel, and its audio, Wi-Fi and input
-settings. The project never hosts them. They come from your unit, and they
-stay private: never commit, publish or share them. The board's firmware goes
+settings. They come from your unit, because another board's may not fit, and
+they are not in this repository. Keep them out of git; the copy may also hold
+details of your own unit, so look through it before you pass it on. The board's firmware goes
 into the image byte for byte as the unit has it: the video decoder's
 (`venus.*`), for one, is signed for the board.
 
