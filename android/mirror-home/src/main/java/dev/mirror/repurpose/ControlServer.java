@@ -1781,9 +1781,9 @@ public final class ControlServer extends NanoHTTPD {
                 body.optString("mimeType", null),
                 body.optString("title", null),
                 parseRequestHeaders(body.optJSONObject("headers")),
-                body.optDouble("time", 0),
-                body.has("volume") ? body.optDouble("volume", 1) : 1,
-                body.has("speed") ? body.optDouble("speed", 1) : 1);
+                InputValidator.playbackNumber(body, "time", 0),
+                InputValidator.playbackNumber(body, "volume", 1),
+                InputValidator.playbackNumber(body, "speed", 1));
         boolean accepted = media.play(request);
         return response(
                 accepted ? Response.Status.ACCEPTED : Response.Status.BAD_REQUEST,

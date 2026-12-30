@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import net from "node:net";
 import test from "node:test";
 import { writeWav } from "../src/wav.js";
 import { until } from "./fakes/clock.js";
@@ -32,6 +33,23 @@ test("an unknown route is 404 and a wrong method is 405", async (t) => {
   assert.equal((await call("POST", "/v1/health", { body: "{}" })).status, 405);
   assert.equal((await call("GET", "/v1/ask")).status, 405);
   assert.equal((await call("GET", "/v1/utterance")).status, 405);
+});
+
+test("an address that cannot be read is 400 without the secret, and the companion goes on", async (t) => {
+  const { call, running } = await startCompanion(t);
+  // Written by hand: fetch() would not send such an address.
+  const raw = (target) =>
+    new Promise((resolve, reject) => {
+      let answer = "";
+      const socket = net.connect(running.port, "127.0.0.1", () => socket.write(`GET ${target} HTTP/1.1\r\nHost: companion\r\n\r\n`));
+      socket.on("data", (chunk) => (answer += chunk));
+      socket.on("end", () => resolve(answer));
+      socket.on("error", reject);
+    });
+  for (const target of ["//", "//x:99999", "http://["]) {
+    assert.match(await raw(target), /^HTTP\/1\.1 400 /, target);
+  }
+  assert.equal((await call("GET", "/v1/health")).status, 200);
 });
 
 test("health reports every part from what is known, without asking anyone", async (t) => {
