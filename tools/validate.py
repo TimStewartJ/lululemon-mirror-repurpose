@@ -160,6 +160,8 @@ VOICE_WINDOW_SECONDS = 6
 VOICE_BRIGHTNESS_STEP = 40
 # Where the glass says what it heard: low, in the middle.
 VOICE_CAPTION_BOX = (0.2, 0.84, 0.8, 0.98)
+# How long the next request needs no name after an answer (VoiceInterpreter.FOLLOW_UP_MS).
+VOICE_FOLLOW_UP_SECONDS = 8
 # How long it says what it did (MainActivity.VOICE_CAPTION_MS), and fades.
 VOICE_CAPTION_SECONDS = 3
 # The caption's strokes light at least this much more of that box.
@@ -169,6 +171,8 @@ RECORD_AUDIO = "android.permission.RECORD_AUDIO"
 ASSISTANT_CLIP = "mirror-what-is-the-weather.wav"
 # The clip's silence before its first and after its last word, in samples.
 ASSISTANT_CLIP_SILENCE = (4_800, 6_400)
+# Where the name ends in it and the request begins.
+ASSISTANT_CLIP_NAME_END = 11_520
 # How long the suite looks for a line on the glass; the shortest stays 3.5 s.
 ASSISTANT_SHOWN_SECONDS = 12
 # A picture of a black screen at this size is a third of this.
@@ -2123,6 +2127,20 @@ def asleep(ctx: Context) -> bool:
     return ctx.api.expect("GET", "/api/v1/automation")["sleeping"]
 
 
+def light_is(ctx: Context, wanted: str, what: str, timeout: float = 5) -> None:
+    """Waits for the light that says when to talk to be in a state."""
+    seen: dict = {}
+
+    def reached() -> bool:
+        seen.update(voice_state(ctx)["light"])
+        return seen["state"] == wanted
+
+    try:
+        wait_for(what, reached, timeout=timeout, interval=0.05)
+    except CheckFailed:
+        raise CheckFailed(f"{what}: the light is {seen.get('state')}, not {wanted}") from None
+
+
 def check_voice_off(ctx: Context) -> None:
     state = voice_state(ctx)
     require(
@@ -2400,11 +2418,13 @@ def check_voice_wake_word(ctx: Context) -> None:
             raise CheckFailed("The glass did not show that the Mirror listens after its name") from None
         finally:
             (ctx.output / "voice-listening.png").write_bytes(screen_capture.to_png(frames[-1]))
+        light_is(ctx, "waiting", "After its name the light says to talk")
 
         # The name, a pause, then the command: two sentences to the recogniser.
         say(ctx, "mirror")
         say(ctx, "go to sleep")
         wait_for("a command that follows the name to be carried out", lambda: asleep(ctx), timeout=10)
+        light_is(ctx, "off", "With a command carried out the light goes out")
 
         say(ctx, "mirror brighter")
         wait_for("a dark Mirror to wake when spoken to", lambda: not asleep(ctx), timeout=10)
@@ -2435,6 +2455,8 @@ def check_voice_wake_word(ctx: Context) -> None:
 
         say(ctx, "mirror")
         time.sleep(VOICE_WINDOW_SECONDS + 1.5)
+        light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=0.5)
+        require("Listening" not in ctx.native_text(), "The glass says that the Mirror listens when it no longer does")
         say(ctx, "go to sleep")
         time.sleep(1)
         require(not asleep(ctx), "A command was carried out long after the Mirror's name")
@@ -2909,7 +2931,8 @@ def check_assistant_voice(ctx: Context) -> None:
             companion.script(
                 {"heard": "Add milk to the list", "reply": "Which list do you mean?", "listen": True},
                 {"heard": "The shopping list", "reply": "Milk is on the shopping list."},
-                {"heard": "Show me the list", "reply": "Here is what you still need."},
+                {"heard": "Show me the list", "reply": "Here is what you still need.", "listen": True},
+                {"heard": "Bread", "reply": "Bread it is.", "listen": True},
             )
             say(ctx, "mirror [unk] [unk] [unk] [unk]")
             wait_for("the companion to be asked", lambda: len(requests(companion)) == 1, timeout=10)
@@ -2919,14 +2942,29 @@ def check_assistant_voice(ctx: Context) -> None:
             on_glass(ctx, "Milk is on the shopping list.", "the companion's answer")
             say(ctx, "[unk] [unk]")
             time.sleep(1.5)
-            require(len(requests(companion)) == 2, "Talk after an answer was passed on to the companion")
+            require(
+                len(requests(companion)) == 2,
+                "Talk after an answer that ended the conversation was passed on to the companion",
+            )
 
-            # The name, a pause, then the request.
+            # The name, a pause, then the request. After its answer the Mirror goes on listening.
             say(ctx, "mirror")
             say(ctx, "[unk] [unk] [unk]")
             wait_for("a request that follows the name to reach the companion", lambda: len(requests(companion)) == 3, timeout=10)
+            on_glass(ctx, "Here is what you still need.", "the answer to a request after a pause")
+            light_is(ctx, "waiting", "After an answer the light says that no name is needed")
+            on_glass(ctx, "Talk now", "that it can be talked to")
+            say(ctx, "[unk]")
+            wait_for("a follow-up without the name to reach the companion", lambda: len(requests(companion)) == 4, timeout=10)
+            on_glass(ctx, "Bread it is.", "the answer to a follow-up")
+            light_is(ctx, "waiting", "After the next answer it listens again")
+            time.sleep(VOICE_FOLLOW_UP_SECONDS + 0.5)
+            light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=0.5)
+            say(ctx, "[unk] [unk]")
+            time.sleep(1.5)
+            require(len(requests(companion)) == 4, "Talk after the time for a follow-up was passed on to the companion")
             require(
-                texts(companion) == ["mirror [unk] [unk] [unk] [unk]", "[unk] [unk]", "[unk] [unk] [unk]"]
+                texts(companion) == ["mirror [unk] [unk] [unk] [unk]", "[unk] [unk]", "[unk] [unk] [unk]", "[unk]"]
                 and all(json.loads(request["body"].decode("utf-8"))["source"] == "test" for request in companion.sent("/v1/ask")),
                 f"The companion was asked {texts(companion)}",
             )
@@ -2934,12 +2972,12 @@ def check_assistant_voice(ctx: Context) -> None:
             # A request the recogniser was unsure of having been for the Mirror goes nowhere.
             say(ctx, "mirror [unk] [unk]", 0.5)
             time.sleep(1.5)
-            require(len(requests(companion)) == 3, "A sentence that may not have been for the Mirror was passed on")
+            require(len(requests(companion)) == 4, "A sentence that may not have been for the Mirror was passed on")
 
             # Spoken, the request arrives as the sound of it.
             wait_for(
                 "the answer to leave the glass",
-                lambda: "Here is what you still need." not in ctx.native_text(),
+                lambda: "Bread it is." not in ctx.native_text(),
                 timeout=20,
             )
             companion.script({
@@ -2956,6 +2994,8 @@ def check_assistant_voice(ctx: Context) -> None:
             # While the companion works on it, the glass shows that it does.
             frames = [ctx.adb.capture()]
             (ctx.output / "assistant-thinking.png").write_bytes(screen_capture.to_png(frames[0]))
+            light_is(ctx, "off", "While the companion works the light says to wait", timeout=0.5)
+            on_glass(ctx, "One moment", "that the Mirror works on it", timeout=3)
             on_glass(ctx, "Mild and dry until the evening.", "the answer to what was said")
             request = sent[0]
             headers = request["headers"]
@@ -2992,19 +3032,43 @@ def check_assistant_voice(ctx: Context) -> None:
                 len(heard) // 2 <= len(spoken) // 2 - lead - tail + 40_000,
                 f"{len(heard) / 32_000:.1f} s were sent for a request of {(len(spoken) // 2 - lead - tail) / 16_000:.1f} s",
             )
+            # Said after a pause, the request brings the sound of the name along, and leaves the pause out.
+            name_end = ASSISTANT_CLIP_NAME_END * 2
+            paused = io.BytesIO()
+            with wave.open(paused, "wb") as clip:
+                clip.setparams((1, 2, 16_000, 0, "NONE", ""))
+                clip.writeframes(spoken[:name_end] + bytes(2 * 32_000) + spoken[name_end:])
+            ctx.api.expect(
+                "POST", "/api/v1/voice/test/clip", data=paused.getvalue(), content_type="audio/wav", status=202,
+            )
+            light_is(ctx, "waiting", "The name said alone turns the light on", timeout=VOICE_ACT_SECONDS)
+            sent = wait_for(
+                "a request after a pause to reach the companion as sound",
+                lambda: companion.sent("/v1/utterance")[1:],
+                timeout=VOICE_ACT_SECONDS,
+            )
+            require(sent[0]["headers"].get("x-mirror-addressed") == "name", "The name's sound is not announced")
+            with wave.open(io.BytesIO(sent[0]["body"])) as sound:
+                joined = sound.readframes(sound.getnframes())
+            name_at = joined.find(spoken[name_end - 8_000:name_end - 4_800])
+            request_at = joined.find(spoken[middle:middle + 3200])
+            require(0 <= name_at < request_at, "The sound of the name does not come before the request")
+            require(len(joined) < len(heard) + 2 * 24_000, f"{len(joined) / 32_000:.1f} s were sent: the pause is still in it")
             counts = voice_state(ctx)["counts"]
             require(
-                counts["asked"] - before["asked"] == 4 and counts["commands"] - before["commands"] == 2,
+                counts["asked"] - before["asked"] == 6 and counts["commands"] - before["commands"] == 2,
                 f"What was said is counted as {describe({key: counts[key] - before[key] for key in before})}",
             )
             report = assistant_state(ctx)
             require(
-                report["counts"]["requests"] >= 4 and report["recent"][-1]["reply"] == "Mild and dry until the evening.",
+                report["counts"]["requests"] >= 5
+                and any(entry["reply"] == "Mild and dry until the evening." for entry in report["recent"][-2:]),
                 f"What was asked is kept as {describe(report['recent'][-1])}",
             )
             ctx.note("sentSeconds", round(len(heard) / 32_000, 2))
             ctx.note("spokenSeconds", round((len(spoken) // 2 - lead - tail) / 16_000, 2))
             ctx.note("answerMillis", report["recent"][-1]["millis"])
+            ctx.note("light", voice_state(ctx)["light"])
         finally:
             ctx.set_automation(enabled=False)
 

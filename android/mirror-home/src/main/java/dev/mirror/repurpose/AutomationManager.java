@@ -266,6 +266,17 @@ public final class AutomationManager implements SensorEventListener {
     }
 
     /**
+     * Someone called the Mirror. One that is dark because nobody was there
+     * lights up at once: whoever speaks is there now. One that was told to
+     * sleep, or sleeps by its schedule, waits until it has something to show.
+     */
+    void wakeForVoice() {
+        if (isSleeping() && "inactivity".equals(sleepReason())) {
+            wakeForPresence();
+        }
+    }
+
+    /**
      * Makes the awake display a step brighter or dimmer, as asked for at the
      * Mirror: now, and as the level it wakes to from then on.
      *

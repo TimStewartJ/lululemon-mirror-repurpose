@@ -8,6 +8,8 @@ import org.json.JSONObject;
 final class AssistantReply {
     /** The longest line the glass is asked to show. */
     static final int MAX_TEXT = 200;
+    /** The reason for ignoring a request that held no words. */
+    private static final String NOTHING_HEARD = "nothing-heard";
 
     /** What the companion understood the person to say. */
     final String heard;
@@ -16,7 +18,10 @@ final class AssistantReply {
     /** The companion took the words for talk that was not meant for the Mirror. */
     final boolean ignored;
     final String reason;
-    /** The reply is a question: what is said next is its answer. */
+    /**
+     * What is said next is for the companion as well, name or no name. With
+     * nothing to show: the Mirror was called, and nothing was said after its name.
+     */
     final boolean listen;
     /** What the companion did, as the names of its tools. */
     final String acted;
@@ -62,10 +67,16 @@ final class AssistantReply {
                 reply,
                 ignored,
                 oneLine(body.optString("reason", "")),
-                !reply.isEmpty() && body.optBoolean("listen", false),
+                body.optBoolean("listen", false)
+                        && (!reply.isEmpty() || (ignored && NOTHING_HEARD.equals(body.optString("reason", "")))),
                 acted.toString(),
                 details,
                 seconds >= 2 && seconds <= 30 ? Math.round(seconds * 1000) : 0L);
+    }
+
+    /** Whether the reply is a question, for whose answer people take longer. */
+    boolean asks() {
+        return reply.endsWith("?");
     }
 
     /** How long this answer stays on the glass: as long as the companion said, or as its length needs. */

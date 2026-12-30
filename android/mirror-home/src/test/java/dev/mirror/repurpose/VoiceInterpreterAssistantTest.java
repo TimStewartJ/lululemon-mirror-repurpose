@@ -85,7 +85,7 @@ public final class VoiceInterpreterAssistantTest {
 
     @Test
     public void whenTheAssistantAskedTheNextSpeechIsTheAnswer() {
-        interpreter.awaitAnswer(10_000);
+        interpreter.awaitAnswer(10_000, true);
 
         VoiceInterpreter.Outcome outcome = heard("at seven in the [unk]", 0.4, Double.NaN, 14_000);
 
@@ -97,7 +97,7 @@ public final class VoiceInterpreterAssistantTest {
 
     @Test
     public void anAnswerThatComesTooLateIsTalk() {
-        interpreter.awaitAnswer(10_000);
+        interpreter.awaitAnswer(10_000, true);
 
         assertEquals(
                 VoiceInterpreter.Kind.OTHER,
@@ -106,7 +106,7 @@ public final class VoiceInterpreterAssistantTest {
 
     @Test
     public void aCommandEndsTheWaitForAnAnswer() {
-        interpreter.awaitAnswer(10_000);
+        interpreter.awaitAnswer(10_000, true);
         assertEquals(VoiceInterpreter.Kind.COMMAND, heard("mirror go to sleep", 1.0, 1.0, 12_000).kind);
 
         assertEquals(VoiceInterpreter.Kind.OTHER, heard("at seven", 0.9, Double.NaN, 14_000).kind);
@@ -114,7 +114,7 @@ public final class VoiceInterpreterAssistantTest {
 
     @Test
     public void withoutAnAssistantNothingIsPassedOnAndAnAnswerIsNotAwaited() {
-        interpreter.awaitAnswer(10_000);
+        interpreter.awaitAnswer(10_000, true);
 
         assertEquals(
                 VoiceInterpreter.Kind.OTHER,
@@ -126,9 +126,53 @@ public final class VoiceInterpreterAssistantTest {
 
     @Test
     public void startingAfreshForgetsAQuestion() {
-        interpreter.awaitAnswer(10_000);
+        interpreter.awaitAnswer(10_000, true);
         interpreter.reset();
 
         assertEquals(VoiceInterpreter.Kind.OTHER, heard("at seven", 0.9, Double.NaN, 12_000).kind);
+    }
+
+    @Test
+    public void afterAnyAnswerTheNextRequestNeedsNoName() {
+        interpreter.awaitAnswer(10_000, false);
+
+        VoiceInterpreter.Outcome outcome = heard("and [unk] tomorrow", 0.4, Double.NaN, 10_000 + VoiceInterpreter.FOLLOW_UP_MS);
+
+        assertEquals(VoiceInterpreter.Kind.ASK, outcome.kind);
+        assertEquals(VoiceInterpreter.ANSWER, outcome.addressed);
+        interpreter.awaitAnswer(30_000, false);
+        assertEquals(
+                VoiceInterpreter.Kind.OTHER,
+                heard("and [unk] tomorrow", 0.4, Double.NaN, 30_001 + VoiceInterpreter.FOLLOW_UP_MS).kind);
+    }
+
+    @Test
+    public void talkThatWasUnderWayWhenTheAnswerCameIsNoReplyToIt() {
+        interpreter.awaitAnswer(10_000, false);
+
+        assertEquals(VoiceInterpreter.Kind.OTHER, heard("so i told her", 0.9, Double.NaN, 9_000).kind);
+        // The Mirror goes on listening for one.
+        assertEquals(VoiceInterpreter.Kind.ASK, heard("thank you", 0.9, Double.NaN, 13_000).kind);
+    }
+
+    @Test
+    public void aCommandAfterAnAnswerIsCarriedOutHereUnlessItAnswersAQuestion() {
+        interpreter.awaitAnswer(10_000, false);
+        assertEquals(VoiceInterpreter.Kind.COMMAND, heard("brighter", 1.0, Double.NaN, 12_000).kind);
+
+        interpreter.awaitAnswer(20_000, true);
+        assertEquals(VoiceInterpreter.Kind.ASK, heard("next video", 1.0, Double.NaN, 22_000).kind);
+    }
+
+    @Test
+    public void itSaysUntilWhenSpeechNeedsNoName() {
+        assertEquals(-1, interpreter.openUntil());
+        interpreter.awaitAnswer(10_000, false);
+        assertEquals(10_000 + VoiceInterpreter.FOLLOW_UP_MS, interpreter.openUntil());
+        // Called by name in that time, it waits for what follows the name and no longer.
+        interpreter.heard("mirror", 1.0, 1.0, 11_000, 11_500, true);
+        assertEquals(11_500 + VoiceInterpreter.WINDOW_MS, interpreter.openUntil());
+        heard("show me my [unk]", 0.5, Double.NaN, 12_000);
+        assertEquals(-1, interpreter.openUntil());
     }
 }

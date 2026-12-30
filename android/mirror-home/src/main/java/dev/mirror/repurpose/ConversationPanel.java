@@ -6,6 +6,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -31,12 +32,13 @@ import java.util.Locale;
  * middle unless its owner chose another place ({@link PanelPlace}).
  *
  * <p>It is read from across a room, in passing, so it shows one thing at a
- * time and says which: dots that breathe while the Mirror listens and that
- * run while it works; what it understood, small and in quotation marks,
+ * time and says which: "Listening" while the Mirror listens; "One moment"
+ * over a bar that goes to and fro while it works, which looks nothing like
+ * it; what it understood, small and in quotation marks,
  * which stays above the answer so that a mishearing can be seen for what it
  * is; the answer, large; and under an answer that has several parts, a row
  * for each with a label before it. If the owner chose a character, it
- * stands above the words in place of the dots and acts all of this out: it
+ * stands above the words and acts all of this out: it
  * listens, thinks, nods when it has understood, and says its answer.
  * Everything arrives and leaves by fading,
  * and the panel grows and shrinks around its words instead of jumping. Its
@@ -44,6 +46,9 @@ import java.util.Locale;
  * a widget behind the words from tangling with them.
  */
 final class ConversationPanel extends LinearLayout {
+    /** What the panel says while the Mirror listens, and while it works on what it heard. */
+    private static final String LISTENING = "Listening";
+    private static final String WORKING = "One moment";
     private static final int TEXT_COLOR = Color.rgb(245, 242, 236);
     private static final int HEARD_COLOR = Color.argb(158, 245, 242, 236);
     private static final int LABEL_COLOR = Color.argb(168, 245, 242, 236);
@@ -73,6 +78,7 @@ final class ConversationPanel extends LinearLayout {
     private final LinearLayout status;
     private final Dots dots;
     private final TextView statusLabel;
+    private final Bar bar;
     private final TextView main;
     private final LinearLayout rows;
     private final Runnable leave = this::fadeOut;
@@ -116,15 +122,25 @@ final class ConversationPanel extends LinearLayout {
         addView(heard, wrapped(0, 0, 0, dp(9)));
 
         status = new LinearLayout(context);
-        status.setOrientation(HORIZONTAL);
-        status.setGravity(Gravity.CENTER_VERTICAL);
+        status.setOrientation(VERTICAL);
+        status.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout line = new LinearLayout(context);
+        line.setOrientation(HORIZONTAL);
+        line.setGravity(Gravity.CENTER_VERTICAL);
         dots = new Dots(context);
-        status.addView(dots, new LayoutParams(dp(58), dp(34)));
+        line.addView(dots, new LayoutParams(dp(58), dp(34)));
         statusLabel = text(context, 26, "sans-serif-light", TEXT_COLOR);
         statusLabel.setLetterSpacing(0.04f);
-        statusLabel.setVisibility(GONE);
-        LayoutParams labelLayout = wrapped(dp(12), 0, 0, 0);
-        status.addView(statusLabel, labelLayout);
+        // As wide for the one as for the other, so that neither is cut off while the panel changes its size.
+        statusLabel.setMinWidth((int) Math.ceil(Math.max(
+                statusLabel.getPaint().measureText(LISTENING), statusLabel.getPaint().measureText(WORKING))));
+        line.addView(statusLabel, wrapped(0, 0, 0, 0));
+        status.addView(line, wrapped(0, 0, 0, 0));
+        bar = new Bar(context);
+        LayoutParams barLayout = new LayoutParams(dp(160), dp(6));
+        barLayout.topMargin = dp(10);
+        barLayout.bottomMargin = dp(4);
+        status.addView(bar, barLayout);
         status.setVisibility(GONE);
         addView(status, wrapped(0, 0, 0, 0));
 
@@ -231,7 +247,8 @@ final class ConversationPanel extends LinearLayout {
             // It says its answer for about as long as the first words take to read.
             float seconds = Math.min(2.4f, 0.9f + 0.012f * text.length());
             boolean asks = GlassCaption.MOOD_CURIOUS.equals(caption.mood) || text.endsWith("?");
-            mascot.speak(seconds, asks ? Mood.CURIOUS : Mood.IDLE);
+            boolean attends = GlassCaption.MOOD_ATTENTIVE.equals(caption.mood);
+            mascot.speak(seconds, asks ? Mood.CURIOUS : attends ? Mood.LISTENING : Mood.IDLE);
         }
     }
 
@@ -243,30 +260,30 @@ final class ConversationPanel extends LinearLayout {
             fadeOut();
             return;
         }
+        if (VoiceManager.KIND_RESTING.equals(kind)) {
+            rest();
+            return;
+        }
         generation++;
         long showFor = caption.millis > 0 ? caption.millis : CAPTION_MS;
         if (VoiceManager.KIND_LISTENING.equals(kind)) {
             setHeard("");
-            setStatus(Dots.BREATHING, "Listening");
+            setStatus(LISTENING);
             setMain("");
             setRows(null);
-            showFor = VoiceInterpreter.WINDOW_MS;
         } else if (AssistantManager.KIND_THINKING.equals(kind)) {
             // A new request: what was understood of the one before is gone.
             setHeard("");
-            setStatus(Dots.RUNNING, "");
+            setStatus(WORKING);
             setMain("");
             setRows(null);
         } else if (AssistantManager.KIND_HEARD.equals(kind)) {
             setHeard(caption.text);
-            setStatus(Dots.RUNNING, "");
+            setStatus(WORKING);
             setMain("");
             setRows(null);
         } else {
             String text = VoiceManager.KIND_NOT_UNDERSTOOD.equals(kind) ? "Didn\u2019t catch that" : caption.text;
-            if (VoiceManager.KIND_NOT_UNDERSTOOD.equals(kind)) {
-                showFor = VoiceInterpreter.WINDOW_MS;
-            }
             boolean answers = AssistantManager.KIND_REPLY.equals(kind);
             if (!caption.heard.isEmpty()) {
                 setHeard(caption.heard);
@@ -274,7 +291,7 @@ final class ConversationPanel extends LinearLayout {
                 // An answer keeps what the companion showed it had understood.
                 setHeard("");
             }
-            setStatus(Dots.STILL, "");
+            setStatus("");
             setMain(text);
             setRows(caption.details);
         }
@@ -287,7 +304,8 @@ final class ConversationPanel extends LinearLayout {
     /** Stops everything; for a dashboard that is being taken down. */
     void cancel() {
         handler.removeCallbacksAndMessages(null);
-        dots.set(Dots.STILL);
+        dots.breathe(false);
+        bar.run(false);
         animate().cancel();
         main.animate().cancel();
         heard.animate().cancel();
@@ -309,6 +327,16 @@ final class ConversationPanel extends LinearLayout {
                 .setInterpolator(new DecelerateInterpolator()).withEndAction(null);
     }
 
+    /** The Mirror has stopped listening: the word for it goes, an answer stays for whoever reads it. */
+    private void rest() {
+        if (showing && LISTENING.contentEquals(statusLabel.getText()) && status.getVisibility() == VISIBLE) {
+            handler.removeCallbacks(leave);
+            fadeOut();
+        } else if (mascot.mood() == Mood.LISTENING || mascot.mood() == Mood.CURIOUS) {
+            mascot.show(Mood.IDLE);
+        }
+    }
+
     private void fadeOut() {
         if (!showing) {
             return;
@@ -322,7 +350,8 @@ final class ConversationPanel extends LinearLayout {
                 return;
             }
             setVisibility(GONE);
-            dots.set(Dots.STILL);
+            dots.breathe(false);
+            bar.run(false);
             // Emptied, so that the next words do not arrive beside these.
             heard.setText("");
             heard.setVisibility(GONE);
@@ -351,27 +380,22 @@ final class ConversationPanel extends LinearLayout {
         heard.animate().alpha(1f).setDuration(SWAP_IN_MS).withEndAction(null);
     }
 
-    private void setStatus(int motion, String label) {
-        if (mascot.chosen() != null) {
-            // The mascot shows that the Mirror listens or works; the dots would say it twice.
-            dots.set(Dots.STILL);
-            dots.setVisibility(GONE);
-            if (label.isEmpty()) {
-                status.setVisibility(GONE);
-                return;
-            }
-        } else {
-            dots.setVisibility(VISIBLE);
-            dots.set(motion);
-            if (motion == Dots.STILL) {
-                status.setVisibility(GONE);
-                return;
-            }
-        }
+    /** Says what the Mirror is doing: {@link #LISTENING}, {@link #WORKING}, or nothing. */
+    private void setStatus(String label) {
+        // The mascot shows by itself that the Mirror listens; the dots would say it twice.
+        boolean breathes = LISTENING.equals(label) && mascot.chosen() == null;
+        boolean works = WORKING.equals(label);
+        dots.setVisibility(breathes ? VISIBLE : GONE);
+        dots.breathe(breathes);
+        bar.setVisibility(works ? VISIBLE : GONE);
+        bar.run(works);
         statusLabel.setText(label);
-        statusLabel.setVisibility(label.isEmpty() ? GONE : VISIBLE);
+        if (label.isEmpty()) {
+            status.setVisibility(GONE);
+            return;
+        }
         // Beside the dots the label keeps its distance; alone it stands in the middle.
-        ((LayoutParams) statusLabel.getLayoutParams()).leftMargin = mascot.chosen() == null ? dp(12) : 0;
+        ((LayoutParams) statusLabel.getLayoutParams()).leftMargin = breathes ? dp(12) : 0;
         if (status.getVisibility() != VISIBLE) {
             status.setVisibility(VISIBLE);
             status.setAlpha(0f);
@@ -511,38 +535,31 @@ final class ConversationPanel extends LinearLayout {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    /**
-     * Three dots. Breathing together, the Mirror listens; running one after
-     * the other, it works on what it heard.
-     */
-    private static final class Dots extends View {
-        static final int STILL = 0;
-        static final int BREATHING = 1;
-        static final int RUNNING = 2;
-
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Something small that moves for as long as it is told to. */
+    private abstract static class Mover extends View {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final ValueAnimator clock = ValueAnimator.ofFloat(0f, 1f);
-        private int motion = STILL;
 
-        Dots(Context context) {
+        Mover(Context context, long roundMs) {
             super(context);
             paint.setColor(TEXT_COLOR);
+            clock.setDuration(roundMs);
             clock.setRepeatCount(ValueAnimator.INFINITE);
             clock.setInterpolator(null);
             clock.addUpdateListener(animation -> invalidate());
         }
 
-        void set(int wanted) {
-            if (wanted == motion) {
-                return;
-            }
-            motion = wanted;
-            clock.cancel();
-            if (wanted != STILL) {
-                clock.setDuration(wanted == BREATHING ? 2_400L : 1_250L);
+        void move(boolean wanted) {
+            if (wanted && !clock.isStarted()) {
                 clock.start();
+            } else if (!wanted && clock.isStarted()) {
+                clock.cancel();
             }
-            invalidate();
+        }
+
+        /** Swells from 0 to 1 and back in each round. */
+        float swell() {
+            return (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * (Float) clock.getAnimatedValue()));
         }
 
         @Override
@@ -550,25 +567,55 @@ final class ConversationPanel extends LinearLayout {
             clock.cancel();
             super.onDetachedFromWindow();
         }
+    }
+
+    /** Three dots that breathe together: without a mascot, the Mirror listens. */
+    private static final class Dots extends Mover {
+        Dots(Context context) {
+            super(context, 2_400L);
+        }
+
+        void breathe(boolean wanted) {
+            move(wanted);
+        }
 
         @Override
         protected void onDraw(Canvas canvas) {
             float density = getResources().getDisplayMetrics().density;
-            float radius = 4f * density;
-            float gap = 17f * density;
-            float middle = getWidth() / 2f;
-            float line = getHeight() / 2f;
-            float time = motion == STILL ? 0f : (Float) clock.getAnimatedValue();
-            for (int dot = 0; dot < 3; dot++) {
-                // Each dot swells a moment after the one before it; breathing, all at once.
-                float phase = motion == RUNNING ? time - dot * 0.16f : time;
-                float swell = (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * phase));
-                float strength = motion == RUNNING ? (float) Math.pow(swell, 1.6) : swell;
-                paint.setAlpha(Math.round(255 * (0.34f + 0.66f * strength)));
-                float lift = motion == RUNNING ? -3f * density * strength : 0f;
-                canvas.drawCircle(
-                        middle + (dot - 1) * gap, line + lift, radius * (0.82f + 0.3f * strength), paint);
+            float strength = swell();
+            paint.setAlpha(Math.round(255 * (0.34f + 0.66f * strength)));
+            for (int dot = -1; dot <= 1; dot++) {
+                canvas.drawCircle(getWidth() / 2f + dot * 17f * density, getHeight() / 2f,
+                        4f * density * (0.82f + 0.3f * strength), paint);
             }
+        }
+    }
+
+    /** A bar on which a brighter piece goes to and fro: the Mirror works. */
+    private static final class Bar extends Mover {
+        private final RectF piece = new RectF();
+
+        Bar(Context context) {
+            super(context, 1_500L);
+        }
+
+        void run(boolean wanted) {
+            move(wanted);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float width = getWidth();
+            float middle = getHeight() / 2f;
+            float half = getHeight() / 3f;
+            piece.set(0f, middle - half * 0.7f, width, middle + half * 0.7f);
+            paint.setAlpha(51);
+            canvas.drawRoundRect(piece, half, half, paint);
+            float length = width * 0.27f;
+            float from = (width - length) * swell();
+            piece.set(from, middle - half, from + length, middle + half);
+            paint.setAlpha(255);
+            canvas.drawRoundRect(piece, half, half, paint);
         }
     }
 }

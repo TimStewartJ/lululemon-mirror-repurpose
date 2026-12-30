@@ -45,11 +45,19 @@ public final class VoiceService extends Service {
      * has finished. Answered with {@link #MSG_CUT_DONE} once that is known.
      */
     static final int MSG_CUT = 4;
+    /**
+     * Whether what the microphone hears is wanted from moment to moment, as
+     * {@link #MSG_EAR}; {@code arg1} is 1 for yes. Without it, and while no
+     * request is being taken down, only the Mirror's name is reported so.
+     */
+    static final int MSG_FOLLOW = 5;
     /** From the service. */
     static final int MSG_STATE = 10;
     static final int MSG_SENTENCE = 11;
     static final int MSG_STATS = 12;
     static final int MSG_CUT_DONE = 13;
+    /** What is heard at this moment, ten times a second while anybody needs it; see {@link Ear}. */
+    static final int MSG_EAR = 14;
 
     static final String KEY_MODEL = "model";
     static final String KEY_GRAMMAR = "grammar";
@@ -62,10 +70,20 @@ public final class VoiceService extends Service {
     static final String KEY_JSON = "json";
     /**
      * Where a sentence lies in the sound, in samples since listening began: from a
-     * little before its first word to the end of its last; -1 if unknown.
+     * little before it began to the end of its last word; -1 if unknown.
      */
     static final String KEY_FROM = "from";
     static final String KEY_TO = "to";
+    /** Where the name lies that came before a request, if that was a sentence of its own; else -1. */
+    static final String KEY_NAME_FROM = "nameFrom";
+    static final String KEY_NAME_TO = "nameTo";
+    /** How long ago a sentence began, in milliseconds; missing if unknown. */
+    static final String KEY_AGE_MS = "ageMs";
+    /** Whether there was any sound where the recogniser puts a sentence. */
+    static final String KEY_SPOKEN = "spoken";
+    static final String KEY_HEARING = "hearing";
+    static final String KEY_LOUDNESS = "loudness";
+    static final String KEY_QUIET_MS = "quietMs";
     static final String KEY_SAMPLES = "samples";
     static final String KEY_LEVEL_DB = "levelDb";
     static final String KEY_PEAK_DB = "peakDb";
@@ -175,14 +193,22 @@ public final class VoiceService extends Service {
                 break;
             case MSG_CUT:
                 Cut cut = new Cut(
-                        data.getLong(KEY_FROM, -1),
-                        data.getLong(KEY_TO, -1),
+                        SpokenSpan.of(
+                                data.getLong(KEY_NAME_FROM, -1),
+                                data.getLong(KEY_NAME_TO, -1),
+                                data.getLong(KEY_FROM, -1),
+                                data.getLong(KEY_TO, -1)),
                         data.getString(KEY_PATH, ""),
                         message.replyTo);
-                if (listening == null || cut.from < 0 || cut.to < cut.from || cut.path.isEmpty()) {
-                    cut.answer(0, -1);
+                if (listening == null || !cut.span.known() || cut.path.isEmpty()) {
+                    cut.answer(0, -1, -1);
                 } else {
                     listening.cut(cut);
+                }
+                break;
+            case MSG_FOLLOW:
+                if (listening != null) {
+                    listening.followed = message.arg1 == 1;
                 }
                 break;
             default:
@@ -192,20 +218,19 @@ public final class VoiceService extends Service {
 
     /** A request that the dashboard's process waits for as a file. */
     private static final class Cut {
-        final long from;
-        final long to;
+        final SpokenSpan span;
         final String path;
         private final Messenger client;
 
-        Cut(long from, long to, String path, Messenger client) {
-            this.from = from;
-            this.to = to;
+        Cut(SpokenSpan span, String path, Messenger client) {
+            this.span = span;
             this.path = path;
             this.client = client;
         }
 
         /** Writes the sound to the file and says how much it is, and where it ends. */
-        void write(short[] samples, long end) {
+        void write(SoundRing ring, long end, int quietMs) {
+            short[] samples = span.sound(ring, end);
             int written = 0;
             if (samples.length > 0) {
                 try (java.io.FileOutputStream output = new java.io.FileOutputStream(path)) {
@@ -215,10 +240,11 @@ public final class VoiceService extends Service {
                     Log.w(TAG, "Unable to write what was heard", error);
                 }
             }
-            answer(written, end);
+            answer(written, end, quietMs);
         }
 
-        void answer(int samples, long end) {
+        /** @param quietMs for how long it had been quiet when the end was known; -1 if there was none */
+        void answer(int samples, long end, int quietMs) {
             if (client == null) {
                 return;
             }
@@ -226,6 +252,7 @@ public final class VoiceService extends Service {
             data.putString(KEY_PATH, path);
             data.putInt(KEY_SAMPLES, samples);
             data.putLong(KEY_TO, end);
+            data.putInt(KEY_QUIET_MS, quietMs);
             Message done = Message.obtain(null, MSG_CUT_DONE);
             done.setData(data);
             try {
@@ -268,6 +295,10 @@ public final class VoiceService extends Service {
         /** The request whose end is being listened for; the listening thread's own. */
         private Cut cutting;
         private RequestEnd ending;
+        /** What is heard from moment to moment; the listening thread's own. */
+        private final Ear ear = new Ear();
+        private int reportedHearing = Ear.NOTHING;
+        volatile boolean followed;
         volatile boolean stopRequested;
 
         Listening(File model, String grammar, String wakePhrase, Messenger client) {
@@ -285,7 +316,7 @@ public final class VoiceService extends Service {
                 wanted = cut;
             }
             if (replaced != null) {
-                replaced.answer(0, -1);
+                replaced.answer(0, -1, -1);
             }
         }
 
@@ -338,10 +369,10 @@ public final class VoiceService extends Service {
                     wanted = null;
                 }
                 if (unanswered != null) {
-                    unanswered.answer(0, -1);
+                    unanswered.answer(0, -1, -1);
                 }
                 if (cutting != null) {
-                    cutting.answer(0, -1);
+                    cutting.answer(0, -1, -1);
                     cutting = null;
                 }
             }
@@ -351,12 +382,12 @@ public final class VoiceService extends Service {
          * Looks after a request that is being waited for: takes it up, and
          * writes it out once whoever spoke has finished.
          *
-         * @param ended whether the recogniser ended a sentence with this sound
+         * @param wordsUnderWay whether the recogniser holds words of a sentence it has not ended
          * @param wordEnd where that sentence's last word ended; -1 if it named no place
          * @param lastWordEnd where the last word of any sentence so far ended
          */
         private void attend(
-                VoskRecognizer recognizer, short[] chunk, int read, boolean ended, long wordEnd, long lastWordEnd) {
+                short[] chunk, int read, boolean wordsUnderWay, long wordEnd, long lastWordEnd) {
             Cut asked;
             synchronized (clipLock) {
                 asked = wanted;
@@ -365,16 +396,17 @@ public final class VoiceService extends Service {
             long heard = ring.written();
             if (asked != null) {
                 if (cutting != null) {
-                    cutting.write(ring.copy(cutting.from, heard), heard);
+                    cutting.write(ring, heard, ending.quietMs(heard));
                 }
                 cutting = asked;
                 // A sentence may have ended since the one that was asked about.
-                long sentenceEnd = Math.min(heard - read, Math.max(asked.to, lastWordEnd));
+                long from = asked.span.from;
+                long sentenceEnd = Math.min(heard - read, Math.max(asked.span.to, lastWordEnd));
                 ending = RequestEnd.begin(
-                        asked.from,
+                        from,
                         sentenceEnd,
-                        ring.copy(asked.from - RequestEnd.ROOM_SAMPLES, asked.from),
-                        ring.copy(asked.from, sentenceEnd),
+                        ring.copy(from - RequestEnd.ROOM_SAMPLES, from),
+                        ring.copy(from, sentenceEnd),
                         ring.copy(sentenceEnd, heard - read));
             }
             if (cutting == null) {
@@ -383,13 +415,27 @@ public final class VoiceService extends Service {
             if (wordEnd >= 0) {
                 ending.sentence(wordEnd);
             }
-            long end = ending.heard(
-                    heard, RequestEnd.level(chunk, 0, read), !ended && recognizer.wordsUnderWay());
+            long end = ending.heard(heard, RequestEnd.level(chunk, 0, read), wordsUnderWay);
             if (end >= 0) {
-                cutting.write(ring.copy(cutting.from, end), end);
+                cutting.write(ring, end, ending.quietMs(heard));
                 cutting = null;
                 ending = null;
             }
+        }
+
+        /** Says what is heard at this moment, if anybody needs to know. */
+        private void report(int hearing) {
+            boolean name = hearing >= Ear.NAME || reportedHearing >= Ear.NAME;
+            reportedHearing = hearing;
+            if (!name && !followed && cutting == null) {
+                return;
+            }
+            Bundle data = new Bundle();
+            data.putInt(KEY_HEARING, hearing);
+            data.putFloat(KEY_LOUDNESS, ear.loudness());
+            // Of a request that is being taken down, what counts is what will end it.
+            data.putInt(KEY_QUIET_MS, cutting == null ? ear.quietMs() : ending.quietMs(ring.written()));
+            send(MSG_EAR, data);
         }
 
         private AudioRecord openMicrophone() throws IOException {
@@ -458,7 +504,11 @@ public final class VoiceService extends Service {
                 }
                 measured += read;
                 ring.write(chunk, read);
+                ear.hear(RequestEnd.level(chunk, 0, read), read);
                 boolean ended = recognizer.accept(chunk, read);
+                int hearing = ended
+                        ? Ear.NOTHING
+                        : Ear.hearing(recognizer.wordsUnderWay(), wakePhrase);
                 long wordEnd = -1;
                 if (ended) {
                     String json = recognizer.result();
@@ -467,8 +517,12 @@ public final class VoiceService extends Service {
                     sentence.putString(KEY_WAKE_PHRASE, wakePhrase);
                     long[] place = place(json, recogniserBegan, ring.written());
                     if (place[1] >= 0) {
-                        // Not into the sentence before it.
-                        place[0] = Math.min(place[1], Math.max(place[0], lastWordEnd));
+                        long spokenFrom = ear.began(place[0], place[1]);
+                        sentence.putBoolean(KEY_SPOKEN, ear.spoken(place[0], place[1]));
+                        sentence.putLong(KEY_AGE_MS, (ring.written() - spokenFrom) * 1000 / SAMPLE_RATE
+                                + Math.max(0, late - startDelay));
+                        // With a little before it, but not into the sentence before it.
+                        place[0] = Math.min(place[1], Math.max(Math.max(0, spokenFrom - LEAD_SAMPLES), lastWordEnd));
                         wordEnd = place[1];
                         lastWordEnd = wordEnd;
                     }
@@ -479,7 +533,8 @@ public final class VoiceService extends Service {
                         recogniserBegan = ring.written();
                     }
                 }
-                attend(recognizer, chunk, read, ended, wordEnd, lastWordEnd);
+                attend(chunk, read, hearing != Ear.NOTHING, wordEnd, lastWordEnd);
+                report(hearing);
                 if (now - periodBegan >= STATS_INTERVAL_MS) {
                     long cpu = Process.getElapsedCpuTime();
                     Bundle stats = new Bundle();
@@ -539,7 +594,7 @@ public final class VoiceService extends Service {
     }
 
     /**
-     * Where a sentence lies in the sound, from a little before its first word
+     * Where the recogniser puts a sentence in the sound, from its first word
      * to the end of its last, in samples since listening began.
      *
      * @param json the recogniser's result, whose word times count from its first sample
@@ -553,7 +608,7 @@ public final class VoiceService extends Service {
             if (sentence == null || sentence.endMs <= sentence.startMs) {
                 return new long[]{-1, -1};
             }
-            long from = recogniserBegan + sentence.startMs * SAMPLE_RATE / 1000 - LEAD_SAMPLES;
+            long from = recogniserBegan + sentence.startMs * SAMPLE_RATE / 1000;
             long to = Math.min(heard, recogniserBegan + sentence.endMs * SAMPLE_RATE / 1000);
             return new long[]{Math.max(0, Math.min(from, to)), to};
         } catch (org.json.JSONException unreadable) {

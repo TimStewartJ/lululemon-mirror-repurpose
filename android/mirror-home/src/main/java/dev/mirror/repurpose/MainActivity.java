@@ -256,6 +256,13 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         conversation.place(configStore.getPanelPlace());
 
+        // When to talk to it. Over everything but the dark of a Mirror that sleeps.
+        root.addView(
+                new TalkLightView(this, VoiceManager.getInstance(this).light()),
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+
         sleepOverlay = new View(this);
         sleepOverlay.setBackgroundColor(Color.BLACK);
         sleepOverlay.setVisibility(View.GONE);

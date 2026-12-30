@@ -6,6 +6,8 @@ import org.json.JSONObject;
 
 /** One sentence as the recogniser reports it, with what the Mirror needs of it. */
 final class VoiceSentence {
+    private static final double ECHO_SECONDS = 0.3;
+
     final String text;
     /** The recogniser's confidence in its least certain word; NaN if it named none. */
     final double lowestConfidence;
@@ -52,7 +54,12 @@ final class VoiceSentence {
         double lowest = Double.MAX_VALUE;
         double name = Double.NaN;
         int leading = WakePhrase.leadingWords(text, wakePhrase);
-        for (int index = 0; index < words.length(); index++) {
+        int count = words.length();
+        if (leading > 0 && count == leading + 1 && isEcho(words.getJSONObject(leading), text, wakePhrase)) {
+            count = leading;
+            text = text.substring(0, text.lastIndexOf(' '));
+        }
+        for (int index = 0; index < count; index++) {
             JSONObject word = words.getJSONObject(index);
             double confidence = word.optDouble("conf", 1.0);
             lowest = Math.min(lowest, confidence);
@@ -61,7 +68,18 @@ final class VoiceSentence {
             }
         }
         long start = Math.round(words.getJSONObject(0).optDouble("start", 0) * 1000);
-        long end = Math.round(words.getJSONObject(words.length() - 1).optDouble("end", 0) * 1000);
+        long end = Math.round(words.getJSONObject(count - 1).optDouble("end", 0) * 1000);
         return new VoiceSentence(text, lowest, name, start, Math.max(start, end));
+    }
+
+    /**
+     * Whether the one word after the name is only the end of the name: the
+     * recogniser often makes a word of its own ("am", "it") of how a name
+     * dies away. Nobody asks for anything in a quarter of a second.
+     */
+    private static boolean isEcho(JSONObject word, String text, String wakePhrase) {
+        double seconds = word.optDouble("end", 0) - word.optDouble("start", 0);
+        return word.has("start") && word.has("end") && seconds <= ECHO_SECONDS
+                && VoiceCommands.forWording(WakePhrase.withoutLeading(text, wakePhrase)) == null;
     }
 }

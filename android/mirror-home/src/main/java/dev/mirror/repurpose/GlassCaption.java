@@ -28,6 +28,8 @@ final class GlassCaption {
     static final String MOOD_SLEEP = "sleep";
     static final String MOOD_SORRY = "sorry";
     static final String MOOD_CURIOUS = "curious";
+    /** It has answered and goes on listening. */
+    static final String MOOD_ATTENTIVE = "attentive";
 
     /** One part of an answer that has several: what it is, and the words. */
     static final class Row {

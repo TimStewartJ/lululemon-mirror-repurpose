@@ -46,10 +46,28 @@ home" less than half the time. A greeting it missed goes to the assistant
 like any other request, which answers it the same way a few seconds later.
 
 You can pause after the complete wake phrase. The glass then shows **Listening**, and a
-command counts for the next six seconds without the name. If the Mirror
+command that begins within the next six seconds counts without the name. If the Mirror
 heard its name but not a command it knows, it shows **Didn't catch that**
 and waits another six seconds. With [the assistant](assistant.md) switched
 on, it passes what it heard on instead.
+
+### When to talk
+
+A line of light around the edge of the glass says when the Mirror listens to
+you. **On means talk, off means wait.** It can be seen from across a room,
+where words are too small to read:
+
+| The light | What it means |
+|---|---|
+| comes on, faintly | The Mirror believes it heard its name. This takes a moment, often less than the name itself, so just keep talking: nothing you say meanwhile is lost. |
+| is bright and moves with your voice | It heard its name for certain and is listening to you. |
+| stops moving and runs out, from the top down | You have paused. When it has run out, after about a second, the Mirror takes what you said. Speak on before that and it fills up again. |
+| runs out slowly and does not move | The Mirror is waiting for you to begin: for six seconds after its name, for eight after an answer from the assistant, for ten after a question. |
+| is off | The Mirror is not listening for a request. It is working on one, or nobody has called it. |
+
+A faint light that goes away again was other talk that sounded like the name.
+The light follows the microphone itself, so it is on for exactly as long as
+what you say is being taken down.
 
 The Mirror never speaks. It shows what it did in a line near the bottom of
 the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**.
@@ -140,7 +158,8 @@ phrase cannot be checked until listening starts.
 A command counts only if all of this holds:
 
 - It is addressed to the Mirror: the entire wake phrase comes first, in the same breath
-  or up to six seconds before. "Hey Mochi, hey Mochi, go to sleep" is fine.
+  or up to six seconds before, or the assistant has just answered.
+  "Hey Mochi, hey Mochi, go to sleep" is fine.
   "Mochi" alone is not the default phrase.
 - The sentence is the command and nothing else. "Hey Mochi, go to sleep" in
   the middle of a longer sentence is talk.
@@ -247,7 +266,14 @@ be in its vocabulary, so it must be an English model.
 ## For developers
 
 The command list is `VoiceCommands.java`, the rules about the name are
-`VoiceInterpreter.java`, and both have unit tests. What becomes of a
+`VoiceInterpreter.java`, and both have unit tests. The light is
+`TalkLight.java`, which decides what it shows and knows nothing of Android,
+and `TalkLightView.java`, which draws it. The recogniser's process reports
+what it hears ten times a second while the light needs it (`Ear.java`): the
+light comes on with the recogniser's guess at a sentence under way, which has
+the name about a second before the finished sentence does. In four hours of
+people reading aloud that guess was wrong 53 times, which is why the first
+light is faint and the word **Listening** waits. What becomes of a
 sentence that is no command is in [The assistant](assistant.md#for-developers). The API is described in
 [Control protocol](protocol.md#voice). The
 [emulator suite](validation.md#how-the-suite-speaks) plays recordings to a
