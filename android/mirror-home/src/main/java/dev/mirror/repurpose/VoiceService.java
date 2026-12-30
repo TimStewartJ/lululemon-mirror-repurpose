@@ -62,6 +62,8 @@ public final class VoiceService extends Service {
     static final String KEY_MODEL = "model";
     static final String KEY_GRAMMAR = "grammar";
     static final String KEY_WAKE_PHRASE = "wakePhrase";
+    /** Which stretch of listening something belongs to: each counts its sound from nothing. */
+    static final String KEY_SESSION = "session";
     static final String KEY_PATH = "path";
     static final String KEY_STATE = "state";
     static final String KEY_DETAIL = "detail";
@@ -180,6 +182,7 @@ public final class VoiceService extends Service {
                         new File(data.getString(KEY_MODEL, "")),
                         data.getString(KEY_GRAMMAR, "[]"),
                         data.getString(KEY_WAKE_PHRASE, "hey mirror"),
+                        data.getInt(KEY_SESSION, 0),
                         message.replyTo);
                 listening.start();
                 break;
@@ -200,7 +203,8 @@ public final class VoiceService extends Service {
                                 data.getLong(KEY_TO, -1)),
                         data.getString(KEY_PATH, ""),
                         message.replyTo);
-                if (listening == null || !cut.span.known() || cut.path.isEmpty()) {
+                if (listening == null || listening.session != data.getInt(KEY_SESSION, 0)
+                        || !cut.span.known() || cut.path.isEmpty()) {
                     cut.answer(0, -1, -1);
                 } else {
                     listening.cut(cut);
@@ -284,6 +288,7 @@ public final class VoiceService extends Service {
         private final File model;
         private final String grammar;
         private final String wakePhrase;
+        final int session;
         private final Messenger client;
         private final Object clipLock = new Object();
         /** Kept in memory only; see {@link SoundRing}. */
@@ -301,8 +306,9 @@ public final class VoiceService extends Service {
         volatile boolean followed;
         volatile boolean stopRequested;
 
-        Listening(File model, String grammar, String wakePhrase, Messenger client) {
+        Listening(File model, String grammar, String wakePhrase, int session, Messenger client) {
             super("voice-listening");
+            this.session = session;
             this.model = model;
             this.grammar = grammar;
             this.wakePhrase = wakePhrase;
@@ -582,6 +588,7 @@ public final class VoiceService extends Service {
         }
 
         private void send(int what, Bundle data) {
+            data.putInt(KEY_SESSION, session);
             Message message = Message.obtain(null, what);
             message.setData(data);
             try {

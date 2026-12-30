@@ -33,6 +33,13 @@ final class Ear {
     private static final int SOUNDS = VoiceService.RING_SECONDS * 10;
     /** Less sound than this is no speech. */
     private static final int LEAST_SOUNDS = 2;
+    /**
+     * What stands out of the room at all, in decibels, and the level of a
+     * microphone that delivers nothing. Far less than the light needs: a
+     * voice in a noisy room must not be taken for silence.
+     */
+    private static final double SOUND_DB = 3;
+    private static final double LEAST_LEVEL = 10;
 
     private final double[] levels = new double[ROOM];
     /** Where the last tenths of a second ended in which something was heard. */
@@ -59,9 +66,11 @@ final class Ear {
                 speechFrom = heard - samples;
             }
             loudAt = heard;
-            sounds[soundCount++ % SOUNDS] = heard;
         }
         double above = 20 * Math.log10(Math.max(1, level) / RequestEnd.quiet(room));
+        if (above >= SOUND_DB && level >= LEAST_LEVEL) {
+            sounds[soundCount++ % SOUNDS] = heard;
+        }
         loudness = (float) Math.max(0, Math.min(1, (above - LEAST_DB) / RANGE_DB));
     }
 

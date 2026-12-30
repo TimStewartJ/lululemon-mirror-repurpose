@@ -39,7 +39,7 @@ which fades in when there is something to say and out again afterwards:
 | **Listening** | The Mirror heard its name, or somebody speaking on after an answer, and takes down what is said. |
 | **One moment**, over a bar that goes to and fro | The Mirror has the request and waits for the answer. |
 | Your words, small and in quotation marks | What the companion understood you to say. They stay above the answer, so that a mishearing can be seen for what it is. |
-| A sentence | The answer. It stays for about as long as it takes to read, and for as long as you can reply to it without the name. |
+| A sentence | The answer. It stays for about as long as it takes to read, and for as long as you can go on without the name; it makes room when you do. A question stays while you answer it. |
 | A heading with rows under it | An answer in several parts, such as where the day stands: each row has a label (**WEATHER**, **MISSED**, **TODAY**) and a line or two of words. It stays longer, up to thirty seconds. |
 | A sentence that ends in a question mark | The assistant needs to know more. Answer within ten seconds, without the name. |
 | **The assistant isn't answering** | The companion could not be reached or failed. The controls say why. |

@@ -44,6 +44,8 @@ final class TalkLight {
     /** Speech has to last this long before the glass says that it is being taken. */
     private static final long SPEAKING_MS = 300L;
     private static final long TAKING_MS = 150L;
+    /** How long after speech begins the recogniser may have no word of it yet. */
+    private static final long WORDS_LATE_MS = 700L;
 
     /** How quickly the light follows, as the milliseconds to cover two thirds of the way. */
     private static final float ON_MS = 25f;
@@ -78,10 +80,17 @@ final class TalkLight {
     private volatile long slowFrames;
     private Runnable watcher;
 
-    /** Has a glass told whenever there is something to draw; null for none. */
+    /** Has a glass told whenever there is something to draw, in place of the one before. */
     void watch(Runnable glass) {
         watcher = glass;
         changed();
+    }
+
+    /** A glass that is taken down; its successor may be watching already. */
+    void unwatch(Runnable glass) {
+        if (watcher == glass) {
+            watcher = null;
+        }
     }
 
     Phase phase() {
@@ -171,9 +180,13 @@ final class TalkLight {
 
     /** Whether the time to begin has passed and nobody has, or nothing more is heard of what may have been the name. */
     boolean over(long now) {
-        return phase == Phase.WAITING
-                ? now > (speechAt < 0 ? until : until + LONGEST_MS)
-                : phase == Phase.MAYBE && now - heardAt > SILENCE_MS;
+        if (phase != Phase.WAITING) {
+            return phase == Phase.MAYBE && now - heardAt > SILENCE_MS;
+        }
+        // Whoever began in time is heard out, but a noise is nobody: the recogniser has to have words of it by then.
+        boolean speaking = speechAt >= 0 && now <= until + LONGEST_MS
+                && (hearing != Ear.NOTHING || now - speechAt < WORDS_LATE_MS);
+        return now > until && !speaking;
     }
 
     /** Whether somebody is plainly speaking to the Mirror, for the glass to say so in words. */

@@ -501,7 +501,7 @@ public final class AssistantManager {
             if (reply.ignored || reply.reply.isEmpty()) {
                 if (reply.listen && voice != null) {
                     voice.called();
-                } else if (voice == null || !voice.attends()) {
+                } else if (!busy() && (voice == null || !voice.attends())) {
                     show(KIND_CLEAR, "", 0);
                 }
                 return;
@@ -525,6 +525,11 @@ public final class AssistantManager {
         });
     }
 
+    /** Whether something else that was asked is still being worked on. */
+    private synchronized boolean busy() {
+        return waiting > 0;
+    }
+
     /**
      * After an answer the Mirror goes on listening, if its companion says so
      * and the glass can show it.
@@ -533,7 +538,8 @@ public final class AssistantManager {
      * @return for how long somebody may begin to speak, in milliseconds; 0 for not at all
      */
     private long listenOn(VoiceManager voice, AssistantReply reply) {
-        return voice != null && reply.listen && !AutomationManager.getInstance(context).isSleeping()
+        // While the answer to something asked meanwhile is still to come, whoever spoke waits.
+        return !busy() && voice != null && reply.listen && !AutomationManager.getInstance(context).isSleeping()
                 ? voice.awaitAnswer(reply.asks())
                 : 0L;
     }

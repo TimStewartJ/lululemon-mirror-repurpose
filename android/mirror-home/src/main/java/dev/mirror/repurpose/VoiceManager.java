@@ -89,6 +89,7 @@ public final class VoiceManager {
     /** Whether the panel says already that the Mirror listens. */
     private boolean saysListening;
     private boolean followed;
+    private int session;
     private long lightOnAt;
     /** Measured on the last occasion: from the name's first sound to the light, and from the last word to its end. */
     private volatile long nameToLightMs = -1;
@@ -555,6 +556,7 @@ public final class VoiceManager {
         data.putString(VoiceService.KEY_MODEL, models.directory().getAbsolutePath());
         data.putString(VoiceService.KEY_GRAMMAR, VoiceCommands.grammar(phrase));
         data.putString(VoiceService.KEY_WAKE_PHRASE, phrase);
+        data.putInt(VoiceService.KEY_SESSION, ++session);
         Message message = Message.obtain(null, VoiceService.MSG_START);
         message.setData(data);
         message.replyTo = incoming;
@@ -593,6 +595,10 @@ public final class VoiceManager {
 
     private void handleMessage(Message message) {
         Bundle data = message.getData();
+        if (message.what != VoiceService.MSG_CUT_DONE && data.getInt(VoiceService.KEY_SESSION, 0) != session) {
+            // From listening that has been started anew since: its places in the sound mean nothing now.
+            return;
+        }
         switch (message.what) {
             case VoiceService.MSG_STATE:
                 if (!configStore.getWakePhrase().equals(data.getString(VoiceService.KEY_WAKE_PHRASE))) {
@@ -689,6 +695,7 @@ public final class VoiceManager {
         data.putLong(VoiceService.KEY_NAME_TO, span.nameTo);
         data.putLong(VoiceService.KEY_FROM, span.from);
         data.putLong(VoiceService.KEY_TO, span.to);
+        data.putInt(VoiceService.KEY_SESSION, session);
         data.putString(VoiceService.KEY_PATH, path);
         Message message = Message.obtain(null, VoiceService.MSG_CUT);
         message.setData(data);
@@ -734,7 +741,8 @@ public final class VoiceManager {
             }
             interpreter.awaitAnswer(now, question);
         }
-        saysListening = false;
+        // An answer gives way to "Listening" when somebody speaks on; a question stays while it is answered.
+        saysListening = question;
         light.waitFor(now, interpreter.openUntil(), false);
         follow();
         return VoiceInterpreter.awaitedMs(question);

@@ -7,6 +7,7 @@ import org.json.JSONObject;
 /** One sentence as the recogniser reports it, with what the Mirror needs of it. */
 final class VoiceSentence {
     private static final double ECHO_SECONDS = 0.3;
+    private static final double ECHO_GAP_SECONDS = 0.1;
 
     final String text;
     /** The recogniser's confidence in its least certain word; NaN if it named none. */
@@ -55,7 +56,7 @@ final class VoiceSentence {
         double name = Double.NaN;
         int leading = WakePhrase.leadingWords(text, wakePhrase);
         int count = words.length();
-        if (leading > 0 && count == leading + 1 && isEcho(words.getJSONObject(leading), text, wakePhrase)) {
+        if (leading > 0 && count == leading + 1 && isEcho(words.getJSONObject(leading - 1), words.getJSONObject(leading), text, wakePhrase)) {
             count = leading;
             text = text.substring(0, text.lastIndexOf(' '));
         }
@@ -75,11 +76,13 @@ final class VoiceSentence {
     /**
      * Whether the one word after the name is only the end of the name: the
      * recogniser often makes a word of its own ("am", "it") of how a name
-     * dies away. Nobody asks for anything in a quarter of a second.
+     * dies away. It begins where the name ends, and nobody asks for anything
+     * in a quarter of a second.
      */
-    private static boolean isEcho(JSONObject word, String text, String wakePhrase) {
-        double seconds = word.optDouble("end", 0) - word.optDouble("start", 0);
-        return word.has("start") && word.has("end") && seconds <= ECHO_SECONDS
+    private static boolean isEcho(JSONObject name, JSONObject word, String text, String wakePhrase) {
+        double start = word.optDouble("start", Double.NaN);
+        return word.optDouble("end", Double.NaN) - start <= ECHO_SECONDS
+                && start - name.optDouble("end", Double.NaN) <= ECHO_GAP_SECONDS
                 && VoiceCommands.forWording(WakePhrase.withoutLeading(text, wakePhrase)) == null;
     }
 }

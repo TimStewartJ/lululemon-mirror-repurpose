@@ -66,8 +66,8 @@ where words are too small to read:
 | is off | The Mirror is not listening for a request. It is working on one, or nobody has called it. |
 
 A faint light that goes away again was other talk that sounded like the name.
-The light follows the microphone itself, so it is on for exactly as long as
-what you say is being taken down.
+The light follows the microphone itself: while you speak it goes off only
+when what you said has been taken down.
 
 The Mirror never speaks. It shows what it did in a line near the bottom of
 the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**.

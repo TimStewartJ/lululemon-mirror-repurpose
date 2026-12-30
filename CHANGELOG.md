@@ -22,7 +22,9 @@
     a mirror.
   - Transcribing a typical request takes about half as long, and Whisper no
     longer returns a sentence that nobody said.
-  - Simple actions are confirmed without a second call to the model.- Two messages that anyone on the network could send no longer end a program
+  - Simple actions are confirmed without a second call to the model.
+
+- Two messages that anyone on the network could send no longer end a program
   (both found by [@repairman29](https://github.com/repairman29)):
   - The companion answers a request line that names no address, such as
     `GET //`, with 400. It used to stop before it asked for its secret.

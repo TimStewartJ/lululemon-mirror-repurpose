@@ -42,6 +42,8 @@ final class TalkLightView extends View {
     private static final long LONGEST_FRAME_MS = 500L;
 
     private final TalkLight light;
+    private final Runnable draw = this::postInvalidateOnAnimation;
+    private boolean shown;
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Bitmap glow;
     private final Bitmap line;
@@ -85,12 +87,14 @@ final class TalkLightView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        light.watch(this::postInvalidateOnAnimation);
+        shown = true;
+        light.watch(draw);
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        light.watch(null);
+        shown = false;
+        light.unwatch(draw);
         super.onDetachedFromWindow();
     }
 
@@ -173,6 +177,9 @@ final class TalkLightView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (!shown) {
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         light.frame(now);
         if (light.dark() || x.length == 0) {

@@ -126,6 +126,15 @@ public final class TalkLightTest {
     }
 
     @Test
+    public void aNoiseDoesNotKeepItOnPastItsTime() {
+        light.waitFor(now, now + 2_000, true);
+        pass(1_000);
+        hear(20, Ear.NOTHING, true);
+
+        assertTrue(light.over(now));
+    }
+
+    @Test
     public void soundWithoutWordsIsForgotten() {
         light.waitFor(now, now + 8_000, true);
         hear(5, Ear.NOTHING, true);

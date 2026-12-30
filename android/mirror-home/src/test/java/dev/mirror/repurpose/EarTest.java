@@ -50,6 +50,13 @@ public final class EarTest {
     }
 
     @Test
+    public void aVoiceThatHardlyStandsOutOfANoisyRoomWasSpoken() {
+        hear(80, 600);
+        hear(4, 950);
+        assertTrue(ear.spoken(79L * TENTH, 84L * TENTH));
+    }
+
+    @Test
     public void aVoiceFromAcrossARoomWithSoundInItIsHeardToo() {
         hear(80, 300);
         hear(5, 900);
