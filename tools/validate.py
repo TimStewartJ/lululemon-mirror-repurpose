@@ -26,6 +26,8 @@ import json
 import os
 import pathlib
 import re
+import socket
+import struct
 import subprocess
 import tarfile
 import sys
@@ -47,6 +49,14 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE = "dev.mirror.repurpose"
 ACTIVITY = f"{PACKAGE}/.MainActivity"
 DEVICE_PORT = 8787
+FCAST_PORT = 46899
+FCAST_PLAY = 1
+FCAST_SEEK = 5
+FCAST_SET_VOLUME = 8
+FCAST_PLAYBACK_ERROR = 9
+FCAST_SET_SPEED = 10
+FCAST_PING = 12
+FCAST_PONG = 13
 DEBUG_APK = (
     REPO / "android" / "mirror-home" / "build" / "outputs" / "apk" / "debug"
     / "mirror-home-debug.apk"
@@ -3534,6 +3544,62 @@ def check_no_vendor_service(ctx: Context) -> None:
         ctx.api.expect("POST", "/api/v1/control/name", {"name": name or "Mirror"})
 
 
+def fcast_send(connection: socket.socket, opcode: int, body: str = "") -> None:
+    payload = body.encode("utf-8")
+    connection.sendall(struct.pack("<IB", len(payload) + 1, opcode) + payload)
+
+
+def fcast_receive(connection: socket.socket, opcode: int) -> bytes:
+    """The next packet of this kind; the updates sent every second are passed over."""
+    def exactly(count: int) -> bytes:
+        data = b""
+        while len(data) < count:
+            chunk = connection.recv(count - len(data))
+            if not chunk:
+                raise CheckFailed("Mirror Home closed the casting connection")
+            data += chunk
+        return data
+
+    while True:
+        size, received = struct.unpack("<IB", exactly(5))
+        body = exactly(size - 1)
+        if received == opcode:
+            return body
+
+
+def check_cast_numbers(ctx: Context) -> None:
+    before = ctx.health()
+    url = "http://127.0.0.1:9/none.mp4"
+    port = ctx.adb.forward(f"tcp:{FCAST_PORT}")
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=20) as sender:
+            for opcode, body, name in (
+                (FCAST_PLAY, {"url": url, "speed": "NaN"}, "speed"),
+                (FCAST_PLAY, {"url": url, "volume": "NaN"}, "volume"),
+                (FCAST_PLAY, {"url": url, "time": "Infinity"}, "time"),
+                (FCAST_SEEK, {"time": "NaN"}, "time"),
+                (FCAST_SET_VOLUME, {"volume": "NaN"}, "volume"),
+                (FCAST_SET_SPEED, {"speed": "NaN"}, "speed"),
+            ):
+                fcast_send(sender, opcode, json.dumps(body))
+                refused = json.loads(fcast_receive(sender, FCAST_PLAYBACK_ERROR))
+                require(name in refused["message"], f"{body} was refused with {refused}")
+            # A number, however large, is held to what the player takes.
+            fcast_send(sender, FCAST_PLAY, json.dumps({"url": url, "speed": 1e300, "volume": 1e300, "time": 1e300}))
+            fcast_send(sender, FCAST_SEEK, json.dumps({"time": 1e300}))
+            fcast_send(sender, FCAST_PING)
+            fcast_receive(sender, FCAST_PONG)
+        ctx.api.expect("POST", "/api/v1/media/play", {"url": url, "speed": "NaN"}, status=400)
+        ctx.api.expect("POST", "/api/v1/media/stop", {}, status=202)
+    finally:
+        ctx.adb.remove_forward(port)
+    after = ctx.health()
+    require(
+        after["process"]["runId"] == before["process"]["runId"] and after["crashes"]["count"] == 0,
+        f"A number that is none ended Mirror Home: {describe(after['crashes'])}",
+    )
+
+
 def check_device_inventory(ctx: Context) -> None:
     inventory = ctx.api.expect("GET", "/api/v1/device/inventory")
     require(inventory["schema"] == "mirror-inventory/1", f"Inventory: {describe(inventory)}")
@@ -3722,6 +3788,7 @@ EMULATOR_CHECKS: list[tuple[str, str, Callable[[Context], None], bool]] = [
     ("control-page", "The control page and everything it loads are served", check_control_page, False),
     ("health", "The health report describes this device and shows no faults", check_health, False),
     ("no-vendor-service", "Without the factory service, Home's window or Android's setting holds the brightness and Home keeps the name", check_no_vendor_service, False),
+    ("cast-numbers", "A cast whose speed, volume or time is no number is refused, and Home goes on", check_cast_numbers, False),
     ("device-inventory", "Mirror Home describes its unit as ADB does, and sends the system partition as a tar that matches the device", check_device_inventory, False),
     ("scan-guard", "Asked to, Android stops scanning for Wi-Fi while connected; asked again, it scans as before", check_scan_guard, False),
     ("updater-held", "Mirror Home keeps the OTA supervisor from being ended first, and the supervisor does not need it to", check_updater_held, False),
