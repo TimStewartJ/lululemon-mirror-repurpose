@@ -15,6 +15,24 @@
   stray word after it counts as the name alone, and words that the recogniser
   makes of a silent room are no request.
 - A Mirror that is dark because nobody was there lights up when it is called.
+- The companion answers sooner and speaks up less often when it was not
+  meant:
+  - It looks for the wake phrase in the transcript, also when it is
+    misspelled. Words without it are answered only if they could be meant for
+    a mirror.
+  - Transcribing a typical request takes about half as long, and Whisper no
+    longer returns a sentence that nobody said.
+  - Simple actions are confirmed without a second call to the model.- Two messages that anyone on the network could send no longer end a program
+  (both found by [@repairman29](https://github.com/repairman29)):
+  - The companion answers a request line that names no address, such as
+    `GET //`, with 400. It used to stop before it asked for its secret.
+  - Mirror Home refuses a cast whose `speed`, `volume` or `time` is `NaN` or
+    infinite with a playback error, and `POST /api/v1/media/play` with 400.
+    A `speed` of `NaN` used to crash it.
+
+- The companion's packages are updated past nine published security
+  advisories, among them `zod` to 4.6.7. `npm audit` reports none.
+
 - Silvering: `su` gives full root in the private Wi-Fi debugging session of
   `SILVERING_ENABLE_ROOT=1` images. A small root daemon, `silvering-sessiond`,
   opens the session, because Android strips apps and all that they start of the

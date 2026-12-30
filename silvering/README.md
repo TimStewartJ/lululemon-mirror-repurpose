@@ -23,9 +23,8 @@ manifest from CodeLinaro, which now hosts the former CodeAurora repositories,
 with every project pinned to a commit. Building the same release means the
 board's own Qualcomm libraries fit the rebuilt framework.
 
-Qualcomm's proprietary parts (`vendor/qcom/proprietary`) are not public and
-this project never hosts them. They come from the owner's own unit at build
-time.
+Qualcomm's proprietary parts (`vendor/qcom/proprietary`) are not in
+this repository. They come from the owner's own unit at build time.
 
 ## Requirements
 

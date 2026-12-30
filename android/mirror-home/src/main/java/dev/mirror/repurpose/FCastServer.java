@@ -310,9 +310,9 @@ public final class FCastServer {
                                             : message.optJSONObject("metadata").optString("title", null),
                                     ControlServer.parseRequestHeaders(
                                             message.optJSONObject("headers")),
-                                    message.optDouble("time", 0),
-                                    message.has("volume") ? message.optDouble("volume", 1) : 1,
-                                    message.has("speed") ? message.optDouble("speed", 1) : 1);
+                                    InputValidator.playbackNumber(message, "time", 0),
+                                    InputValidator.playbackNumber(message, "volume", 1),
+                                    InputValidator.playbackNumber(message, "speed", 1));
                     if (!media.play(request)) {
                         throw new ProtocolException("Unsupported or missing media URL");
                     }
@@ -327,13 +327,13 @@ public final class FCastServer {
                     media.stop();
                     break;
                 case OPCODE_SEEK:
-                    media.seek(message.optDouble("time", 0));
+                    media.seek(InputValidator.playbackNumber(message, "time", 0));
                     break;
                 case OPCODE_SET_VOLUME:
-                    media.setVolume(message.optDouble("volume", 1));
+                    media.setVolume(InputValidator.playbackNumber(message, "volume", 1));
                     break;
                 case OPCODE_SET_SPEED:
-                    media.setSpeed(message.optDouble("speed", 1));
+                    media.setSpeed(InputValidator.playbackNumber(message, "speed", 1));
                     break;
                 case OPCODE_PING:
                     send(OPCODE_PONG, null);

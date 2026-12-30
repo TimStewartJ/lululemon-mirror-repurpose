@@ -185,10 +185,18 @@ Windows computer where `fastboot devices` lists nothing, see
 
 ### An overwritten boot partition
 
-No known fix. The locked bootloader starts only a boot image signed for the
-board, which this project neither has nor hosts, so a unit whose `boot` was
-overwritten stays in fastboot. **Never write `boot`**, `aboot` or
-`recovery`; the installer writes only `system` and `userdata`.
+The unit stays in fastboot until a boot image signed for the board is written
+back. The locked bootloader accepts `fastboot flash boot` but starts only an
+image with the vendor's signature, so one built from source does not help.
+This project has no copy of the stock image. Owners with one have offered to
+help, in [issue #5](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/5)
+and in [lulu-mirror-software-only #18](https://github.com/Onemoremichael/lulu-mirror-software-only/issues/18).
+As of 2026-12-30 nobody had reported there that a restored unit started. An image from
+another software version may start with a kernel that the installed Wi-Fi
+driver does not fit.
+
+To avoid this, never write `boot`, `aboot` or `recovery`. The installer writes
+only `system` and `userdata`.
 
 The `boot_a.img` attached to
 [issue #5](https://github.com/TimStewartJ/lululemon-mirror-repurpose/issues/5)

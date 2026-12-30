@@ -97,12 +97,10 @@ not match.
 
 ## Safety model
 
-- Proprietary MIRROR APKs and firmware are never distributed.
+- MIRROR's own APKs and firmware are not part of this repository.
 - The installation guide requires hash-verified factory APK backups before
   installation. Home updates separately back up the installed Home APK;
   neither operation is a full firmware or application-data backup.
-- Wi-Fi passwords, pairing tokens, certificates, and device serials are never
-  committed.
 - The stock launcher remains recoverable through ADB.
 - Privileged updates are removable; uninstalling the update restores the
   factory system APK.

@@ -1,5 +1,8 @@
 package dev.mirror.repurpose;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 public final class InputValidator {
@@ -53,6 +56,20 @@ public final class InputValidator {
         } catch (IllegalArgumentException ignored) {
             return false;
         }
+    }
+
+    /**
+     * A playback number from a sender, or the fallback if it gave none. JSON has no NaN, but
+     * Android reads the word as one, and the player throws on it on the main thread, which ends
+     * Mirror Home.
+     */
+    static double playbackNumber(JSONObject message, String name, double fallback)
+            throws JSONException {
+        double value = message.optDouble(name, fallback);
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            throw new JSONException("The " + name + " must be a number");
+        }
+        return value;
     }
 
     public static boolean validTimeZone(String value) {

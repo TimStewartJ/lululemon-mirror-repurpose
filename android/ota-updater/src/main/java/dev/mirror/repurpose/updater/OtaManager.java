@@ -274,7 +274,8 @@ final class OtaManager {
             result.put("deviceFingerprint", Build.FINGERPRINT);
             result.put("supportedFingerprint", SupportedFirmware.FACTORY);
             result.put("supportedFingerprintPatterns", new JSONArray()
-                    .put(SupportedFirmware.SILVERING_PATTERN));
+                    .put(SupportedFirmware.SILVERING_PATTERN)
+                    .put(SupportedFirmware.RECOVERED_AOSP_PATTERN));
             result.put("firmwareSupported", SupportedFirmware.supports(Build.FINGERPRINT));
             result.put("state", state());
             result.put("active", isActive(state()));
