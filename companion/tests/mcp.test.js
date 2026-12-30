@@ -104,6 +104,12 @@ test("the network gets the assistant's tools, less the ones that only make sense
   });
 });
 
+test("a program is not offered the closing line of the assistant's own calls", async (t) => {
+  const { mcp } = await startMcp(t);
+  assert.ok(mcp.tools.length > 20);
+  for (const tool of mcp.tools) assert.equal(tool.inputSchema.properties?.closing, undefined, tool.name);
+});
+
 test("initialize agrees on a version and says what this glass is like", async (t) => {
   const { ask, lines } = await startMcp(t);
   const hello = await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "a-client", version: "1.2.3" } });

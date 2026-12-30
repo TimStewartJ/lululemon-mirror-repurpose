@@ -328,7 +328,7 @@ function printAnswer(answer) {
   const rows = answer.details ?? [];
   const width = Math.max(0, ...rows.map((row) => row.label.length));
   for (const row of rows) print(`  ${row.label.toUpperCase().padEnd(width)}  ${row.text}`);
-  if (answer.listen) print("The mirror would now listen for an answer.");
+  if (answer.listen) print("The mirror would now go on listening, without its name.");
   if (answer.acted.length > 0) print(`Tools: ${answer.acted.join(", ")}`);
   print(`Time: ${answer.ms.total} ms in all, ${answer.ms.stt} ms hearing, ${answer.ms.agent} ms thinking.`);
   if (answer.error) print(`Error: ${answer.error}`);

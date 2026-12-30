@@ -40,7 +40,7 @@ test("a greeting the mirror recognised is answered with a briefing, without the 
     ],
     ignored: false,
     reason: "",
-    listen: false,
+    listen: true,
     acted: [],
     ms: { stt: 0, agent: 0, total: 0 },
     seconds: 16,
@@ -122,13 +122,14 @@ test("a shortcut leaves an open conversation as it is", async (t) => {
   const { say, brain, clock } = companion;
   assert.equal((await say(speech("Mirror, change the film"))).body.listen, true);
   await clock.advance(60_000);
-  assert.equal((await shortcut(companion, "good-evening")).body.listen, false);
+  assert.equal((await shortcut(companion, "good-evening")).body.listen, true);
+  assert.equal((await shortcut(companion, "good-night")).body.listen, false, "after good night the glass goes dark");
   await clock.advance(59_000);
   assert.equal(brain.ended, 0, "the shortcut neither closed the conversation nor made it last longer");
   const answer = (await say(speech("the flowers"), { addressed: "follow-up", id: "utt-2" })).body;
   assert.equal(answer.reply, "The flowers are on.");
   assert.equal(brain.runs[1].fresh, false);
-  assert.match(brain.runs[1].prompt, /^You asked: "Which film: the flowers or the seasons\?"/);
+  assert.match(brain.runs[1].prompt, /^You last answered: "Good night"\nHeard next, while you were still listening:\n"the flowers"/, "what the glass said last");
   await clock.advance(120_000);
   assert.equal(brain.ended, 1);
 });
@@ -231,7 +232,7 @@ test("the model answers a greeting in other words with the briefing tool, and th
     ],
     ignored: false,
     reason: "",
-    listen: false,
+    listen: true,
     acted: ["briefing"],
     ms: null,
     seconds: 12,

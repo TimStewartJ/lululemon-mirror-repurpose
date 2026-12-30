@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { systemClock } from "./clock.js";
 import { describeError } from "./log.js";
-import { runTool } from "./tools.js";
+import { closingOf, joinClosings, runTool } from "./tools.js";
 
 /**
  * The agent harness as the rest of the companion sees it. The scripted brain
@@ -23,7 +23,8 @@ import { runTool } from "./tools.js";
  * @property {() => Promise<void>} start
  * @property {() => Promise<void>} stop
  * @property {() => { ready: boolean, detail: string }} health
- * @property {(run: BrainRun) => Promise<{ text: string }>} run Rejects with a {@link BrainError}.
+ * @property {(run: BrainRun) => Promise<{ text: string, closing?: true }>} run Rejects with a {@link BrainError}.
+ *   `closing` tells that the text came along with a tool call, with no further call to the model.
  * @property {(run: Pick<BrainRun, "fresh"|"system"|"tools">) => void} prepare
  *   A hint that a conversation turn is coming, so a session can be opened meanwhile.
  * @property {() => Promise<void>} endConversation Closes the conversation's session.
@@ -47,6 +48,7 @@ const LONGEST_RETRY_MS = 5 * 60_000;
 const CHECK_EVERY_MS = 60_000;
 const FIRST_ANSWER_WITHIN_MS = 20_000;
 const MODELS_NAMED = 40;
+const NOT_SHOWN = "Your closing was not shown. Make the calls that are still missing for what was asked, if any. Then answer in one line.";
 
 /**
  * @param {Object} options
@@ -272,18 +274,23 @@ function createPiBrain({
             details: {},
           };
         }
-        const content = [{ type: "text", text: JSON.stringify(result) }];
+        const line = holder.turn ? closingOf(tool, args, result, holder.turn, holder.calls) : "";
+        // A model that wrote a line takes what it says for told, and for done, unless it hears otherwise.
+        const told = tool.closes && args?.closing && !line ? { ...result, closing: NOT_SHOWN } : result;
+        const content = [{ type: "text", text: JSON.stringify(told) }];
         // A refusal goes back as a failure, so the model reads why and can call again or answer.
         if (result.error) return { content, details: {}, isError: true };
-        // A tool that ends the turn ends it only when it did what it was asked.
-        return { content, details: {}, terminate: tool.endsTurn === true };
+        // A tool that ends the turn ends it only when it did what it was asked, and so does a call that brought the
+        // closing line. Pi ends the turn when every call of the message says so.
+        if (line) holder.turn.closings.push(line);
+        return { content, details: {}, terminate: tool.endsTurn === true || line !== "" };
       },
     };
   }
 
   function open(system, tools) {
     const { models } = source;
-    const holder = { turn: null, ran: new Set(), asked: new Map() };
+    const holder = { turn: null, calls: 0, ran: new Set(), asked: new Map() };
     const agent = new pi.Agent({
       // Only the tools given here: Pi's agent core has none of its own.
       initialState: { systemPrompt: system, model, thinkingLevel: level, tools: tools.map((tool) => adapt(tool, holder)) },
@@ -300,9 +307,12 @@ function createPiBrain({
       if (event.type === "turn_start") {
         asked = Date.now();
         first = 0;
+        // The model was asked again, so the lines that came with its earlier calls did not end the turn.
+        if (holder.turn) holder.turn.closings = [];
       } else if (event.type === "message_update") {
         first ||= Date.now();
       } else if (event.type === "message_end" && event.message.role === "assistant") {
+        holder.calls = event.message.content.filter((block) => block.type === "toolCall").length;
         // One line per call to the model, to see where the time of a turn goes.
         const usage = event.message.usage ?? {};
         const failed = event.message.stopReason === "error" ? { failed: String(event.message.errorMessage ?? "").slice(0, 200) } : {};
@@ -420,7 +430,8 @@ function createPiBrain({
           live.holder.turn = turn;
           const text = await exchange(live, prompt, deadline - clock.now(), signal);
           if (session !== "conversation") close(live);
-          return { text };
+          const line = joinClosings(turn.closings);
+          return line ? { text: line, closing: true } : { text };
         } catch (error) {
           // A session that failed or was cut off is not trusted with another turn.
           if (live === conversation) conversation = null;

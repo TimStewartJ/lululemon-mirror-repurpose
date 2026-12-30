@@ -182,7 +182,7 @@ test("health, ask and say-wav talk to the running companion", async (t) => {
   fs.writeFileSync(wav, speech("Mirror, go to sleep"));
   const said = await cli(file, "say-wav", wav);
   assert.equal(said.code, 0, said.stderr);
-  assert.match(said.stdout, /Heard: go to sleep\nReply: Good night\.\nTools: set_power\n/);
+  assert.match(said.stdout, /Heard: go to sleep\nReply: Good night\.\nThe mirror would now go on listening, without its name\.\nTools: set_power\n/);
 
   assert.match((await cli(file, "say-wav", path.join(folder, "missing.wav"))).stderr, /could not be read/);
   assert.match((await cli(file, "ask")).stderr, /Give the words to send/);
@@ -208,7 +208,7 @@ test("ask sends a shortcut with --shortcut, and the rows of a card are printed u
   assert.equal(morning.code, 0, morning.stderr);
   assert.match(
     morning.stdout,
-    /^Heard: good morning\nReply: Good morning\n  WEATHER  Overcast, 12\u00B0 now\. High 16\u00B0, rain likely by 11 AM\.\n  TODAY    Nothing on your list\.\nTime: \d+ ms in all, 0 ms hearing, 0 ms thinking\.\n$/,
+    /^Heard: good morning\nReply: Good morning\n  WEATHER  Overcast, 12\u00B0 now\. High 16\u00B0, rain likely by 11 AM\.\n  TODAY    Nothing on your list\.\nThe mirror would now go on listening, without its name\.\nTime: \d+ ms in all, 0 ms hearing, 0 ms thinking\.\n$/,
   );
   const home = await cli(file, "ask", "--shortcut=home", "I'm home");
   assert.match(home.stdout, /^Heard: I'm home\nReply: Welcome home\n  WEATHER  Overcast, 12\u00B0 now\.\n/);

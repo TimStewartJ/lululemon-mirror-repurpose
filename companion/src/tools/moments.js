@@ -111,6 +111,8 @@ export function momentTools({ mirror, clock }) {
         motion: z.enum(["none", "pulse", "float", "spin"]).optional(),
       }),
       changes: true,
+      // A timer is also a reminder on the board: nobody is told when a countdown alone runs out.
+      halfOf: ({ kind }) => kind === "countdown",
       async handler(args, turn) {
         const { kind } = args;
         const moment = { kind };
@@ -170,6 +172,8 @@ export function momentTools({ mirror, clock }) {
         "Give its id from moments in the state, or \"all\" for every one. Widgets and the board are not moments: they stay as they are.",
       schema: z.object({ id: z.string().min(1).max(32) }),
       changes: true,
+      // To stop a timer is also to take its reminder off the board.
+      halfOf: () => true,
       async handler({ id }) {
         const everything = id.trim().toLowerCase() === "all";
         const answer = await mirror.request("DELETE", everything ? "/api/v1/moments" : `/api/v1/moments/${encodeURIComponent(id.trim())}`);

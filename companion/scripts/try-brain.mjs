@@ -11,7 +11,7 @@
 // Without --provider and --model it tries the model the companion's own config names.
 // --endpoint and --api are for a server of one's own, as "endpoint" in the config is.
 // --only runs the requests that contain one of the words, given with commas between them, or that belong to a group
-// of that name (settings, moments); --calls adds one line per call to the model; --verbose prints the companion's whole log.
+// of that name (settings, moments, listening); --calls adds one line per call to the model; --verbose prints the companion's whole log.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -623,6 +623,34 @@ const steps = [
     check: (answer) => (answer.acted.includes("set_clock") && mirror.state.timeZone === "America/Denver" ? "" : `the zone is ${mirror.state.timeZone}`),
     note: () => `zone ${mirror.state.timeZone}, offset ${mirror.state.utcOffsetMinutes} minutes`,
   },
+  // What the mirror hears without its name being certain: a sound it took for the name, and what is said while it goes on listening.
+  {
+    group: "listening",
+    words: "He's got the trademark on the back of his car.",
+    check: (answer) => (answer.ignored ? "" : "it was not ignored"),
+  },
+  {
+    group: "listening",
+    words: "Is it going to rain tomorrow?",
+    check: (answer) => (!answer.ignored && answer.reply ? "" : "it was ignored"),
+  },
+  {
+    group: "listening",
+    words: "Mirror, hide the date.",
+    check: (answer) => (!widget("date").visible && answer.listen ? "" : `date visible ${widget("date").visible}, listens ${answer.listen}`),
+  },
+  {
+    group: "listening",
+    words: "Did you remember to feed the cat?",
+    addressed: "follow-up",
+    check: (answer) => (answer.ignored ? "" : "it was not ignored"),
+  },
+  {
+    group: "listening",
+    words: "No, show it again.",
+    addressed: "follow-up",
+    check: () => (widget("date").visible ? "" : "the date is still hidden"),
+  },
 ];
 
 console.log(`Model ${options.model} of ${options.provider}, reasoning effort ${options.effort}. The fake mirror's zone is ${options.zone} (UTC offset ${offset} minutes); its clock reads ${local(Date.now())}.`);
@@ -640,21 +668,26 @@ console.log(" ready.\n");
 
 const failures = [];
 const totals = [];
+/** How many answers took one call to the model. */
+let atOnce = 0;
 for (const step of steps) {
   const wanted = (word) => step.group === word || step.words.toLowerCase().includes(word);
   if (options.only && !options.only.split(",").some((word) => wanted(word.trim().toLowerCase()))) continue;
   if (mirror.state.automation.sleeping) mirror.state.automation.sleeping = false;
   const before = step.before?.();
   const written = mirror.writes().length;
+  logLines.length = 0;
   const answer = await say(step.words, step.addressed);
   const problem = step.check(answer, before);
   totals.push(answer.ms.agent);
+  const asked = logLines.filter((line) => JSON.parse(line).event === "brain.model_call").length;
+  if (asked === 1) atOnce += 1;
   console.log(`> ${step.words}${step.addressed ? `  (${step.addressed})` : ""}`);
   console.log(`  heard:  ${answer.heard}`);
   console.log(`  tools:  ${answer.acted.join(", ") || "none"}`);
-  console.log(`  reply:  ${answer.ignored ? `(ignored: ${answer.reason})` : answer.reply}${answer.listen ? "  [listens for an answer]" : ""}`);
+  console.log(`  reply:  ${answer.ignored ? `(ignored: ${answer.reason})` : answer.reply}${answer.listen ? "  [goes on listening]" : ""}`);
   printRows(answer);
-  console.log(`  time:   agent ${answer.ms.agent} ms, total ${answer.ms.total} ms; reply ${answer.reply.length} characters`);
+  console.log(`  time:   agent ${answer.ms.agent} ms, total ${answer.ms.total} ms in ${asked} ${asked === 1 ? "call" : "calls"} to the model; reply ${answer.reply.length} characters`);
   if (options.calls) {
     for (const call of logLines.splice(0).map((line) => JSON.parse(line)).filter((entry) => entry.event === "brain.model_call" || entry.event === "tool")) {
       console.log(
@@ -712,7 +745,7 @@ if (!options.only) {
 
 const sorted = [...totals].sort((a, b) => a - b);
 console.log(
-  `${totals.length - failures.length} of ${totals.length} as expected. Agent time: median ${sorted[Math.floor(sorted.length / 2)] ?? 0} ms, longest ${sorted.at(-1) ?? 0} ms.`,
+  `${totals.length - failures.length} of ${totals.length} as expected. Agent time: median ${sorted[Math.floor(sorted.length / 2)] ?? 0} ms, longest ${sorted.at(-1) ?? 0} ms. ${atOnce} took one call to the model.`,
 );
 if (failures.length > 0) console.log(`Not as expected:\n${failures.map((words) => `  ${words}`).join("\n")}`);
 const said = mirror.state.said.filter((caption) => caption.kind === "reply");

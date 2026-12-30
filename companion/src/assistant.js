@@ -1,14 +1,18 @@
 import { BrainError } from "./brain.js";
 import { briefingHeadline, buildBriefing, createBriefingMemory } from "./briefing.js";
 import { describeError } from "./log.js";
+import { hearName } from "./name.js";
 import { conversationMessage, conversationSystem } from "./prompt.js";
 import { asksSomething, fitRows, headline, oneLine, withoutRepeat } from "./reply.js";
 import { fetchState } from "./state.js";
 import { newTurn, toolsFor } from "./tools.js";
 
-const NAME = /^\s*(?:(?:hey|hi|ok|okay)[\s,]+)?(?:mirror|mira|mirra)\b[\s,.!?;:-]*/i;
 // What speech recognition writes when it hears no words: [BLANK_AUDIO], (music).
 const ANNOTATION = /[[(][^\])]*[\])]/g;
+// What it writes for hum and hiss.
+const HUM = /^you[\s.!?]*$/i;
+// Words that join a second thing to the first: "brighter, and add milk".
+const JOINS = /\b(?:and|then|also|plus)\b/i;
 
 const SECOND_LOOK =
   "Weigh those words once more before you let them pass. " +
@@ -17,18 +21,9 @@ const SECOND_LOOK =
   "They are not for you if someone is telling or asking another person something, or speaking about a mirror " +
   "and not to one. Then call ignore again.";
 
-/** Takes one leading "mirror", "hey mirror" and the like off a transcript. */
-export function withoutName(transcript, wakePhrase) {
-  if (typeof wakePhrase !== "string" || !wakePhrase.trim() || wakePhrase === "mirror") {
-    return transcript.replace(NAME, "").trim();
-  }
-  const escaped = wakePhrase.trim().split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const leading = new RegExp("^\\s*" + escaped.join("[\\s,.!?;:-]+") + "\\b[\\s,.!?;:-]*", "i");
-  return transcript.replace(leading, "").trim();
-}
-
-function letters(text) {
-  return (text.match(/\p{L}/gu) ?? []).length;
+/** Whether a transcript holds no words that anyone could mean something by. */
+function saysNothing(words) {
+  return (words.match(/\p{L}/gu) ?? []).length < 2 || HUM.test(words);
 }
 
 /**
@@ -43,7 +38,7 @@ function letters(text) {
  * @property {number} [seconds] How long the glass should show it, when that is not left to the mirror.
  * @property {boolean} ignored
  * @property {string} reason
- * @property {boolean} listen
+ * @property {boolean} listen Whether the mirror goes on listening, so that what is said next needs no name.
  * @property {string[]} acted
  * @property {{ stt: number, agent: number, total: number }} ms
  * @property {string} [error]
@@ -88,7 +83,10 @@ export function createAssistant({
   const conversationTools = toolsFor("conversation", tools);
   /** When the open conversation had its last turn; null when none is open. */
   let lastTurnAt = null;
+  /** What the glass was last given to show as an answer. */
   let lastReply = "";
+  /** Whether that answer asked for the request to be said again. */
+  let askedAgain = false;
   let expiry = null;
   /** Counts agent runs for people, to tell when a state read on arrival has gone stale. */
   let turnsFinished = 0;
@@ -150,29 +148,44 @@ export function createAssistant({
     });
   }
 
-  /** Completes an answer, records it, and returns it. */
-  function finish({ id, source, started, ms, heard = "", reply = "", details = [], seconds, ignored = false, reason = "", acted = [], error }) {
+  /**
+   * Completes an answer, records it, and returns it. `addressed`, `named` and
+   * `closing` are for the log alone: how the words came, whether the name was
+   * found in them, and whether the answer came along with a tool call.
+   */
+  function finish({
+    id, source, started, ms, heard = "", reply = "", details = [], seconds, ignored = false, reason = "", acted = [], error,
+    addressed, named, closing, again = false, called = false, lastWord = false,
+  }) {
     ms.total = clock.now() - started;
+    // After an answer to something said aloud the mirror goes on listening.
+    // Someone who types is not standing there, unless they were asked something.
+    const spoken = source === "voice" || source === "shortcut";
+    const listen = called || (!ignored && reply !== "" && !lastWord && (spoken || asksSomething(reply)));
     /** @type {Answer} */
-    const answer = { id, heard, reply, details, ignored, reason, listen: !ignored && asksSomething(reply), acted, ms };
+    const answer = { id, heard, reply, details, ignored, reason, listen, acted, ms };
+    if (!ignored) {
+      lastReply = reply;
+      askedAgain = again;
+    }
     if (seconds !== undefined) answer.seconds = seconds;
     if (error) answer.error = error;
     activity.add({ at: started, source, heard, reply, details, acted, ignored, reason, ms: ms.total, error });
-    log("exchange", { id, source, heard, reply, details: details.length > 0 ? details : undefined, ignored, reason, acted, ms, error });
+    log("exchange", { id, source, heard, reply, details: details.length > 0 ? details : undefined, ignored, reason, acted, ms, error, addressed, named, closing });
     return answer;
   }
 
   /** The agent's part of an exchange, when its turn in the queue comes. */
   function converse({ id, source, addressed, named, words, started, ms, stateAhead }) {
     return queue.turn(async () => {
-      const common = { id, source, started, ms, heard: words };
+      const common = { id, source, started, ms, heard: words, addressed, named };
       // What the mirror shows may have been changed by the request served
       // before this one, so the state read on arrival is then read again.
       let seen = await stateAhead;
       if (!seen.current()) seen = await readState();
       const budget = Math.min(agentTimeoutMs, started + answerWithinMs - clock.now());
       if (budget < 2000) {
-        return finish({ ...common, reply: "I was busy with something else. Please say it again.", error: "No time was left after waiting." });
+        return finish({ ...common, reply: "I was busy with something else. Please say it again.", again: true, error: "No time was left after waiting." });
       }
       const fresh = isFresh();
       // A briefing the glass showed a moment ago is told to the model, so
@@ -182,52 +195,52 @@ export function createAssistant({
       // Typed words cannot have been overheard, and a sentence that both the
       // mirror and the transcript have beginning with its name was said to it.
       turn.certain = source !== "voice" || named === true;
+      turn.severalAsked = JOINS.test(words);
+      // The answer that a follow-up follows. One that asked for something expects these words.
+      const after = addressed === "follow-up" ? lastReply : "";
+      const expected = after !== "" && (asksSomething(after) || askedAgain);
+      // Words are weighed twice where they were most likely for the mirror.
+      // They were not where its name was taken for heard and is not in them,
+      // nor where the mirror only went on listening after an answer.
+      const weighTwice = !turn.certain && named !== false && (addressed !== "follow-up" || expected || after === "");
       const agentStarted = clock.now();
       let text = "";
+      let closing = false;
       let failure = null;
-      const run = (prompt, fresh, timeoutMs) =>
-        within(
+      const run = async (prompt, fresh, timeoutMs) => {
+        const said = await within(
           brain.run({ session: "conversation", fresh, system: conversationSystem(memory.lines()), prompt, tools: conversationTools, turn, timeoutMs }),
           timeoutMs + 1500,
         );
+        text = said.text;
+        closing = said.closing === true;
+      };
       try {
-        text = (
-          await run(
-            conversationMessage({
-              words,
-              source,
-              addressed,
-              named,
-              question: asksSomething(lastReply) ? lastReply : "",
-              briefing: shown,
-              snapshot: seen.state?.snapshot ?? null,
-            }),
-            fresh,
-            budget,
-          )
-        ).text;
+        await run(
+          conversationMessage({ words, source, addressed, named, after, expected, briefing: shown, snapshot: seen.state?.snapshot ?? null }),
+          fresh,
+          budget,
+        );
         // A model that passed such words over all the same, and so said
         // nothing, is asked once more.
         const left = started + answerWithinMs - clock.now() - 1500;
         if (turn.certain && !oneLine(text) && !turn.card && turn.changes === 0 && left >= 3000) {
           log("request.passed_over", { id });
-          text = (
-            await run(
-              "Those words were addressed to you and are meant for you. Answer them now in one line, or act on them. Do not call ignore.",
-              false,
-              Math.min(agentTimeoutMs, left),
-            )
-          ).text;
+          await run(
+            "Those words were addressed to you and are meant for you. Answer them now in one line, or act on them. Do not call ignore.",
+            false,
+            Math.min(agentTimeoutMs, left),
+          );
         }
         // Words that may or may not have been for the mirror, and were
         // passed over, get a second look. Asked once, the model drops about
         // one request in four that was said to it, now this one and now
         // that; talk between people it drops both times.
         const leftToLook = started + answerWithinMs - clock.now() - 1500;
-        if (!turn.certain && turn.ignored !== null && leftToLook >= 3000) {
+        if (weighTwice && turn.ignored !== null && leftToLook >= 3000) {
           turn.ignored = null;
           log("request.second_look", { id });
-          text = (await run(SECOND_LOOK, false, Math.min(agentTimeoutMs, leftToLook))).text;
+          await run(SECOND_LOOK, false, Math.min(agentTimeoutMs, leftToLook));
         }
       } catch (error) {
         failure = error;
@@ -242,12 +255,13 @@ export function createAssistant({
         closeNow();
         const kind = failure instanceof BrainError ? failure.kind : "failed";
         let reply = "Something went wrong on my side.";
+        const again = kind === "timeout" && turn.changes === 0;
         if (kind === "timeout") {
           reply = turn.changes > 0 ? "That took too long, but part of it is done." : "That took too long. Please try again.";
         } else if (kind === "not-ready") {
           reply = "I can't think right now. Please try again in a minute.";
         }
-        return finish({ ...common, reply, acted, error: `${kind}: ${describeError(failure)}` });
+        return finish({ ...common, reply, again, acted, error: `${kind}: ${describeError(failure)}` });
       }
       if (turn.ignored !== null) {
         // Overheard talk does not open a conversation, and does not prolong one.
@@ -260,14 +274,12 @@ export function createAssistant({
       if (turn.card) {
         // The card a tool made is the answer; whatever the model wrote beside it is not shown.
         const details = fitRows(turn.card.details);
-        lastReply = headline(turn.card.reply, details);
         keepOpen();
-        return finish({ ...common, reply: lastReply, details, seconds: turn.card.seconds, acted });
+        return finish({ ...common, reply: headline(turn.card.reply, details), details, seconds: turn.card.seconds, acted });
       }
       const reply = oneLine(withoutRepeat(text)) || (turn.changes > 0 ? "Done." : "I have no answer to that.");
-      lastReply = reply;
       keepOpen();
-      return finish({ ...common, reply, acted });
+      return finish({ ...common, reply, acted, closing });
     });
   }
 
@@ -287,7 +299,7 @@ export function createAssistant({
     async utterance({ id, wav, pcm, seconds, silent, addressed }) {
       const started = clock.now();
       const ms = { stt: 0, agent: 0, total: 0 };
-      const common = { id, source: "voice", started, ms };
+      const common = { id, source: "voice", started, ms, addressed };
       if (silent || seconds < 0.3) {
         recordings.save(id, wav, started);
         return finish({ ...common, ignored: true, reason: "nothing-heard" });
@@ -305,21 +317,35 @@ export function createAssistant({
       } catch (error) {
         ms.stt = clock.now() - started;
         dropPrepared();
-        return finish({ ...common, reply: "I could not hear that properly. Please say it again.", error: describeError(error) });
+        return finish({ ...common, reply: "I could not hear that properly. Please say it again.", again: true, error: describeError(error) });
       }
       ms.stt = clock.now() - started;
       const plain = transcript.replace(ANNOTATION, " ").replace(/\s+/g, " ").trim();
       const seen = await stateAhead;
-      const words = addressed === "name" ? withoutName(plain, seen.state?.snapshot.wakePhrase) : plain;
-      if (letters(words) < 2) {
-        dropPrepared();
-        return finish({ ...common, heard: words, ignored: true, reason: "nothing-heard" });
+      let words = plain;
+      /** Whether the name is in the words; undefined where nobody can tell. */
+      let named;
+      if (addressed === "name") {
+        const heard = hearName(plain, seen.state?.snapshot.wakePhrase);
+        words = heard.words;
+        // Without the mirror's state its name is not known, and a name that was not found proves nothing.
+        if (heard.found || seen.state) named = heard.found;
       }
-      // Shown at once, without waiting for it, so the person sees what was understood.
-      mirror
-        .call("POST", "/api/v1/assistant/say", { body: { text: oneLine(words), kind: "heard" } })
-        .catch((error) => log("heard.not_shown", { detail: describeError(error) }));
-      return converse({ id, source: "voice", addressed, named: words !== plain, words, started, ms, stateAhead });
+      if (saysNothing(words)) {
+        dropPrepared();
+        // The name alone: the person waits for the mirror to listen, and speaks then.
+        return finish({ ...common, named, called: named === true, heard: words, ignored: true, reason: "nothing-heard" });
+      }
+      // Shown at once, without waiting for it, so the person sees what was
+      // understood. Words that lack the name they were taken for are most
+      // likely talk, and that is not put on the glass; if they are answered
+      // after all, the answer brings them.
+      if (named !== false) {
+        mirror
+          .call("POST", "/api/v1/assistant/say", { body: { text: oneLine(words), kind: "heard" } })
+          .catch((error) => log("heard.not_shown", { detail: describeError(error) }));
+      }
+      return converse({ id, source: "voice", addressed, named, words, started, ms, stateAhead });
     },
 
     /**
@@ -352,11 +378,12 @@ export function createAssistant({
       } catch (error) {
         log("state.unread", { detail: describeError(error) });
         // The greeting alone is still an answer to a greeting.
-        return finish({ ...common, reply: briefingHeadline(shortcut), error: describeError(error) });
+        return finish({ ...common, lastWord: shortcut === "good-night", reply: briefingHeadline(shortcut), error: describeError(error) });
       }
       const briefing = buildBriefing(state, shortcut);
       briefings.note(briefing, state);
-      return finish({ ...common, reply: briefing.reply, details: briefing.details, seconds: briefing.seconds });
+      // After "good night" the glass goes dark, and nothing more is waited for.
+      return finish({ ...common, lastWord: shortcut === "good-night", reply: briefing.reply, details: briefing.details, seconds: briefing.seconds });
     },
 
     /** Ends an open conversation; used when the companion shuts down. */

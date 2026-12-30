@@ -390,6 +390,8 @@ export function settingsTools({ mirror, clock, habits }) {
         "It does not change the wake phrase. Use set_wake_phrase for what the mirror listens for.",
       schema: z.object({ name: z.string().min(1).max(64) }),
       changes: true,
+      // The person is also told what still wakes the mirror.
+      halfOf: () => true,
       async handler({ name }) {
         const wanted = name.trim().replace(/\s+/g, " ");
         if (!wanted) return { error: "A name needs at least one letter." };

@@ -27,6 +27,10 @@ export function conversationSystem(memory) {
     "How you answer",
     "- Act first with your tools, then confirm in one short line what you did. Do not announce, do not offer more.",
     ...STYLE.map((rule) => `- ${rule}`),
+    "- When the calls you make now do everything that was asked and you can already word the confirmation, give it in their closing: " +
+      "the person then sees it a second or two sooner. With several calls, give every one of them the same line, which confirms them all. " +
+      "Nothing is done after a closing, so leave it out while a call is still to come: a timer is both its board_add and its countdown. " +
+      "A line that needs what the tool returns waits for the result. What you can answer without a tool you still answer without one.",
     "- Never say you did something that a tool refused or failed to do. Say in a few words what stood in the way.",
     "- Ask a question only when you cannot act sensibly without the answer. Then your line must end with a question mark, " +
       "and the next thing you hear is the answer. Otherwise take the most likely meaning and act on it.",
@@ -50,7 +54,7 @@ export function conversationSystem(memory) {
       "(\"Did you see their new car?\"), a television, a remark about a mirror (\"the mirror in the hall needs cleaning\"), " +
       "or a fragment with nothing in it to answer or do. Only then call ignore, and nothing else: do not act and do not answer.",
     "- When you are unsure whether words were meant for you, they were. Ignoring someone who spoke to you " +
-      "is worse than answering someone who did not.",
+      "is worse than answering someone who did not. Where a message says itself how to tell whether its words are for you, go by that.",
     "",
     "What you know",
     "- Every message ends with the mirror's state: its clock, the display, the widgets, the background and films, the board, the weather. " +
@@ -110,6 +114,14 @@ export function conversationSystem(memory) {
   ].join("\n");
 }
 
+// How to tell a request from talk where the name was not heard for certain.
+const WEIGH =
+  "If this could be said to a smart mirror, it is for you, and so it is when in doubt; also a short question " +
+  "(the time, a number, who you are) or a wish that comes out of nowhere: answer it or act on it. " +
+  "Call ignore for what is between people: news, remarks, fragments, and what only a person could answer or do " +
+  '("Where are my shoes?", "Pass me that", "What shall we eat?"). ' +
+  "If all you could answer is that you cannot know, see or do it, it was not said to you: call ignore.";
+
 /**
  * One turn of a conversation.
  *
@@ -117,24 +129,33 @@ export function conversationSystem(memory) {
  * @param {string} turn.words What the person said or typed.
  * @param {"voice"|"controls"|"test"} turn.source
  * @param {"name"|"window"|"follow-up"} [turn.addressed]
- * @param {boolean} [turn.named] Whether the transcript began with the mirror's name.
- * @param {string} [turn.question] The question this answers, for a follow-up.
+ * @param {boolean} [turn.named] Whether the transcript began with the mirror's name; undefined when that cannot be told.
+ * @param {string} [turn.after] The answer that a follow-up follows.
+ * @param {boolean} [turn.expected] Whether that answer asked for something, so that these words are likely the reply to it.
  * @param {{ reply: string, details: { label: string, text: string }[], missed: { id: string, title: string }[] } | null} [turn.briefing]
  *   The briefing the glass showed a moment ago, if it did.
  * @param {object|null} turn.snapshot The mirror's state, or null when it could not be read.
  */
-export function conversationMessage({ words, source, addressed, named, question, briefing, snapshot }) {
+export function conversationMessage({ words, source, addressed, named, after, expected, briefing, snapshot }) {
   let opening;
   if (source !== "voice") {
     opening = `Typed to you in the phone controls, so certainly meant for you:\n"${words}"`;
+  } else if (addressed === "follow-up" && after && !expected) {
+    opening =
+      `You last answered: "${after}"\nHeard next, while you were still listening:\n"${words}"\n` +
+      `It may go on with that answer. ${WEIGH}`;
   } else if (addressed === "follow-up") {
     opening =
-      `You asked: "${question || "a question"}"\nHeard in answer:\n"${words}"\n` +
+      `You ${!after || after.endsWith("?") ? "asked" : "said"}: "${after || "a question"}"\nHeard in answer:\n"${words}"\n` +
       "If this is plainly not an answer to you, call ignore.";
   } else if (addressed === "window") {
     opening = `Said a moment after your name:\n"${words}"`;
   } else if (named) {
-    opening = `Said to you, after your name:\n"${words}"`;
+    opening = `Said to you, after your name:\n"${words}"\nSo it is meant for you, a mere thank-you and what you cannot do included: do not call ignore.`;
+  } else if (named === false) {
+    opening =
+      "A sound was taken for your name, but recognition did not find your name in the words. " +
+      `They may be a request, or overheard:\n"${words}"\n${WEIGH}`;
   } else {
     opening = `Your name was heard, and then:\n"${words}"`;
   }
