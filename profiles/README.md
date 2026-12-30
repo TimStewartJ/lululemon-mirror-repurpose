@@ -61,8 +61,8 @@ test refuses an accepted image on a `reported` profile or one without
    `match.moduleMachine` (`aarch64` or `arm`). A pull request sets
    `evidence` to `observed`, adds `match.moduleMachine`, and says where it
    was read in `sources`. `install` stays `null`.
-3. **First flash.** An image built for the profile is written once, by the
-   owner's go-ahead, with `--first-flash <profile>` on `plan` and `flash`
+3. **First flash.** An image built for the profile is written once,
+   with `--first-flash <profile>` on `plan` and `flash`
    ([FIRST-FLASH.md](../silvering/FIRST-FLASH.md)). Only an `observed`
    profile without an accepted image takes the flag.
 4. **Accepted.** Once an image passes the first flash's checks on the unit,

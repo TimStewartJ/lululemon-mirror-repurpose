@@ -3,7 +3,7 @@
 A platform release is a tag of this repository (the Silvering recipe, the
 installer, the tools and the guides) with a signed Mirror Home APK, its
 checksums, release notes and the evidence behind them. Each owner builds
-their own image from their own unit's files; no image is ever published.
+their own image from their own unit's files, so a release carries no image.
 Mirror Home-only releases (`v2.1.0`, `v2.2.0`) follow the same steps without
 the Silvering install.
 
@@ -121,9 +121,9 @@ Every check below and every upload uses `build\release\mirror-home-X.Y.Z.apk`
 
 ## 4. What is published
 
-| Published | Never published |
+| Published | Left out |
 |---|---|
-| The tag | Images (`system.img`, `userdata.img`): they hold the unit's own files |
+| The tag | Images (`system.img`, `userdata.img`): they hold one unit's own files and Qualcomm's |
 | `mirror-home-X.Y.Z.apk` | The unit's copies, their `SHA256SUMS`, logs and journals |
 | `SHA256SUMS.txt` for the attached files | Qualcomm or other vendor files, factory APKs, firmware |
 | Release notes with the evidence | Keys, `keystore.properties`, `.secrets\`, the build host's keys |
