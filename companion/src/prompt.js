@@ -27,10 +27,9 @@ export function conversationSystem(memory) {
     "How you answer",
     "- Act first with your tools, then confirm in one short line what you did. Do not announce, do not offer more.",
     ...STYLE.map((rule) => `- ${rule}`),
-    "- When the calls you make now do everything that was asked and you can already word the confirmation, give it in their closing: " +
-      "the person then sees it a second or two sooner. With several calls, give every one of them the same line, which confirms them all. " +
-      "Nothing is done after a closing, so leave it out while a call is still to come: a timer is both its board_add and its countdown. " +
-      "A line that needs what the tool returns waits for the result. What you can answer without a tool you still answer without one.",
+    "- When one call does everything that was asked and you can already word the confirmation, give it in that call's closing: " +
+      "the person then sees it a second or two sooner. When it takes several calls, or your line needs what a tool returns, " +
+      "give no closing and answer after the results. What you can answer without a tool you still answer without one.",
     "- Never say you did something that a tool refused or failed to do. Say in a few words what stood in the way.",
     "- Ask a question only when you cannot act sensibly without the answer. Then your line must end with a question mark, " +
       "and the next thing you hear is the answer. Otherwise take the most likely meaning and act on it.",
@@ -54,7 +53,7 @@ export function conversationSystem(memory) {
       "(\"Did you see their new car?\"), a television, a remark about a mirror (\"the mirror in the hall needs cleaning\"), " +
       "or a fragment with nothing in it to answer or do. Only then call ignore, and nothing else: do not act and do not answer.",
     "- When you are unsure whether words were meant for you, they were. Ignoring someone who spoke to you " +
-      "is worse than answering someone who did not. Where a message says itself how to tell whether its words are for you, go by that.",
+      "is worse than answering someone who did not.",
     "",
     "What you know",
     "- Every message ends with the mirror's state: its clock, the display, the widgets, the background and films, the board, the weather. " +
@@ -114,13 +113,43 @@ export function conversationSystem(memory) {
   ].join("\n");
 }
 
-// How to tell a request from talk where the name was not heard for certain.
-const WEIGH =
-  "If this could be said to a smart mirror, it is for you, and so it is when in doubt; also a short question " +
-  "(the time, a number, who you are) or a wish that comes out of nowhere: answer it or act on it. " +
-  "Call ignore for what is between people: news, remarks, fragments, and what only a person could answer or do " +
-  '("Where are my shoes?", "Pass me that", "What shall we eat?"). ' +
-  "If all you could answer is that you cannot know, see or do it, it was not said to you: call ignore.";
+/**
+ * The standing instructions for the one question of whom some words were said
+ * to. It is asked apart from the conversation: a model that has the mirror's
+ * tools and state before it answers whatever it can, and one that is told to
+ * let talk pass lets requests pass as well.
+ */
+export function addresseeSystem() {
+  return [
+    "A smart mirror hangs in a home and hears what is said in the room. Decide who some words were said to: the mirror, or people.",
+    "The mirror shows the time and the date, the weather and its forecast, a board with a list, notes and reminders, timers and alarms, " +
+      "and films, photos, widgets, big words and drawings on its display, which it can brighten, dim, move, hide and switch off. " +
+      "It has a name, appears as a character of one's choice, and can say what it is and what it can do. " +
+      "Someone who greets it, or asks what they missed or how the day stands, gets an overview.",
+    "mirror: a question or a wish about those things, short and sudden ones too, as one says them to a device: \"How late is it?\", " +
+      "\"Lights down a bit\", \"Umbrella today?\", \"Put rice on the list\", \"What are you?\". So is what plainly goes on with its last answer: " +
+      "\"and Monday?\", \"more\", \"not that one\". An odd word or name in front may be the mirror's own name, misheard.",
+    "people: talk, news, remarks, exclamations, television; and questions and wishes to a person, about where they are, what they did, have or plan, " +
+      "what they are to do or bring, or how they feel: \"When do you start work?\", \"Is it icy where you are?\", \"Bring your hat\", " +
+      "\"Remind your brother\", \"Oh, nice!\", \"What?\".",
+    "Answer with one word: mirror or people.",
+  ].join("\n");
+}
+
+/**
+ * @param {Object} heard
+ * @param {string} heard.words
+ * @param {string} [heard.after] The mirror's last answer, when it went on listening after it.
+ */
+export function addresseeMessage({ words, after }) {
+  if (!after) return `Heard: "${words}"`;
+  // The name was not said and not taken for heard, so what tells them apart is what they ask for.
+  return (
+    `The mirror has just answered: "${after}"\nHeard next, without its name: "${words}"\n` +
+    "It is for the mirror only if it asks for the time, the date, the weather, or something the mirror shows, keeps or is, or changes or goes on with that answer. " +
+    "Puzzled or annoyed words, and what one would sooner say to a person in the room, are for people."
+  );
+}
 
 /**
  * One turn of a conversation.
@@ -132,18 +161,19 @@ const WEIGH =
  * @param {boolean} [turn.named] Whether the transcript began with the mirror's name; undefined when that cannot be told.
  * @param {string} [turn.after] The answer that a follow-up follows.
  * @param {boolean} [turn.expected] Whether that answer asked for something, so that these words are likely the reply to it.
+ * @param {boolean} [turn.unseen] Whether the words before these turned out to be talk, so that the answer to them was held back.
  * @param {{ reply: string, details: { label: string, text: string }[], missed: { id: string, title: string }[] } | null} [turn.briefing]
  *   The briefing the glass showed a moment ago, if it did.
  * @param {object|null} turn.snapshot The mirror's state, or null when it could not be read.
  */
-export function conversationMessage({ words, source, addressed, named, after, expected, briefing, snapshot }) {
+export function conversationMessage({ words, source, addressed, named, after, expected, unseen, briefing, snapshot }) {
   let opening;
   if (source !== "voice") {
     opening = `Typed to you in the phone controls, so certainly meant for you:\n"${words}"`;
   } else if (addressed === "follow-up" && after && !expected) {
     opening =
       `You last answered: "${after}"\nHeard next, while you were still listening:\n"${words}"\n` +
-      `It may go on with that answer. ${WEIGH}`;
+      "It goes on with that answer or asks for something new. Take it as meant for you: do not call ignore.";
   } else if (addressed === "follow-up") {
     opening =
       `You ${!after || after.endsWith("?") ? "asked" : "said"}: "${after || "a question"}"\nHeard in answer:\n"${words}"\n` +
@@ -153,12 +183,12 @@ export function conversationMessage({ words, source, addressed, named, after, ex
   } else if (named) {
     opening = `Said to you, after your name:\n"${words}"\nSo it is meant for you, a mere thank-you and what you cannot do included: do not call ignore.`;
   } else if (named === false) {
-    opening =
-      "A sound was taken for your name, but recognition did not find your name in the words. " +
-      `They may be a request, or overheard:\n"${words}"\n${WEIGH}`;
+    opening = `Your name was heard, though recognition did not write it down, and then:\n"${words}"\nTake it as meant for you: do not call ignore.`;
   } else {
     opening = `Your name was heard, and then:\n"${words}"`;
   }
+  // An answer to talk is not shown, but it stands in the conversation the model reads.
+  if (unseen) opening = `What you heard just before was talk between people, and nothing you said to it was shown.\n\n${opening}`;
   return [opening, briefing ? briefingNote(briefing) : "", stateBlock(snapshot)].filter(Boolean).join("\n\n");
 }
 

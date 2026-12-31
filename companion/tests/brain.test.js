@@ -502,55 +502,45 @@ test("a call that brings the closing line ends the turn with it, and the convers
   await brain.endConversation();
 });
 
-test("several calls end the turn only when each succeeded and brought a line", async (t) => {
+test("a closing line ends the turn only for one simple call that did what it was asked", async (t) => {
   const { source, ask, asked } = await startBrain(t);
-  const picky = withClosing({
+  const named = withClosing({
     name: "set_name",
     description: "Sets the name.",
     schema: z.object({ name: z.string() }),
     changes: true,
+    halfOf: ({ name }) => name === "Half",
     handler: async ({ name }) => (name === "" ? { error: "A name has letters." } : name === "Bo" ? { name, note: "That is the name already." } : { name }),
   });
-  const both = [withClosing(tools[0]), picky, tools[1]];
-  const say = async (...answers) => {
+  const list = [withClosing(tools[0]), named, tools[1]];
+  const power = ["set_power", { state: "awake", closing: "I'm awake." }];
+  const name = (name, closing = "That is my name.") => ["set_name", { name, closing }];
+  const say = async (answers, extra = {}) => {
     source.answers.length = 0;
     source.answers.push(...answers);
     const before = asked().length;
-    const answer = await ask("do both", { fresh: true, tools: both });
+    const answer = await ask("do it", { fresh: true, tools: list, turn: { ...newTurn("conversation"), ...extra } });
     return [answer, asked().length - before];
   };
-  const power = (closing) => ["set_power", { state: "awake", ...(closing ? { closing } : {}) }];
-  const named = (name, closing) => ["set_name", { name, ...(closing ? { closing } : {}) }];
-  assert.deepEqual(await say(asks(power("I'm awake"), named("Ada", "My name is Ada."))), [{ text: "I'm awake. My name is Ada.", closing: true }, 1]);
-  assert.deepEqual(await say(asks(power("Awake, and called Ada."), named("Ada", "Awake, and called Ada."))), [{ text: "Awake, and called Ada.", closing: true }, 1]);
-  assert.deepEqual(await say(asks(power("I'm awake."), named("Ada", "I'm awake, and called Ada."))), [{ text: "I'm awake, and called Ada.", closing: true }, 1]);
-  assert.deepEqual(await say(asks(power("I'm awake."), named("", "My name is empty.")), "Awake, but unnamed."), [{ text: "Awake, but unnamed." }, 2], "one failed");
-  assert.deepEqual(await say(asks(power("I'm awake."), named("Bo", "I'm Bo now.")), "Awake, and Bo as before."), [{ text: "Awake, and Bo as before." }, 2], "one has something to tell");
-  assert.deepEqual(await say(asks(power("I'm awake."), named("Ada")), "Awake, and Ada."), [{ text: "Awake, and Ada." }, 2], "one brought no line");
-  assert.deepEqual(await say(asks(power("I'm awake."), ["look", {}]), "I see."), [{ text: "I see." }, 2]);
-  assert.deepEqual(await say(asks(power("  "), named("Ada", "I'm Ada.")), "Both done."), [{ text: "Both done." }, 2], "an empty line is none");
-  assert.deepEqual(
-    await say(asks(power("I'm awake."), named("", "I'm nobody.")), asks(named("Ada", "Awake, and called Ada."))),
-    [{ text: "Awake, and called Ada.", closing: true }, 2],
-    "the lines of the first try are gone",
-  );
-});
-
-test("a single call does not close a request for two things, nor one that is half of something", async (t) => {
-  const { source, ask, asked } = await startBrain(t);
-  const moment = withClosing({ name: "show_moment", description: "Shows a moment.", schema: z.object({ kind: z.string() }), changes: true, halfOf: ({ kind }) => kind === "countdown", handler: async () => ({ shown: true }) });
-  const list = [withClosing(tools[0]), moment];
-  source.answers.push(asks(["set_power", { state: "awake", closing: "Awake, and milk is on your list." }]), "Awake. What was the other thing?");
-  assert.deepEqual(await ask("wake up and add milk", { tools: list, turn: { ...newTurn("conversation"), severalAsked: true } }), { text: "Awake. What was the other thing?" });
-  source.answers.push(asks(["show_moment", { kind: "countdown", closing: "The timer is set." }]), "It runs, but I could not note it.");
-  assert.deepEqual(await ask("set a timer", { tools: list }), { text: "It runs, but I could not note it." });
-  source.answers.push(asks(["show_moment", { kind: "text", closing: "There it is." }]));
-  assert.deepEqual(await ask("write hello", { tools: list }), { text: "There it is.", closing: true });
-  assert.equal(asked().length, 5);
-  assert.match(results(asked()[1].context)[0].content[0].text, /"power":"awake","closing":"Your closing was not shown\. Make the calls that are still missing/);
-  // The second of two calls made one after the other may close.
-  source.answers.push(asks(["set_power", { state: "awake", closing: "Awake, with a clock." }]), asks(["show_moment", { kind: "clock", closing: "Awake, with a clock." }]));
-  assert.deepEqual(await ask("wake up and show a clock", { fresh: true, tools: list, turn: { ...newTurn("conversation"), severalAsked: true } }), { text: "Awake, with a clock.", closing: true });
+  const closed = (text, calls) => [{ text, closing: true }, calls];
+  const written = [{ text: "In my own words." }, 2];
+  assert.deepEqual(await say([asks(power)]), closed("I'm awake.", 1));
+  for (const [why, calls, extra] of [
+    ["two calls: one may undo what the other did", [power, name("Ada")]],
+    ["two calls of one tool", [name("Ada"), name("Eve")]],
+    ["a second call that brought no line", [power, ["look", {}]]],
+    ["it failed", [name("")]],
+    ["it has something to tell", [name("Bo")]],
+    ["it is half of something", [name("Half")]],
+    ["the line is empty", [name("Ada", "  ")]],
+    ["two things were asked for", [power], { severalAsked: true }],
+  ]) {
+    assert.deepEqual(await say([asks(...calls), "In my own words."], extra), written, why);
+  }
+  assert.match(results(asked().at(-1).context)[0].content[0].text, /"power":"awake","closing":"Your closing was not shown\. Make the calls that are still missing/);
+  // One after the other they are several calls as well; a call that failed and is made again is not.
+  assert.deepEqual(await say([asks(power), "In my own words."], { changes: 1 }), written);
+  assert.deepEqual(await say([asks(name("")), asks(name("Ada"))]), closed("That is my name.", 2));
 });
 
 test("only the changing tools of a conversation take a closing line", () => {

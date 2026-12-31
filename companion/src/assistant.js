@@ -2,7 +2,7 @@ import { BrainError } from "./brain.js";
 import { briefingHeadline, buildBriefing, createBriefingMemory } from "./briefing.js";
 import { describeError } from "./log.js";
 import { hearName } from "./name.js";
-import { conversationMessage, conversationSystem } from "./prompt.js";
+import { addresseeMessage, addresseeSystem, conversationMessage, conversationSystem } from "./prompt.js";
 import { asksSomething, fitRows, headline, oneLine, withoutRepeat } from "./reply.js";
 import { fetchState } from "./state.js";
 import { newTurn, toolsFor } from "./tools.js";
@@ -87,6 +87,8 @@ export function createAssistant({
   let lastReply = "";
   /** Whether that answer asked for the request to be said again. */
   let askedAgain = false;
+  /** Whether the open conversation holds an answer to talk, which was never shown. */
+  let unseen = false;
   let expiry = null;
   /** Counts agent runs for people, to tell when a state read on arrival has gone stale. */
   let turnsFinished = 0;
@@ -175,6 +177,30 @@ export function createAssistant({
     return answer;
   }
 
+  /**
+   * Whether words that nobody can be sure of were said to the mirror. It is
+   * asked beside the run that answers them, so a request waits no longer for
+   * it.
+   *
+   * @returns {Promise<"mirror"|"people"|"unknown">}
+   */
+  function saidTo({ id, words, after }) {
+    const asked = clock.now();
+    return brain
+      .run({ session: "proactive", system: addresseeSystem(), prompt: addresseeMessage({ words, after }), tools: [], turn: newTurn("conversation"), timeoutMs: 6000 })
+      .then(
+        ({ text }) => {
+          const whom = /^\W*(mirror|people)\b/i.exec(text)?.[1].toLowerCase() ?? "unknown";
+          log("request.judged", { id, whom, ms: clock.now() - asked });
+          return whom;
+        },
+        (error) => {
+          log("request.not_judged", { id, detail: describeError(error) });
+          return "unknown";
+        },
+      );
+  }
+
   /** The agent's part of an exchange, when its turn in the queue comes. */
   function converse({ id, source, addressed, named, words, started, ms, stateAhead }) {
     return queue.turn(async () => {
@@ -192,17 +218,21 @@ export function createAssistant({
       // that "dismiss those" has something to refer to.
       const shown = briefings.recall();
       const turn = newTurn("conversation", seen.state, seen.at);
-      // Typed words cannot have been overheard, and a sentence that both the
-      // mirror and the transcript have beginning with its name was said to it.
-      turn.certain = source !== "voice" || named === true;
       turn.severalAsked = JOINS.test(words);
       // The answer that a follow-up follows. One that asked for something expects these words.
       const after = addressed === "follow-up" ? lastReply : "";
       const expected = after !== "" && (asksSomething(after) || askedAgain);
-      // Words are weighed twice where they were most likely for the mirror.
-      // They were not where its name was taken for heard and is not in them,
-      // nor where the mirror only went on listening after an answer.
-      const weighTwice = !turn.certain && named !== false && (addressed !== "follow-up" || expected || after === "");
+      // Whether the words are more likely talk than a request: its name was
+      // taken for heard and is not in them, or the mirror only went on
+      // listening after an answer.
+      const doubtful = source === "voice" && (named === false || (after !== "" && !expected));
+      // Then somebody else decides, and no tool acts before that is known.
+      // Where there is no telling, the words are answered.
+      const whom = doubtful ? saidTo({ id, words, after }) : null;
+      if (whom) turn.meant = whom.then((said) => said !== "people");
+      // Typed words cannot have been overheard, and a sentence that both the
+      // mirror and the transcript have beginning with its name was said to it.
+      turn.certain = source !== "voice" || named === true || doubtful;
       const agentStarted = clock.now();
       let text = "";
       let closing = false;
@@ -217,14 +247,16 @@ export function createAssistant({
       };
       try {
         await run(
-          conversationMessage({ words, source, addressed, named, after, expected, briefing: shown, snapshot: seen.state?.snapshot ?? null }),
+          conversationMessage({ words, source, addressed, named, after, expected, unseen: !fresh && unseen, briefing: shown, snapshot: seen.state?.snapshot ?? null }),
           fresh,
           budget,
         );
+        unseen = false;
+        if (doubtful && !(await turn.meant)) turn.ignored = "talk";
         // A model that passed such words over all the same, and so said
         // nothing, is asked once more.
         const left = started + answerWithinMs - clock.now() - 1500;
-        if (turn.certain && !oneLine(text) && !turn.card && turn.changes === 0 && left >= 3000) {
+        if (turn.certain && turn.ignored === null && !oneLine(text) && !turn.card && turn.changes === 0 && left >= 3000) {
           log("request.passed_over", { id });
           await run(
             "Those words were addressed to you and are meant for you. Answer them now in one line, or act on them. Do not call ignore.",
@@ -237,13 +269,15 @@ export function createAssistant({
         // one request in four that was said to it, now this one and now
         // that; talk between people it drops both times.
         const leftToLook = started + answerWithinMs - clock.now() - 1500;
-        if (weighTwice && turn.ignored !== null && leftToLook >= 3000) {
+        if (!turn.certain && turn.ignored !== null && leftToLook >= 3000) {
           turn.ignored = null;
           log("request.second_look", { id });
           await run(SECOND_LOOK, false, Math.min(agentTimeoutMs, leftToLook));
         }
       } catch (error) {
         failure = error;
+        // Only someone who surely spoke to the mirror is told of trouble.
+        if (doubtful && (await whom) !== "mirror") turn.ignored = "talk";
       }
       // A tool call that arrives after the answer has gone out must not act.
       turn.closed = true;
@@ -251,8 +285,8 @@ export function createAssistant({
       ms.agent = clock.now() - agentStarted;
       const acted = turn.acted;
 
-      if (failure) {
-        closeNow();
+      if (failure) closeNow();
+      if (failure && turn.ignored === null) {
         const kind = failure instanceof BrainError ? failure.kind : "failed";
         let reply = "Something went wrong on my side.";
         const again = kind === "timeout" && turn.changes === 0;
@@ -266,7 +300,8 @@ export function createAssistant({
       if (turn.ignored !== null) {
         // Overheard talk does not open a conversation, and does not prolong one.
         if (fresh) closeNow();
-        return finish({ ...common, ignored: true, reason: "not-addressed", acted });
+        else unseen = doubtful && !failure;
+        return finish({ ...common, ignored: true, reason: "not-addressed", acted, error: failure ? describeError(failure) : undefined });
       }
       if (turn.briefing) briefings.note(turn.briefing.briefing, turn.briefing.state);
       // Once the items of a briefing were dealt with, what it said of them is out of date.

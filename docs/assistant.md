@@ -243,16 +243,19 @@ to play need an address, which nobody dictates.
    to the companion. If you paused after the name, the sound of the name is
    put in front of the request and the pause is left out, so that the
    companion can check for itself that the Mirror was called.
-4. The companion transcribes it, shows the words on the glass, and gives
-   them to the model together with tools for the Mirror. The model may use
-   several of them, and may look at a picture of the glass.
+4. The companion transcribes it and looks for the name in the words. If the
+   name is there, the words are shown on the glass and always answered. If
+   it is not, the model is asked separately whether they were said to the
+   Mirror or to people. Until that is known nothing is changed, and talk
+   between people is let pass. The model that answers has tools for the
+   Mirror, may use several of them, and may look at a picture of the glass.
 5. The companion's answer comes back and is shown. What is said next, within
    eight seconds or ten after a question, goes to the companion as well, name
-   or no name.
+   or no name. It is checked in the same way unless it answers a question.
 
-From the last word to the answer takes about five seconds with the
+From the last word to the answer takes about three to four seconds with the
 companion in this repository: one for the Mirror to be sure that you have
-finished, one or two to transcribe, and three or more for the model.
+finished, less than one to transcribe, and one and a half to two for the model.
 
 ## What leaves the Mirror
 

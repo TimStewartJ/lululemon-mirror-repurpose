@@ -243,7 +243,12 @@ test("set_background darkens what is behind the widgets, alone or with a change 
   assert.equal(fake.state.layout.background.dim, 0);
   assert.deepEqual(await use("set_background", { mode: "black", dim: 20 }), { background: "black", darkenedBy: "20%" });
   // A darkening that stays is told with the next change, so that nobody takes it to have gone.
-  assert.deepEqual(await use("set_background", { mode: "film" }), { background: "film", darkenedBy: "20%" });
+  assert.deepEqual(await use("set_background", { mode: "film" }), {
+    background: "film",
+    darkenedBy: "20%",
+    note: "It is still darkened by 20%, as before. If it was to be brighter, call again with dim: 0.",
+  });
+  assert.equal((await use("set_background", { video: "flowers" })).darkenedBy, "20%");
   assert.match((await use("set_background", { dim: 95 })).error, /The arguments are not right\. dim/);
   // A film that is not there is not darkened either.
   assert.match((await use("set_background", { video: "the ocean", dim: 50 })).error, /No film matches/);

@@ -111,6 +111,9 @@ export function displayTools({ mirror, clock }) {
     if (dim !== undefined) background.dim = dim;
     // A darkening that is left in force is told as well: it is easily taken to have gone with the old background.
     if (dim !== undefined || background.dim > 0) answer.darkenedBy = `${background.dim ?? 0}%`;
+    if (dim === undefined && background.dim > 0) {
+      answer.note = `It is still darkened by ${background.dim}%, as before. If it was to be brighter, call again with dim: 0.`;
+    }
     layout.background = background;
     await saveLayout(mirror, layout);
     return answer;
@@ -243,7 +246,11 @@ export function displayTools({ mirror, clock }) {
         if (kind === "color" && color === undefined) return { error: "mode color needs color: the colour as #rrggbb." };
         if (video === undefined) return restyle({ mode: kind, photo, color, secondColor, dim });
         const answer = await showFilm(video);
-        if (answer.error || dim === undefined) return answer;
+        if (answer.error) return answer;
+        if (dim === undefined) {
+          const { background } = await mirror.get("/api/v1/dashboard/layout");
+          return background?.dim > 0 ? { ...answer, darkenedBy: `${background.dim}%` } : answer;
+        }
         return { ...answer, ...(await restyle({ dim })) };
       },
     },

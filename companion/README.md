@@ -299,14 +299,13 @@ access.
 In a conversation, every tool that changes something also takes `closing`:
 the line that confirms it, written together with the call. If the call
 succeeds, that line is the answer, and the model is not asked again to write
-one, which saves about half a second. With several calls, all must
-succeed and each must bring a line; lines that say the same are shown once.
-A single call does not close a request that joins two things with "and", nor
-one that is usually only half of the matter: a timer is a countdown and a
-reminder, and to stop it is to take both away.
-If a call fails, or its result has a note for the model, the line is dropped,
-and the model is told so and goes on. Moving widgets often gives
-such a note. Programs on the network and what the companion does by
+one, which saves about half a second. The line is written before anything has
+happened, so it is used only for one simple act. The model answers after it
+has read the results when it makes more than one call, when a request joins
+two things with "and", when a call fails or its result has a note for the
+model, and when a call is usually only half of the matter: a timer is a
+countdown and a reminder, and to stop it is to take both away. Moving widgets
+often gives such a note. Programs on the network and what the companion does by
 itself do not have this argument.
 
 A request within two minutes of the last one continues the same
@@ -450,13 +449,21 @@ list. How the words came decides what happens to them:
 |---|---|
 | Typed in the controls, or beginning with the name | They are always answered. |
 | The name alone | Nothing is answered, and the mirror goes on listening for the request. |
-| Sent for the name, but the name is not in them | Most likely talk. The model answers them if they could be said to a smart mirror, and drops them otherwise. They are not shown on the glass before that. |
-| Said after an ordinary answer, while the mirror still listens | The model is told its last answer and judges in the same way. |
+| Sent for the name, but the name is not in them | A separate question to the model decides whether they were said to the mirror or to people. They are not shown on the glass before that. |
+| Said after an ordinary answer, while the mirror still listens | The same question decides, with the mirror's last answer told. |
 | Said after a question of the mirror's, or after it asked to repeat something | Taken as the answer, unless they plainly are not. |
 | Said after the name and a pause, with the name not in the sound (`window`) | Meant for the mirror, unless they plainly are not. |
 
-In the last two rows the model is asked to weigh words a second time before
-it drops them, because asked once it dropped about one real request in four.
+The separate question is asked beside the run that answers the words, so a
+request does not wait for it. No tool acts before the decision is there, and
+if the words were for people, the answer is dropped. The model that has the
+tools and the mirror's state is not the one to ask: it either answers what
+people ask each other or lets requests pass. If the question fails, the words
+are answered; if the answer fails as well, nothing is shown. The log line `request.judged` has each decision.
+
+In the last two rows the model itself decides, and is asked to weigh the
+words a second time before it drops them, because asked once it dropped about
+one real request in four.
 
 The log line `exchange` has what is needed to judge this without the
 recordings: `addressed` is how the words came, `named` whether the name was

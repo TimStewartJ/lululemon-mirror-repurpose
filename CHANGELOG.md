@@ -18,11 +18,11 @@
 - The companion answers sooner and speaks up less often when it was not
   meant:
   - It looks for the wake phrase in the transcript, also when it is
-    misspelled. Words without it are answered only if they could be meant for
-    a mirror.
+    misspelled. For words without it, the model is asked separately whether
+    they were meant for the Mirror, and talk between people is let pass.
   - Transcribing a typical request takes about half as long, and Whisper no
     longer returns a sentence that nobody said.
-  - Simple actions are confirmed without a second call to the model.
+  - A simple action is confirmed without a second call to the model.
 
 - Two messages that anyone on the network could send no longer end a program
   (both found by [@repairman29](https://github.com/repairman29)):

@@ -39,9 +39,11 @@ import { talkTools } from "./tools/talk.js";
  * @property {"conversation"|"greeting"|"tend"} kind
  * @property {string[]} acted Names of the tools that ran, in order.
  * @property {string|null} ignored The reason given to the ignore tool, if it ran.
+ * @property {Promise<boolean>} [meant] Settles when it is known whether the words were for the mirror; no tool runs before
+ *   that, and none if they were not.
  * @property {boolean} [certain] True when the words were surely meant for the mirror: typed, or begun with its name.
  * @property {boolean} [severalAsked] Whether the request seems to ask for more than one thing.
- * @property {string[]} closings The lines that the calls of the model's last message brought and that hold, in order.
+ * @property {string} closing The line that came with the call that ended the turn, or "".
  * @property {boolean} closed Set when the run is over; a tool call that comes later is refused.
  * @property {number} changes How many tools altered the mirror in this run.
  * @property {number} [deadline] After this moment a greeting may no longer speak.
@@ -58,7 +60,7 @@ import { talkTools } from "./tools/talk.js";
 
 /** @returns {Turn} */
 export function newTurn(kind, state = null, stateAt = 0) {
-  return { kind, acted: [], ignored: null, closings: [], closed: false, changes: 0, state, stateAt };
+  return { kind, acted: [], ignored: null, closing: "", closed: false, changes: 0, state, stateAt };
 }
 
 // In a conversation the answer itself is the line on the glass. Given the say
@@ -100,7 +102,7 @@ export function createTools(context) {
 
 const CLOSING =
   "Your answer to the person, given together with the call: the one line that confirms it. It is shown if the call succeeds, " +
-  "and saves them the wait for you to write it afterwards. Give it when nothing else remains to be done or found out and the line " +
+  "and saves them the wait for you to write it afterwards. Give it when this one call is all there is to do and the line " +
   "needs nothing from the result. Leave it out otherwise, and answer after the result as usual.";
 
 /**
@@ -126,12 +128,14 @@ export function withClosing(tool) {
 /**
  * The line a call brought with it, or "" when it brought none or when it is
  * not to end the turn: the tool did not do what it was asked, or has
- * something to tell the model about it, or something is likely still to do.
+ * something to tell the model about it, or it is not all that is to be done.
  *
- * A model now and then makes the first of two calls and already confirms
- * both. So a request that joins two things is not closed by the first call alone,
- * and neither does a call close one that is half of something (see halfOf).
- * The model then goes on, as it would without the line.
+ * A line is written before anything has happened, so it holds only for one
+ * simple act. With several, one may undo or miss what another did, and a
+ * model now and then makes the first of two calls and already confirms
+ * both. So where more than one call is made, or a request joins two things,
+ * or the call is half of something (see halfOf), the model answers after it
+ * has read the results.
  *
  * @param {Tool} tool
  * @param {any} args
@@ -141,27 +145,8 @@ export function withClosing(tool) {
  */
 export function closingOf(tool, args, result, turn, calls) {
   if (!tool.closes || result.error || result.note || result.notes || typeof args?.closing !== "string") return "";
-  const alone = calls === 1 && turn.changes < 2;
-  if (alone && (turn.severalAsked || tool.halfOf?.(args))) return "";
+  if (calls > 1 || turn.changes > 1 || turn.severalAsked || tool.halfOf?.(args)) return "";
   return oneLine(args.closing);
-}
-
-/**
- * The lines of several calls as one, in the order of the calls. The model is
- * asked to give each the same line, so one whose words are all in another
- * is left out.
- *
- * @param {string[]} lines
- */
-export function joinClosings(lines) {
-  const wordsOf = (line) => new Set(line.toLowerCase().match(/[\p{L}\p{N}]+/gu));
-  const kept = [];
-  for (const line of lines) {
-    const words = wordsOf(line);
-    if (kept.some((other) => words.isSubsetOf(wordsOf(other)))) continue;
-    kept.splice(0, kept.length, ...kept.filter((other) => !wordsOf(other).isSubsetOf(words)), line);
-  }
-  return kept.map((line, index) => (index < kept.length - 1 && !/[.!?]$/.test(line) ? `${line}.` : line)).join(" ");
 }
 
 // Tools that change what is remembered and not the mirror; their calls too may bring the closing line.
@@ -209,6 +194,10 @@ export async function runTool(tool, args, turn, log = () => {}) {
 }
 
 async function runOne(tool, args, turn, log) {
+  if (turn.meant && !(await turn.meant)) {
+    turn.ignored ??= "talk";
+    return { ignored: true };
+  }
   if (turn.closed) return { error: "This request is over. Do nothing more." };
   turn.acted.push(tool.name);
   if (turn.kind === "tend" && tool.changes && turn.changes >= 1) {
