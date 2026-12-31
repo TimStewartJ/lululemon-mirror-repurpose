@@ -6,6 +6,7 @@
   "model": "MODEL_NAME",
   "reasoningEffort": "low",
   "stt": { "model": "small.en", "device": "auto", "python": "~/.local/state/mirror-companion/venv/bin/python" },
+  "speech": { "voice": "Everly", "threads": 2, "python": "" },
   "proactive": { "greet": true, "morningBriefing": true, "reminders": true, "tend": true, "tendMinutes": 60, "quietHours": ["22:30", "06:30"] },
   "keepUtterances": 20,
   "mcp": { "key": "" },

@@ -199,7 +199,7 @@ export function createStt({ python, model, device, modelsDir, script = WORKER, l
 }
 
 /** Calls back for every complete line a stream delivers. */
-function lines(stream, handle) {
+export function lines(stream, handle) {
   let rest = "";
   stream.setEncoding("utf8");
   stream.on("data", (chunk) => {

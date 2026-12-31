@@ -82,7 +82,10 @@ export function buildState({ status, layout, board, films, assistant = null, mom
     voice: status.voice?.state ?? "unknown",
   };
   // Only a Mirror Home that has a volume of its own is asked for it.
-  if (status.sound) snapshot.sound = { volume: status.sound.inForce, chime: Boolean(status.sound.chime) };
+  if (status.sound) {
+    snapshot.sound = { volume: status.sound.inForce, chime: Boolean(status.sound.chime) };
+    if (typeof status.sound.speak === "boolean") snapshot.sound.speaksAnswers = status.sound.speak;
+  }
   if (typeof status.voice?.wakePhrase === "string") {
     snapshot.wakePhrase = status.voice.wakePhrase;
     snapshot.wakePhraseFollowsMascot = Boolean(status.voice.wakePhraseDefault);
@@ -130,6 +133,7 @@ function describeNow(status, now, offsetMinutes) {
 /** How loud the mirror is, in the words of the tool that changes it. */
 export function describeSound(sound) {
   const seen = { volume: sound.inForce, chime: Boolean(sound.chime) };
+  if (typeof sound.speak === "boolean") seen.speaksAnswers = sound.speak;
   if (sound.muted) Object.assign(seen, { volume: 0, muted: true });
   const night = sound.night ?? {};
   seen.atNight = night.enabled ? `at most ${night.volume}, from ${night.from} until ${night.until}` : "no limit";

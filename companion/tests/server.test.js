@@ -14,6 +14,7 @@ test("every route needs the secret", async (t) => {
     ["POST", "/v1/event"],
     ["POST", "/v1/ask"],
     ["POST", "/v1/utterance"],
+    ["GET", "/v1/speech/speech-1"],
     ["GET", "/v1/nothing"],
   ];
   for (const [method, route] of routes) {
@@ -67,6 +68,7 @@ test("health reports every part from what is known, without asking anyone", asyn
     model: "a-model",
     brain: { ready: true, detail: "" },
     stt: { ready: true, model: "small.en", device: "cuda", detail: "" },
+    speech: { ready: true, voice: "Everly", detail: "" },
     mirror: { reachable: true, version: "2.3.0", detail: "" },
     mcp: { on: false, toolsOnly: false, calls: 0 },
     busy: false,
