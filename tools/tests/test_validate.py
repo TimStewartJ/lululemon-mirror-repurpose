@@ -152,9 +152,10 @@ class FakeClock:
 
     def __init__(self):
         self.now = 1_000.0
+        self.tick = 1.0
 
     def monotonic(self):
-        self.now += 1.0
+        self.now += self.tick
         return self.now
 
     def sleep(self, seconds):

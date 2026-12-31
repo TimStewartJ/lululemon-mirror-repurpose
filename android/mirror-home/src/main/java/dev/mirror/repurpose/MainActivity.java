@@ -251,7 +251,8 @@ public final class MainActivity extends Activity {
         media.attach(playerView);
 
         // Where the Mirror answers, in place of a voice.
-        conversation = new ConversationPanel(this);
+        conversation = new ConversationPanel(
+                this, VoiceManager.getInstance(this).light(), VoiceManager.getInstance(this).meter());
         root.addView(conversation, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         conversation.place(configStore.getPanelPlace());

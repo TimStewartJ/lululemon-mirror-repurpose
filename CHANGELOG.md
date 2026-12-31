@@ -4,10 +4,16 @@
 
 - A line of light around the edge of the glass says when to talk to the
   Mirror: on means talk, off means wait ([When to talk](docs/voice.md#when-to-talk)).
-  It comes on while the name is still being said, moves with the voice, runs
-  out when the speaker pauses and goes off when the request is really taken.
+  It comes on while the name is still being said and shows the time left to
+  talk: it runs down while the Mirror waits, a voice fills it and holds it
+  still, and it runs out when the speaker pauses, which is when the request
+  is taken.
   The panel says **Listening** and **One moment** at the right times too: the
   sign for working used to come on while the Mirror was still recording.
+- The Mirror tells a voice from a noise. Clattering dishes no longer fill the
+  light, keep a request from ending or pass for one after an answer. A row
+  of bars in the panel shows what is heard: dots in a quiet room, small and
+  grey for a noise, a tall green wave and **Hearing you** for a voice.
 - After an answer the Mirror goes on listening for eight seconds, or ten
   after a question, so a conversation needs the name only once.
 - A request said after a pause brings the sound of the name along, so that

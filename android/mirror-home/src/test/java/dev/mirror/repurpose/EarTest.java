@@ -10,10 +10,27 @@ public final class EarTest {
     private static final int TENTH = VoiceService.SAMPLE_RATE / 10;
     private final Ear ear = new Ear();
 
-    private void hear(int tenths, double level) {
+    private void hear(int tenths, int level) {
+        short[] sound = sound(TENTH, level);
         for (int index = 0; index < tenths; index++) {
-            ear.hear(level, TENTH);
+            ear.hear(sound, TENTH);
         }
+    }
+
+    private static short[] sound(int samples, int level) {
+        short[] sound = new short[samples];
+        for (int index = 0; index < samples; index++) {
+            sound[index] = (short) (index % 2 == 0 ? level : -level);
+        }
+        return sound;
+    }
+
+    private float loudest() {
+        float loudest = 0f;
+        for (float part : ear.loudness()) {
+            loudest = Math.max(loudest, part);
+        }
+        return loudest;
     }
 
     @Test
@@ -26,15 +43,30 @@ public final class EarTest {
     }
 
     @Test
-    public void aVoiceIsHeardAndSoIsItsEnd() {
+    public void loudnessIsMeasuredAgainstTheRoomAndSyllableBySyllable() {
         hear(80, 40);
-        assertEquals("A room by itself is quiet", 0f, ear.loudness(), 0.01f);
+        assertEquals("A room by itself is quiet", 0f, loudest(), 0.01f);
         hear(10, 2_000);
-        assertEquals(0, ear.quietMs());
-        assertTrue("It moves with a voice: " + ear.loudness(), ear.loudness() > 0.8f);
-        hear(3, 45);
-        assertEquals(300, ear.quietMs());
-        assertEquals(0f, ear.loudness(), 0.01f);
+        assertTrue("A voice is loud: " + loudest(), loudest() > 0.8f);
+        short[] syllable = sound(TENTH, 40);
+        System.arraycopy(sound(TENTH / 4, 2_000), 0, syllable, TENTH / 4, TENTH / 4);
+        ear.hear(syllable, TENTH);
+        float[] parts = ear.loudness();
+        assertEquals(Ear.SLICES, parts.length);
+        assertTrue(parts[0] < 0.01f && parts[1] > 0.8f && parts[2] < 0.01f && parts[3] < 0.01f);
+        hear(1, 45);
+        assertEquals(0f, loudest(), 0.01f);
+    }
+
+    @Test
+    public void theThresholdLiesAboveTheRoomAndBelowTheSpeaker() {
+        assertEquals(Math.sqrt(50 * 3_000.0), Ear.threshold(new double[]{50}, new double[]{3_000}), 0.01);
+        // A room nearly as loud as the speaker: twice the room, so that the room alone is quiet.
+        assertEquals(2_000, Ear.threshold(new double[]{1_000}, new double[]{1_500}), 0.01);
+        // A microphone that delivers nothing between words.
+        assertEquals(Math.sqrt(3_000.0), Ear.threshold(new double[]{0}, new double[]{3_000}), 0.01);
+        assertEquals(30, Ear.threshold(new double[0], new double[0]), 0.01);
+        assertEquals(0, Ear.level(new short[8], 0, 0), 0);
     }
 
     @Test
@@ -60,10 +92,9 @@ public final class EarTest {
     public void aVoiceFromAcrossARoomWithSoundInItIsHeardToo() {
         hear(80, 300);
         hear(5, 900);
-        assertEquals(0, ear.quietMs());
-        assertTrue(ear.loudness() > 0f);
+        assertTrue(loudest() > 0f);
         hear(4, 320);
-        assertEquals(400, ear.quietMs());
+        assertEquals(0f, loudest(), 0f);
     }
 
     @Test

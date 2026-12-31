@@ -36,10 +36,11 @@ which fades in when there is something to say and out again afterwards:
 
 | The glass shows | Meaning |
 |---|---|
-| **Listening** | The Mirror heard its name, or somebody speaking on after an answer, and takes down what is said. |
+| **Listening**, over a row of dots | The Mirror heard its name and waits for you to speak. The dots stir, small and grey, when it hears a noise. |
+| **Hearing you**, over a green wave | It hears a voice, and takes down what is said. |
 | **One moment**, over a bar that goes to and fro | The Mirror has the request and waits for the answer. |
 | Your words, small and in quotation marks | What the companion understood you to say. They stay above the answer, so that a mishearing can be seen for what it is. |
-| A sentence | The answer. It stays for about as long as it takes to read, and for as long as you can go on without the name; it makes room when you do. A question stays while you answer it. |
+| A sentence | The answer. It stays for about as long as it takes to read, and for as long as you can go on without the name; it makes room when you do. The row of dots under it says that you can. A question stays while you answer it. |
 | A heading with rows under it | An answer in several parts, such as where the day stands: each row has a label (**WEATHER**, **MISSED**, **TODAY**) and a line or two of words. It stays longer, up to thirty seconds. |
 | A sentence that ends in a question mark | The assistant needs to know more. Answer within ten seconds, without the name. |
 | **The assistant isn't answering** | The companion could not be reached or failed. The controls say why. |
@@ -59,7 +60,7 @@ the name again.
 
 A [line of light](voice.md#when-to-talk) around the edge of the glass says
 when to talk: on means talk, off means wait. It slowly runs out while the
-Mirror waits for you to go on.
+Mirror waits for you to go on, and stands still while you speak.
 
 Whatever is said in the room in those seconds goes to the companion too. It
 is told that no name was heard, and drops what does not carry on the
@@ -95,7 +96,7 @@ greeting, "Mirror, dismiss those" marks the ones it has just listed as done.
 The Mirror can answer as a small character that stands above its words.
 Choose one under **Settings > Assistant > Character** in the controls; it
 says hello on the glass when you do. With **None**, which is how a Mirror
-starts, the panel shows three breathing dots beside **Listening** instead.
+starts, the panel shows its words by themselves.
 
 With the assistant on you can also ask for one: "Mirror, be the cat",
 "Mirror, can you be a ghost?", "Mirror, next character", "Mirror, no
@@ -235,9 +236,9 @@ to play need an address, which nobody dictates.
    is not one of its commands. It must be sure of the name; what follows it
    may be anything.
 2. The Mirror waits until you have stopped
-   talking: until the room is as quiet as before and the recogniser has no
-   more words under way, for at most twelve seconds. Then the light goes out
-   and the glass shows **One moment**.
+   talking: until it has heard no voice for nine tenths of a second, whatever
+   other noise there is, and for at most twelve seconds. Then the light goes
+   out and the glass shows **One moment**.
 3. That stretch of sound, from a second before the name, is cut out of
    the half minute that the recogniser's process keeps in memory, and sent
    to the companion. If you paused after the name, the sound of the name is

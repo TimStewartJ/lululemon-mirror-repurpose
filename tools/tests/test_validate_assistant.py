@@ -3,6 +3,7 @@ import io
 import json
 import pathlib
 import re
+import struct
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,9 @@ def picture(width, height, size):
     frame = b"\xff\xc0" + (17).to_bytes(2, "big") + b"\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big")
     start = b"\xff\xd8\xff\xe0" + (16).to_bytes(2, "big") + b"JFIF\0" + bytes(9)
     return (start + frame + bytes(10)).ljust(size, b"\0")
+
+
+DISHES = validate.clatter(4)
 
 
 class AssistingMirror(SpeakingMirror):
@@ -58,6 +62,9 @@ class AssistingMirror(SpeakingMirror):
         with wave.open(str(validate.VOICE_CLIPS / validate.ASSISTANT_CLIP), "rb") as clip:
             self.request_sound = clip.readframes(clip.getnframes())
         self.request_clip = (validate.VOICE_CLIPS / validate.ASSISTANT_CLIP).read_bytes()
+        # Until when a voice is heard, when the request it makes is taken, and until when that is worked on.
+        self.voice_until = self.working_until = 0.0
+        self.taken_at = None
 
     # ---- the companion, as the Mirror reaches it
 
@@ -170,7 +177,40 @@ class AssistingMirror(SpeakingMirror):
 
     # ---- greetings
 
+    def hear_dishes(self, frames):
+        """Dishes, by themselves or after a request; anything else was not dishes."""
+        if not frames.endswith(DISHES):
+            return False
+        now = self.clock.now
+        if frames != DISHES:
+            words = (len(frames) - len(DISHES)) / 32_000 - validate.ASSISTANT_CLIP_SILENCE[1] / 16_000
+            self.voice_until = now + words
+            self.taken_at = self.voice_until + (4 if "held-up-by-dishes" in self.faults else 0.9)
+            self.lit_until = self.taken_at
+        elif "filled-by-dishes" in self.faults:
+            self.voice_until = now + 4
+        return True
+
+    def lit(self):
+        return self.clock.now >= self.working_until and super().lit()
+
+    def light(self, light):
+        left = max(0.0, self.lit_until - self.clock.now)
+        waiting = light["state"] == "waiting"
+        light["leftMs"] = round(left * 1000) if waiting else None
+        light["lit"] = 0 if not waiting else 1 if self.clock.now <= self.voice_until else min(1, round(left / 6, 2))
+        light["afterWordsMs"] = 900
+
     def settle(self):
+        if self.taken_at is not None and self.clock.now >= self.taken_at:
+            self.taken_at = None
+            self.window_until = self.lit_until = 0.0
+            now = self.clock.now
+            self.hear_request()
+            # The companion takes its time, but a Mirror does not stand still meanwhile.
+            self.clock.now = now
+            self.working_until = now + 4
+            self.answer_until = self.lit_until = self.working_until + 8
         """Time passes between one look at the Mirror and the next."""
         if self.sleep_at is not None and self.clock.now >= self.sleep_at:
             self.sleeping, self.sleep_at = True, None
@@ -250,12 +290,17 @@ class AssistingMirror(SpeakingMirror):
             self.api.calls.append((method, path, body))
             self.hear_request()
             return Reply(202, {"accepted": True}, {})
+        if route == ("POST", "/api/v1/voice/test/clip") and self.hear_dishes(options["data"][44:]):
+            return Reply(202, {"accepted": True}, {})
         if route == ("POST", "/api/v1/voice/test/clip") and options.get("data") not in self.clips:
             # The same request with a pause after the name.
             self.hear("mirror")
             self.paused = True
             return Reply(202, {"accepted": True}, {})
         reply = super().call(method, path, body, **options)
+        if route == ("GET", "/api/v1/voice"):
+            self.light(reply.body["light"])
+            reply.body["recogniser"]["voiceWorkMs"] = 40.0
         if route == ("GET", "/api/v1/voice") and self.paused:
             self.paused = False
             self.window_until = self.lit_until = 0.0
@@ -462,6 +507,9 @@ class AssistingMirror(SpeakingMirror):
 class AssistantVerdictTest(unittest.TestCase):
     def run_check(self, check, *faults, **options):
         mirror = AssistingMirror(self, *faults, **options)
+        if check is validate.check_assistant_light:
+            # It measures tenths of a second.
+            mirror.clock.tick = 0.02
         with tempfile.TemporaryDirectory() as directory:
             ctx = mirror.context(directory)
             check(ctx)
@@ -617,11 +665,22 @@ class AssistantVerdictTest(unittest.TestCase):
     def test_the_assistant_checks_follow_the_voice_checks_and_come_before_the_restarts(self):
         names = [name for name, _, _, _ in validate.EMULATOR_CHECKS]
         self.assertEqual(
-            ["assistant-off", "assistant-asks", "assistant-voice", "assistant-greets"],
+            ["assistant-off", "assistant-asks", "assistant-voice", "assistant-light", "assistant-greets"],
             [name for name in names if name.startswith("assistant-")],
         )
         self.assertEqual(names.index("voice-permission") + 1, names.index("assistant-off"))
         self.assertLess(names.index("assistant-greets"), names.index("restart"))
+
+    def test_dishes_do_nothing_to_the_time_to_talk(self):
+        check = validate.check_assistant_light
+        self.fails(check, "filled-by-dishes", "Dishes changed the time to talk")
+        self.fails(check, "held-up-by-dishes", "the request was taken after")
+
+    def test_dishes_are_the_same_loud_sound_every_time(self):
+        dishes = validate.clatter(1)
+        self.assertEqual(2 * 16_000, len(dishes))
+        self.assertEqual(dishes, validate.clatter(1))
+        self.assertGreater(max(abs(sample) for sample, in struct.iter_unpack("<h", dishes)), 6_000)
 
     def test_the_request_clip_is_as_the_recogniser_takes_it_and_as_the_check_reads_it(self):
         with wave.open(str(validate.VOICE_CLIPS / validate.ASSISTANT_CLIP), "rb") as clip:
