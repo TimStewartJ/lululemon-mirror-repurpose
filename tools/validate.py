@@ -3664,6 +3664,114 @@ def check_cast_numbers(ctx: Context) -> None:
     )
 
 
+def media_step(ctx: Context) -> int:
+    """How loud Android itself says that media plays on the speaker."""
+    streams = ctx.adb.shell("dumpsys", "audio")
+    found = re.search(r"STREAM_MUSIC:.*?\(speaker\): (\d+)", streams, re.DOTALL)
+    require(found, "Android does not say how loud media plays")
+    return int(found.group(1))
+
+
+def check_sound(ctx: Context) -> None:
+    first = ctx.api.expect("GET", "/api/v1/sound")
+    require(
+        first["volume"] <= 3 and not first["muted"] and not first["chime"],
+        f"A Mirror does not begin quiet and without a chime: {describe(first)}",
+    )
+
+    def heard(change: dict, in_force: int) -> dict:
+        report = ctx.api.expect("PUT", "/api/v1/sound", change)
+        step = media_step(ctx)
+        require(report["inForce"] == in_force, f"After {change} the volume in force is {report['inForce']}, not {in_force}")
+        require(
+            step == report["system"]["step"] and (step == 0) == (in_force == 0),
+            f"After {change} Android plays media at step {step}: {describe(report)}",
+        )
+        return report
+
+    # The night is to begin after the volume was set, so not in the last seconds of a minute.
+    left = 60 - ctx.device_now() / 1000 % 60
+    if left < 10:
+        time.sleep(left + 1)
+    offset = ctx.api.expect("GET", "/api/v1/status")["utcOffsetMinutes"]
+    minute = (ctx.device_now() // 60_000 + offset) % 1440
+
+    def at(offset: int) -> str:
+        return "{:02d}:{:02d}".format(*divmod((minute + offset) % 1440, 60))
+
+    try:
+        heard({"night": {"enabled": False}}, first["volume"])
+        quiet = heard({"volume": 2}, 2)["system"]["step"]
+        loud = heard({"volume": 8}, 8)["system"]["step"]
+        require(quiet < loud, f"Volume 2 is step {quiet} and volume 8 step {loud}")
+        heard({"muted": True}, 0)
+        played = ctx.api.expect("POST", "/api/v1/sound/chime", {})
+        require(played == {"played": False}, "A muted Mirror says that it played its chime")
+        heard({"muted": False}, 8)
+        # The night came after the volume was set, so its limit holds; a volume set in it is obeyed.
+        heard({"night": {"enabled": True, "from": at(1), "until": at(90), "volume": 1}}, 8)
+        time.sleep(61)
+        wait_for("the night to make the Mirror quieter", lambda: media_step(ctx) == 1, timeout=60)
+        require(ctx.api.expect("GET", "/api/v1/sound")["nightLimitHolds"], "The night's limit is not reported")
+        heard({"volume": 4}, 4)
+        played = ctx.api.expect("POST", "/api/v1/sound/chime", {})
+        require(played == {"played": True}, "The chime did not play when asked for")
+        for body in ({"volume": 11}, {"volume": "3"}, {"muted": 1}, {"night": {"from": "late"}}, {"night": {"from": at(90)}}):
+            expect_refused(ctx.api.call("PUT", "/api/v1/sound", body), 400, f"{body}")
+        kept = ctx.api.expect("GET", "/api/v1/status")["sound"]
+        require(kept["volume"] == 4 and kept["night"]["volume"] == 1, f"A refused change changed something: {describe(kept)}")
+    finally:
+        ctx.api.expect("PUT", "/api/v1/sound", {
+            "volume": first["volume"], "muted": first["muted"], "chime": first["chime"], "night": first["night"],
+        })
+
+
+def check_chime(ctx: Context) -> None:
+    listening_voice(ctx)
+    ctx.lit_peak()
+    ctx.set_automation(enabled=False)
+
+    def chimes() -> int:
+        return ctx.api.expect("GET", "/api/v1/sound")["chimes"]
+
+    first = ctx.api.expect("GET", "/api/v1/sound")
+    with companion_for(ctx) as companion:
+        try:
+            answer = {"heard": "What is the weather like today?", "reply": "Mild and dry.", "listen": True, "delaySeconds": 2}
+            companion.script(answer, answer)
+            hear(ctx, ASSISTANT_CLIP)
+            wait_for("a request to be answered", lambda: companion.sent("/v1/utterance"), timeout=VOICE_ACT_SECONDS)
+            on_glass(ctx, "Mild and dry.", "the answer")
+            require(chimes() == first["chimes"], "The Mirror chimes though nobody switched that on")
+            light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
+
+            ctx.api.expect("PUT", "/api/v1/sound", {"chime": True, "volume": 2})
+            hear(ctx, ASSISTANT_CLIP)
+            wait_for("a second request to arrive", lambda: len(companion.sent("/v1/utterance")) == 2, timeout=VOICE_ACT_SECONDS)
+            require(chimes() == first["chimes"], "The Mirror chimed while somebody spoke, or before it had answered")
+            wait_for("the chime with the answer", lambda: chimes() == first["chimes"] + 1, timeout=10)
+            light_is(ctx, "off", "The chime is not taken for somebody speaking", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
+
+            # The name alone: the chime answers it.
+            say(ctx, "mirror")
+            wait_for("the chime to answer the name", lambda: chimes() == first["chimes"] + 2, timeout=5)
+            time.sleep(1)
+            require(chimes() == first["chimes"] + 2, "One name was answered with more than one chime")
+            light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
+
+            for words, wanted in (("mirror louder", 3), ("mirror volume down", 2), ("mirror quieter", 1)):
+                say(ctx, words)
+                wait_for(
+                    f'"{words}" to make the volume {wanted}',
+                    lambda: ctx.api.expect("GET", "/api/v1/sound")["volume"] == wanted,
+                    timeout=5,
+                )
+            require(chimes() == first["chimes"] + 2, "The Mirror chimed for a command said in one breath")
+        finally:
+            ctx.api.expect("PUT", "/api/v1/sound", {"chime": first["chime"], "volume": first["volume"]})
+            ctx.set_automation(enabled=False)
+
+
 def check_device_inventory(ctx: Context) -> None:
     inventory = ctx.api.expect("GET", "/api/v1/device/inventory")
     require(inventory["schema"] == "mirror-inventory/1", f"Inventory: {describe(inventory)}")
@@ -3853,6 +3961,7 @@ EMULATOR_CHECKS: list[tuple[str, str, Callable[[Context], None], bool]] = [
     ("health", "The health report describes this device and shows no faults", check_health, False),
     ("no-vendor-service", "Without the factory service, Home's window or Android's setting holds the brightness and Home keeps the name", check_no_vendor_service, False),
     ("cast-numbers", "A cast whose speed, volume or time is no number is refused, and Home goes on", check_cast_numbers, False),
+    ("sound", "One volume holds for all that plays, can be muted, and is less at night until somebody changes it", check_sound, False),
     ("device-inventory", "Mirror Home describes its unit as ADB does, and sends the system partition as a tar that matches the device", check_device_inventory, False),
     ("scan-guard", "Asked to, Android stops scanning for Wi-Fi while connected; asked again, it scans as before", check_scan_guard, False),
     ("updater-held", "Mirror Home keeps the OTA supervisor from being ended first, and the supervisor does not need it to", check_updater_held, False),
@@ -3870,6 +3979,7 @@ EMULATOR_CHECKS: list[tuple[str, str, Callable[[Context], None], bool]] = [
     ("assistant-asks", "A typed request reaches the companion; its answer, its lines and a picture of the glass come back", check_assistant_asks, False),
     ("assistant-voice", "Said to the Mirror, what is no command of its own reaches the companion as sound", check_assistant_voice, False),
     ("assistant-greets", "Greeted, the Mirror shows where things stand; told good night, it answers and then goes dark", check_assistant_greets, False),
+    ("chime", "Switched on, the chime says whose turn it is, and never sounds while somebody speaks", check_chime, False),
     ("returns-to-front", "A screen that covers the dashboard does not stay in front", check_returns_to_front, False),
     ("wakes-display", "A display that Android put to sleep is woken again", check_wakes_display, False),
     ("cold-start", "Starting Home never lights the whole screen", check_cold_start, False),

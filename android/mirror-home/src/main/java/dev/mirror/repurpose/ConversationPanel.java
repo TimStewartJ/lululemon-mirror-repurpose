@@ -28,8 +28,7 @@ import java.util.Locale;
 
 /**
  * Where the Mirror answers: a small panel on the glass, in place of a
- * voice. Nobody wants a mirror to talk back. It stands low and in the
- * middle unless its owner chose another place ({@link PanelPlace}).
+ * voice. It stands low and in the middle unless its owner chose another place ({@link PanelPlace}).
  *
  * <p>It is read from across a room, in passing, so it shows one thing at a
  * time and says which: "Listening" while the Mirror listens; "One moment"

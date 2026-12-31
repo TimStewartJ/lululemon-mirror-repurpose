@@ -40,6 +40,7 @@ public final class ControlServer extends NanoHTTPD {
     private final BoardStore board;
     private final Moments moments = Moments.getInstance();
     private final MediaPlaybackManager media;
+    private final SoundManager sound;
     private final MirrorBinderClient mirror;
     private final DeviceControls controls;
     private final NoteStore notes;
@@ -61,6 +62,7 @@ public final class ControlServer extends NanoHTTPD {
         automation = AutomationManager.getInstance(context);
         board = BoardStore.getInstance(context);
         media = MediaPlaybackManager.getInstance(context);
+        sound = SoundManager.getInstance(context);
         mirror = MirrorBinderClient.getInstance(context);
         controls = DeviceControls.getInstance(context);
         notes = NoteStore.getInstance(context);
@@ -387,6 +389,15 @@ public final class ControlServer extends NanoHTTPD {
                     && "/api/v1/voice/test/clip".equals(uri)) {
                 return hearVoiceClip(session);
             }
+            if (Method.GET.equals(session.getMethod()) && "/api/v1/sound".equals(uri)) {
+                return response(Response.Status.OK, sound.snapshot());
+            }
+            if (Method.PUT.equals(session.getMethod()) && "/api/v1/sound".equals(uri)) {
+                return updateSound(readJson(session));
+            }
+            if (Method.POST.equals(session.getMethod()) && "/api/v1/sound/chime".equals(uri)) {
+                return response(Response.Status.OK, new JSONObject().put("played", voice.chime()));
+            }
             if (Method.GET.equals(session.getMethod()) && "/api/v1/assistant".equals(uri)) {
                 return response(Response.Status.OK, assistant.snapshot());
             }
@@ -615,6 +626,7 @@ public final class ControlServer extends NanoHTTPD {
         result.put("backgroundVideos", backgroundVideos.selectionSnapshot());
         result.put("automation", automation.snapshot());
         result.put("voice", voice.summary());
+        result.put("sound", sound.snapshot());
         result.put("assistant", assistant.summary());
         result.put("weather", weather.snapshot(false));
         result.put("notesVersion", notes.version());
@@ -1797,6 +1809,14 @@ public final class ControlServer extends NanoHTTPD {
         }
         media.seek(seconds);
         return response(Response.Status.ACCEPTED, new JSONObject().put("time", seconds));
+    }
+
+    private Response updateSound(JSONObject body) throws JSONException {
+        try {
+            return response(Response.Status.OK, sound.update(body));
+        } catch (IllegalArgumentException refused) {
+            return error(Response.Status.BAD_REQUEST, refused.getMessage());
+        }
     }
 
     private Response setMediaVolume(JSONObject body) throws JSONException {

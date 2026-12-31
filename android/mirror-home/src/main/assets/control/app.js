@@ -35,6 +35,9 @@
   var wakeEdited = false;
   var wakeBusy = false;
   var scanGuardBusy = false;
+  /* How loud the mirror is, as it last said; and whether a change of that is on its way. */
+  var sound = null;
+  var soundBusy = false;
   var assistantReport = null;
   var assistantBusy = false;
   var assistantEdited = false;
@@ -623,6 +626,7 @@
           renderWeatherStatus(next.weather);
         }
         if (next.automation) renderMotionStatus(next.automation);
+        renderSound(next.sound);
         renderVoiceSummary(next.voice);
         renderAssistantSummary(next.assistant);
         renderScanGuard(next.wifi && next.wifi.scanGuard);
@@ -1727,10 +1731,48 @@
     element.classList.toggle('quiet', !guard.enabled);
   }
 
+  /* ---------- Sound ---------- */
+
+  function volumeText(volume) {
+    return volume === 0 ? 'Off' : String(volume);
+  }
+
+  function renderSound(report) {
+    if (!report || soundBusy) return;
+    sound = report;
+    var night = report.night || {};
+    [['volume', report.inForce], ['sound-night-volume', night.volume],
+      ['sound-night-from', night.from], ['sound-night-until', night.until]].forEach(function (entry) {
+      var input = byId(entry[0]);
+      input.disabled = false;
+      if (document.activeElement !== input) input.value = String(entry[1]);
+    });
+    byId('volume-output').textContent = report.muted ? 'Muted' : volumeText(report.inForce) +
+      (report.nightLimitHolds && report.inForce < report.volume ? ' at night' : '');
+    byId('sound-night-output').textContent = volumeText(night.volume);
+    byId('sound-chime').disabled = false;
+    byId('sound-chime').checked = Boolean(report.chime);
+    byId('sound-night').disabled = false;
+    byId('sound-night').checked = Boolean(night.enabled);
+    byId('sound-play').disabled = report.inForce === 0;
+  }
+
+  function changeSound(change, message) {
+    soundBusy = true;
+    setMessage(message, '');
+    request('/api/v1/sound', json('PUT', change)).then(function (report) {
+      soundBusy = false;
+      renderSound(report);
+    }).catch(function (error) {
+      soundBusy = false;
+      renderSound(sound);
+      setMessage(message, error.message, true);
+    });
+  }
+
   /* ---------- Voice ---------- */
 
-  function voiceStatusText(voice) {
-    var silent = voiceReport && voiceReport.microphone && voiceReport.microphone.silent;
+  function voiceStatusText(voice) {    var silent = voiceReport && voiceReport.microphone && voiceReport.microphone.silent;
     switch (voice.state) {
       case 'off':
         return 'Off. Nothing is listening.';
@@ -2092,6 +2134,15 @@
     request('/api/v1/control/brightness', json('POST', { value: Number(byId('brightness').value) }))
       .then(function () { return refreshStatus(); })
       .catch(function (error) { setMessage('home-message', error.message, true); });
+  });
+
+  byId('volume').addEventListener('input', function () {
+    byId('volume-output').textContent = volumeText(Number(byId('volume').value));
+  });
+  byId('volume').addEventListener('change', function () {
+    var slider = byId('volume');
+    slider.blur();
+    changeSound({ volume: Number(slider.value) }, 'home-message');
   });
 
   byId('wake-now').addEventListener('click', function () {
@@ -3273,6 +3324,34 @@
       renderVoice(voiceReport);
       setMessage('voice-message', error.message, true);
     });
+  });
+
+  byId('sound-chime').addEventListener('change', function () {
+    changeSound({ chime: byId('sound-chime').checked }, 'sound-message');
+  });
+  byId('sound-play').addEventListener('click', function () {
+    setMessage('sound-message', '');
+    request('/api/v1/sound/chime', json('POST', {})).then(function (answer) {
+      if (!answer.played) setMessage('sound-message', 'The mirror could not play it: its sound is off.', true);
+    }).catch(function (error) { setMessage('sound-message', error.message, true); });
+  });
+  byId('sound-night').addEventListener('change', function () {
+    changeSound({ night: { enabled: byId('sound-night').checked } }, 'sound-message');
+  });
+  [['sound-night-from', 'from'], ['sound-night-until', 'until']].forEach(function (entry) {
+    byId(entry[0]).addEventListener('change', function () {
+      var night = {};
+      night[entry[1]] = byId(entry[0]).value;
+      if (night[entry[1]]) changeSound({ night: night }, 'sound-message');
+    });
+  });
+  byId('sound-night-volume').addEventListener('input', function () {
+    byId('sound-night-output').textContent = volumeText(Number(byId('sound-night-volume').value));
+  });
+  byId('sound-night-volume').addEventListener('change', function () {
+    var slider = byId('sound-night-volume');
+    slider.blur();
+    changeSound({ night: { volume: Number(slider.value) } }, 'sound-message');
   });
 
   byId('scan-guard-enabled').addEventListener('change', function () {

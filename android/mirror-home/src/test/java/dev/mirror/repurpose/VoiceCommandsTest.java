@@ -23,6 +23,8 @@ public final class VoiceCommandsTest {
         assertEquals(VoiceCommands.Command.WAKE, VoiceCommands.forWording("wake up"));
         assertEquals(VoiceCommands.Command.DIMMER, VoiceCommands.forWording("brightness down"));
         assertEquals(VoiceCommands.Command.NEXT_VIDEO, VoiceCommands.forWording("change the video"));
+        assertEquals(VoiceCommands.Command.QUIETER, VoiceCommands.forWording("quieter"));
+        assertEquals(VoiceCommands.Command.LOUDER, VoiceCommands.forWording("volume up"));
         assertNull(VoiceCommands.forWording("mirror go to sleep"));
         assertNull(VoiceCommands.forWording("go to"));
         assertNull(VoiceCommands.forWording(""));

@@ -63,9 +63,9 @@ test("the snapshot is small enough to read in one go", async (t) => {
   await use("board_add", { kind: "reminder", title: "Take out the trash", due: "2026-10-04T07:00:00-07:00" });
   const { snapshot } = await fetchState(mirror, clock);
   const size = Buffer.byteLength(JSON.stringify(snapshot));
-  // It goes along with every message. With four items on the board it comes to 3072 bytes, now
-  // that the mirror also tells of its character and of where its answers stand.
-  assert.ok(size < 3200, `the snapshot is ${size} bytes`);
+  // It goes along with every message. With four items on the board it comes to 3202 bytes, now
+  // that the mirror also tells of its character, of where its answers stand and of its volume.
+  assert.ok(size < 3300, `the snapshot is ${size} bytes`);
 });
 
 test("a dark display says why, and a due time is on the mirror's wall clock", async (t) => {

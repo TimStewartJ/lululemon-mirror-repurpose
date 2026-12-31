@@ -17,7 +17,7 @@ import { MCP_KEY, SECRET, startCompanion, startTools, temporaryDirectory } from 
 const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 
 const NAMES = [
-  "get_state", "look", "set_power", "set_brightness", "set_background", "set_character", "set_answer_place", "arrange_widgets",
+  "get_state", "look", "set_power", "set_brightness", "set_sound", "set_background", "set_character", "set_answer_place", "arrange_widgets",
   "show_moment", "end_moment", "set_clock", "set_display_rules", "set_weather", "set_film_schedule", "set_text_color", "set_name",
   "set_wake_phrase", "board_add", "board_update", "board_remove", "say", "ask",
 ];

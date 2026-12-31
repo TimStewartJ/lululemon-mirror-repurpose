@@ -54,12 +54,12 @@ clears the lock.
 The control application has four sections:
 
 - **Home**: a live miniature of what the mirror is showing right now, the
-  brightness slider (applies when released), wake/sleep, what is playing, and a
-  way to play a media link.
+  brightness and volume sliders (they apply when released), wake/sleep, what
+  is playing, and a way to play a media link.
 - **Display**: what the mirror shows, the layout editor, weather, and photos.
   It also manages private background videos stored separately from the app.
 - **Schedule**: sleep/wake times, wake brightness, and presence sensing.
-- **Settings**: name, voice commands, clock, Wi-Fi, the recovery setup
+- **Settings**: name, voice commands, sound, clock, Wi-Fi, the recovery setup
   network, paired devices, version/address details, and the Mirror's health.
 
 ## Dashboards
@@ -265,12 +265,12 @@ smoothly from the current level.
 ## Voice commands
 
 Say the wake phrase and a command: "Hey Mochi, go to sleep", "Hey Mochi,
-wake up", "Hey Mochi, brighter", "Hey Mochi, dimmer" or "Hey Mochi, next
-video". The default follows the selected character ("Hey Mochi" for the
-cat, for example), or is "Hey Mirror" with no character. **Settings >
+wake up", "Hey Mochi, brighter", "Hey Mochi, dimmer", "Hey Mochi, louder",
+"Hey Mochi, quieter" or "Hey Mochi, next video". The default follows the
+selected character ("Hey Mochi" for the cat, for example), or is "Hey Mirror" with no character. **Settings >
 Voice** lets you choose a custom phrase or restore **Follow character**.
 The Mirror recognises commands by itself: no
-sound is stored or leaves it, and it answers on the glass, never out loud.
+sound is stored or leaves it, and it answers on the glass, not out loud.
 Nothing listens until you switch it on. It also knows greetings: "Hey Mochi,
 good morning", "good afternoon", "good evening", "I'm home" and "good
 night", which wake it or, for the last, send it to sleep.
@@ -327,6 +327,19 @@ last started.
 While the assistant is on, the sound of what you ask it leaves the Mirror
 for that computer. The Mirror's own commands and greetings stay on the
 Mirror, and nothing else that is said in the room is sent.
+
+## Sound
+
+**Home > Volume** sets how loud everything the Mirror plays is, from 0 to 10.
+A Mirror begins at 3. A cast's own volume works within it.
+
+**Settings > Sound** has the rest:
+
+- **Chime**: two soft notes when it is your turn to speak. Off until you
+  switch it on; **Play** lets you hear it. See [the chime](voice.md#the-chime).
+- **Quieter at night**: from 22:00 until 07:00 the Mirror plays no louder
+  than **Volume at night**. If you change the volume in those hours, your
+  choice holds until the next night.
 
 ## Media
 

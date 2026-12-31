@@ -1,12 +1,12 @@
 # Mirror companion
 
 The companion is a small server for a home network. It makes a MIRROR that
-runs Mirror Home into something you can talk to. Mirror Home has five fixed
+runs Mirror Home into something you can talk to. Mirror Home has a few fixed
 voice commands of its own. Anything else that is said after its wake phrase is sent
 to the companion, which works out the words, lets a language model act on
 the mirror through the mirror's own control API, and sends back what the
 glass is to show: one short line, or a card, which is a headline with up to
-five rows under it. The mirror never speaks.
+five rows under it. The mirror does not speak.
 
 A greeting such as "good morning" or "good night" is answered with a
 briefing: a card with the weather, what is due, what was missed and what is
@@ -276,6 +276,7 @@ access.
 | `look` | Takes a picture of what the glass shows. |
 | `set_power` | Puts the display to sleep or wakes it. |
 | `set_brightness` | Sets how bright the display is when awake. |
+| `set_sound` | Reads or sets how loud the mirror is, mutes it, switches the chime, and limits the volume at night: "mute", "volume five", "be quiet after nine". |
 | `set_background` | Chooses a film, plain black, a colour or a gradient, or a photo of the mirror's library ("the next photo", "the second one"), and darkens what is behind the widgets so that they are easier to read. |
 | `set_character` | Chooses the character the mirror answers as, or none: "be the cat", "next character", "just the words". |
 | `set_answer_place` | Moves where on the glass the answers appear: "put your answers at the top", "further left", "a bit lower". |

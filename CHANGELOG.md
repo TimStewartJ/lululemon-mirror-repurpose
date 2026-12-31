@@ -15,6 +15,17 @@
   stray word after it counts as the name alone, and words that the recogniser
   makes of a silent room are no request.
 - A Mirror that is dark because nobody was there lights up when it is called.
+- One volume for everything the Mirror plays: **Home > Volume**, "louder",
+  "quieter", "volume up" and "volume down", or `/api/v1/sound`. It begins at
+  3 of 10, so **casts and films are quieter than before until you turn it
+  up**, and at night it goes no higher than 1 unless you change it then
+  ([How loud](docs/voice.md#how-loud)). "Quieter" used to be taken for
+  "brighter".
+- A chime, off until switched on, says when it is your turn to speak
+  ([The chime](docs/voice.md#the-chime)).
+- The assistant and agents that use the Mirror can set the volume, mute it
+  and switch the chime with `set_sound`.
+- The speakers are proven on the project's own unit running Silvering.
 - The companion answers sooner and speaks up less often when it was not
   meant:
   - It looks for the wake phrase in the transcript, also when it is

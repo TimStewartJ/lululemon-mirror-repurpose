@@ -89,6 +89,13 @@
                 <input id="brightness" class="slider" type="range" min="1" max="255" value="128" aria-label="Brightness">
               </div>
               <div class="row">
+                <div class="row-main">
+                  <span class="row-label">Volume</span>
+                  <output id="volume-output" class="row-value" for="volume">—</output>
+                </div>
+                <input id="volume" class="slider" type="range" min="0" max="10" step="1" value="3" aria-label="Volume" disabled>
+              </div>
+              <div class="row">
                 <span class="row-label">Display</span>
                 <div class="seg" role="group" aria-label="Wake or sleep">
                   <button id="wake-now" type="button" class="seg-btn"><svg><use href="#i-sun"/></svg>Awake</button>
@@ -492,7 +499,7 @@
           <details class="disclosure">
             <summary><span class="row-label">What to say</span><span class="chevron" aria-hidden="true"></span></summary>
             <ul id="voice-phrases" class="phrases"></ul>
-            <p class="hint inset">Say the wake phrase first. If you pause after it, the mirror shows “Listening” and waits six seconds for the rest. It answers on the glass and never out loud.</p>
+            <p class="hint inset">Say the wake phrase first. If you pause after it, the mirror shows “Listening” and waits six seconds for the rest. It answers on the glass, not out loud.</p>
           </details>
           <details class="disclosure">
             <summary><span class="row-label">Heard lately</span><span class="chevron" aria-hidden="true"></span></summary>
@@ -524,6 +531,20 @@
             <ul id="assistant-recent" class="heard asked"></ul>
             <p id="assistant-recent-summary" class="hint inset"></p>
           </details>
+        </div>
+
+        <h2 class="section-title">Sound</h2>
+        <div class="group">
+          <label class="row"><div class="row-main"><span class="row-label">Chime</span><span class="row-sub">Two soft notes when it is your turn to speak: after the wake phrase, and after an answer.</span></div><input id="sound-chime" class="switch" type="checkbox" disabled></label>
+          <div class="row"><span class="row-label">Hear the chime</span><button id="sound-play" type="button" class="btn small" disabled>Play</button></div>
+          <label class="row"><span class="row-label">Quieter at night</span><input id="sound-night" class="switch" type="checkbox" disabled></label>
+          <label class="row"><span class="row-label">From</span><input id="sound-night-from" class="time" type="time" required disabled></label>
+          <label class="row"><span class="row-label">Until</span><input id="sound-night-until" class="time" type="time" required disabled></label>
+          <div class="row">
+            <div class="row-main"><span class="row-label">Volume at night</span><output id="sound-night-output" class="row-value">—</output></div>
+            <input id="sound-night-volume" class="slider" type="range" min="0" max="10" step="1" value="1" aria-label="Volume at night" disabled>
+          </div>
+          <p id="sound-message" class="status inset" role="status"></p>
         </div>
 
         <h2 class="section-title">Clock</h2>

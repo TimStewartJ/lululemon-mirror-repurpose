@@ -28,6 +28,8 @@ commands is sent to that computer.
 | "wake up" | The display comes on. After that it follows its schedule and presence sensing again. |
 | "brighter" or "brightness up" | The display gets a step brighter, now and whenever it wakes. Where a light sensor sets the brightness, the Mirror says so and changes nothing. |
 | "dimmer" or "brightness down" | A step dimmer, likewise. |
+| "louder" or "volume up" | Everything the Mirror plays gets a step louder: casts, films and the chime. The glass shows **Volume 4**. |
+| "quieter" or "volume down" | A step quieter, down to **Sound off**. "Volume down" is heard best from across a room. |
 | "next video" or "change the video" | The next background video, if the dashboard shows one. |
 | "good morning", "good afternoon" or "good evening" | The display comes on and the glass returns the greeting. With [the assistant](assistant.md) on, where things stand follows under it: the weather, what is due today, and reminders that came due while nobody was looking. |
 | "good night" | The display goes dark, as with "go to sleep". With the assistant on, the glass first shows what tomorrow holds and what is still open, and goes dark once that has been read. Say anything else to the Mirror in that time and it stays on. |
@@ -69,8 +71,34 @@ A faint light that goes away again was other talk that sounded like the name.
 The light follows the microphone itself: while you speak it goes off only
 when what you said has been taken down.
 
-The Mirror never speaks. It shows what it did in a line near the bottom of
+The Mirror does not speak. It shows what it did in a line near the bottom of
 the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**.
+
+### The chime
+
+For when you are not looking at the glass, **Settings > Sound > Chime** adds
+two soft notes that say the same as the light: it is your turn. It is off
+until you switch it on. The chime sounds
+
+- when you have said the name and then paused, and
+- when an answer after which the Mirror goes on listening appears.
+
+It never sounds while you speak: a request said in one breath with the name
+gets no chime. You need not wait for it to end.
+
+### How loud
+
+One volume, from 0 to 10, holds for all that the Mirror plays. It is on
+**Home > Volume**, and "louder" and "quieter" change it. The speakers are
+strong, so a Mirror begins at 3. From 22:00 until 07:00 it plays no louder
+than 1, unless you change the volume in that time; **Settings > Sound** sets
+the hours and the level, or switches that off.
+
+In trials with synthetic voices played as if from across a room, "volume up"
+and "volume down" were understood every time, "louder" eleven times in
+twelve and "quieter" nine times in twelve. Before the Mirror knew the word,
+it took "quieter" for "brighter". It has no command for "mute"; the
+[assistant](assistant.md) understands that.
 
 ## Setting it up
 

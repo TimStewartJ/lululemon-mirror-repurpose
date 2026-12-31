@@ -55,7 +55,7 @@ record. **One unit runs it**: the project's own (profile
 `msm8916-g52cbf28`), first written on 2026-12-11 and stable since
 2026-12-14. That profile is the only one with an accepted image, so only a
 unit matching it can install Silvering today. Not yet proven on a unit:
-the ten-minute heat watch with a film playing, and audio.
+the ten-minute heat watch with a film playing.
 [OS replacement](docs/os-replacement.md)
 describes a different, blocked idea (a new kernel or Linux), not Silvering.
 Its build recipe is in [silvering/](silvering/README.md), and the owner's

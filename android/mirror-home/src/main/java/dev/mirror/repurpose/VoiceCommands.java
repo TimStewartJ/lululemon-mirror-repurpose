@@ -75,6 +75,11 @@ final class VoiceCommands {
         BRIGHTER("brighter", "Brighter", "brighter", "brightness up"),
         DIMMER("dimmer", "Dimmer", "dimmer", "brightness down"),
         NEXT_VIDEO("next-video", "Next video", "next video", "change the video"),
+        // "Louder" and "quieter" have to be here even with an assistant to
+        // ask: across a room "quieter" was otherwise taken for "brighter"
+        // eleven times in twelve. "Mute" is too short to be heard for sure.
+        LOUDER("louder", "Louder", "louder", "volume up"),
+        QUIETER("quieter", "Quieter", "quieter", "volume down"),
         // Greetings. Each wakes or darkens the Mirror as its hour suggests, and
         // with an assistant it is answered with where things stand.
         GOOD_MORNING("good-morning", "Good morning", "good morning"),

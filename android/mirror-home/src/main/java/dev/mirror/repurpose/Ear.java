@@ -51,6 +51,12 @@ final class Ear {
     private long speechFrom;
     private float loudness;
 
+    /** Takes a tenth of a second in which the Mirror's own chime is heard: it is nobody's voice, nor the room. */
+    void hearChime(int samples) {
+        heard += samples;
+        loudness = 0;
+    }
+
     /** Takes the next tenth of a second or so, as {@link RequestEnd#level} measures it. */
     void hear(double level, int samples) {
         heard += samples;
