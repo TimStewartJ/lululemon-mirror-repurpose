@@ -25,6 +25,17 @@ public final class AssistantReplyTest {
     }
 
     @Test
+    public void anAnswerMayHaveASound() throws Exception {
+        assertEquals("k3-1", AssistantReply.parse("{\"reply\":\"Yes.\",\"speech\":{\"id\":\"k3-1\"}}").speech);
+        for (String none : new String[]{
+                "{\"reply\":\"Yes.\"}", "{\"reply\":\"\",\"speech\":{\"id\":\"k3-1\"}}",
+                "{\"reply\":\"Yes.\",\"speech\":{\"id\":\"../event\"}}", "{\"reply\":\"Yes.\",\"speech\":\"k3-1\"}",
+                "{\"reply\":\"Yes.\",\"ignored\":true,\"speech\":{\"id\":\"k3-1\"}}"}) {
+            assertEquals(none, "", AssistantReply.parse(none).speech);
+        }
+    }
+
+    @Test
     public void talkThatWasNotMeantForTheMirrorShowsNothing() throws Exception {
         AssistantReply reply = AssistantReply.parse(
                 "{\"heard\":\"the mirror in the hall needs cleaning\",\"reply\":\"Thanks!\","

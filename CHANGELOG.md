@@ -23,6 +23,12 @@
   "brighter".
 - A chime, off until switched on, says when it is your turn to speak
   ([The chime](docs/voice.md#the-chime)).
+- The Mirror can say the assistant's answers aloud, in an English voice made
+  on the companion ([Spoken answers](docs/assistant.md#spoken-answers)). It is
+  off until switched on under **Settings > Sound** or by asking, "speak your
+  answers", and needs `deploy/install.sh --voice` once on the companion. The
+  answer is on the glass as soon as before, and the Mirror listens again when
+  it has finished speaking.
 - The assistant and agents that use the Mirror can set the volume, mute it
   and switch the chime with `set_sound`.
 - The speakers are proven on the project's own unit running Silvering.

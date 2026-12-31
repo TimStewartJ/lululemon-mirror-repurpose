@@ -53,6 +53,8 @@ public final class VoiceService extends Service {
     static final int MSG_FOLLOW = 5;
     /** The Mirror's own chime may be heard for as many milliseconds from now as {@code arg1} says. */
     static final int MSG_CHIME = 6;
+    /** The Mirror speaks, or its room still echoes: until {@code arg1} milliseconds from now nothing is heard. */
+    static final int MSG_SPEAKING = 7;
     /** From the service. */
     static final int MSG_STATE = 10;
     static final int MSG_SENTENCE = 11;
@@ -223,6 +225,15 @@ public final class VoiceService extends Service {
                     listening.chimeUntil = listening.chimeFrom + message.arg1;
                 }
                 break;
+            case MSG_SPEAKING:
+                if (listening != null) {
+                    long from = SystemClock.elapsedRealtime();
+                    if (from > listening.speakingUntil) {
+                        listening.speakingFrom = from;
+                    }
+                    listening.speakingUntil = from + message.arg1;
+                }
+                break;
             default:
                 break;
         }
@@ -314,6 +325,8 @@ public final class VoiceService extends Service {
         volatile boolean followed;
         private volatile long chimeFrom;
         private volatile long chimeUntil = -1;
+        private volatile long speakingFrom;
+        private volatile long speakingUntil = -1;
         volatile boolean stopRequested;
 
         Listening(File model, String grammar, String wakePhrase, int session, Messenger client) {
@@ -519,10 +532,15 @@ public final class VoiceService extends Service {
                     peak = Math.max(peak, Math.abs(sample));
                 }
                 measured += read;
-                ring.write(chunk, read);
                 // By when the sound was made, which may be a while ago.
                 long madeAt = now - Math.max(0, late - startDelay);
-                if (madeAt >= chimeFrom && madeAt <= chimeUntil && Chime.heardIn(chunk, read, SAMPLE_RATE)) {
+                boolean speaking = madeAt >= speakingFrom && madeAt <= speakingUntil;
+                if (speaking) {
+                    ear.hush(chunk, read);
+                }
+                ring.write(chunk, read);
+                if (speaking || (madeAt >= chimeFrom && madeAt <= chimeUntil
+                        && Chime.heardIn(chunk, read, SAMPLE_RATE))) {
                     ear.hearChime(read);
                 } else {
                     ear.hear(RequestEnd.level(chunk, 0, read), read);

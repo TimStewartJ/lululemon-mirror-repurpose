@@ -27,6 +27,7 @@ public final class SoundManager {
     private static final long CHECK_INTERVAL_MS = 30_000L;
     private static volatile SoundManager instance;
 
+    private final Context context;
     private final ConfigStore configStore;
     private final AudioManager audio;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -43,8 +44,9 @@ public final class SoundManager {
     private int chimes;
 
     private SoundManager(Context context) {
-        configStore = new ConfigStore(context.getApplicationContext());
-        audio = (AudioManager) context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+        this.context = context.getApplicationContext();
+        configStore = new ConfigStore(this.context);
+        audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
     }
 
     public static SoundManager getInstance(Context context) {
@@ -94,6 +96,11 @@ public final class SoundManager {
         return configStore.getSoundLevel().inForce(now, minuteOfDay(now));
     }
 
+    /** Whether answers are said aloud: somebody switched that on, and it would be heard. */
+    synchronized boolean speaks() {
+        return configStore.getSoundLevel().speak && inForce() > 0;
+    }
+
     public synchronized JSONObject snapshot() throws JSONException {
         long now = System.currentTimeMillis();
         SoundLevel level = configStore.getSoundLevel();
@@ -115,6 +122,9 @@ public final class SoundManager {
             }
         } catch (RuntimeException refused) {
             Log.w(TAG, "Android did not take the volume", refused);
+        }
+        if (!speaks()) {
+            handler.post(() -> AssistantManager.getInstance(context).silence());
         }
     }
 

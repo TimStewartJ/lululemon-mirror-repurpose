@@ -38,6 +38,7 @@
   /* How loud the mirror is, as it last said; and whether a change of that is on its way. */
   var sound = null;
   var soundBusy = false;
+  var assistantSummary = null;
   var assistantReport = null;
   var assistantBusy = false;
   var assistantEdited = false;
@@ -1752,9 +1753,25 @@
     byId('sound-night-output').textContent = volumeText(night.volume);
     byId('sound-chime').disabled = false;
     byId('sound-chime').checked = Boolean(report.chime);
+    byId('sound-speak').disabled = false;
+    byId('sound-speak').checked = Boolean(report.speak);
+    renderSpeech();
     byId('sound-night').disabled = false;
     byId('sound-night').checked = Boolean(night.enabled);
     byId('sound-play').disabled = report.inForce === 0;
+  }
+
+  /* Switched on, the answers may still not be heard; then this says why. */
+  function renderSpeech() {
+    var speech = (assistantSummary && assistantSummary.speech) || {};
+    var text = !sound || !sound.speak || !assistantSummary ? ''
+      : !assistantSummary.enabled ? 'Only the assistant\u2019s answers are spoken, and it is switched off.'
+        : sound.inForce === 0 ? 'Nothing is spoken while the sound is off.'
+          : assistantSummary.state !== 'connected' ? ''
+            : speech.ready === null ? 'This companion cannot speak yet. Update it.'
+              : speech.ready === false ? 'The companion cannot speak now. ' + (speech.detail || '') : '';
+    byId('sound-speak-status').textContent = text;
+    byId('sound-speak-status').hidden = !text;
   }
 
   function changeSound(change, message) {
@@ -1923,6 +1940,8 @@
   /* The switch and where the assistant stands; the status carries this much every few seconds. */
   function renderAssistantSummary(assistant) {
     if (!assistant) return;
+    assistantSummary = assistant;
+    renderSpeech();
     /* The status knows the state only; the full report also knows why. */
     if (assistantReport && assistantReport.state === assistant.state) assistant = assistantReport;
     var toggle = byId('assistant-enabled');
@@ -3328,6 +3347,9 @@
 
   byId('sound-chime').addEventListener('change', function () {
     changeSound({ chime: byId('sound-chime').checked }, 'sound-message');
+  });
+  byId('sound-speak').addEventListener('change', function () {
+    changeSound({ speak: byId('sound-speak').checked }, 'sound-message');
   });
   byId('sound-play').addEventListener('click', function () {
     setMessage('sound-message', '');

@@ -81,4 +81,16 @@ public final class EarTest {
         hear(1, 2_000);
         assertEquals(20L * TENTH, ear.began(20L * TENTH, to));
     }
+
+    @Test
+    public void whatTheMirrorSaysIsReplacedByTheQuietOfItsRoom() {
+        Ear ear = new Ear();
+        for (int index = 0; index < 80; index++) {
+            ear.hear(index % 10 == 0 ? 4_000 : 60, TENTH);
+        }
+        short[] own = new short[TENTH];
+        java.util.Arrays.fill(own, (short) 20_000);
+        ear.hush(own, TENTH);
+        assertEquals("As loud as the room, so that a request after it still ends", 60, RequestEnd.level(own, 0, TENTH), 6);
+    }
 }

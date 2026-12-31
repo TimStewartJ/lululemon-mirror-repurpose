@@ -71,8 +71,10 @@ A faint light that goes away again was other talk that sounded like the name.
 The light follows the microphone itself: while you speak it goes off only
 when what you said has been taken down.
 
-The Mirror does not speak. It shows what it did in a line near the bottom of
-the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**.
+The Mirror shows what it did in a line near the bottom of
+the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**. It does not say these
+aloud. The answers of the assistant it can say, if you
+[switch that on](assistant.md#spoken-answers).
 
 ### The chime
 
@@ -81,7 +83,8 @@ two soft notes that say the same as the light: it is your turn. It is off
 until you switch it on. The chime sounds
 
 - when you have said the name and then paused, and
-- when an answer after which the Mirror goes on listening appears.
+- when an answer after which the Mirror goes on listening appears, or has
+  been [said aloud](assistant.md#spoken-answers).
 
 It never sounds while you speak: a request said in one breath with the name
 gets no chime. You need not wait for it to end.
@@ -218,8 +221,9 @@ counting the name alone and commands in doubt.
 
 What does not work:
 
-- Speech from the Mirror's own speakers. Its microphones hear them near
-  full scale and the words do not survive.
+- Speech while the Mirror itself plays something. Its microphones hear its
+  speakers near full scale and the words do not survive. While it [speaks an
+  answer](assistant.md#spoken-answers) it therefore does not listen at all.
 - Languages other than English. The command list is English, and the usual
   model is for US English.
 - A whisper, or a command spoken while someone else talks louder.

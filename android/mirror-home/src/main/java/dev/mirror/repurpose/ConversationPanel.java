@@ -82,6 +82,8 @@ final class ConversationPanel extends LinearLayout {
     private final LinearLayout rows;
     private final Runnable leave = this::fadeOut;
     private boolean showing;
+    /** The words of the caption that shows. */
+    private String answer = "";
     private PanelPlace place;
     /** Set when the panel was given another place while it showed; the next layout is that move. */
     private boolean moved;
@@ -263,7 +265,12 @@ final class ConversationPanel extends LinearLayout {
             rest();
             return;
         }
+        if (AssistantManager.KIND_KEEP.equals(kind)) {
+            keep(caption);
+            return;
+        }
         generation++;
+        answer = caption.text;
         long showFor = caption.millis > 0 ? caption.millis : CAPTION_MS;
         if (VoiceManager.KIND_LISTENING.equals(kind)) {
             setHeard("");
@@ -324,6 +331,22 @@ final class ConversationPanel extends LinearLayout {
         }
         animate().alpha(1f).translationY(0f).setDuration(APPEAR_MS)
                 .setInterpolator(new DecelerateInterpolator()).withEndAction(null);
+    }
+
+    /** An answer that is said aloud stays until that is over. If something else shows by now, that is left alone. */
+    private void keep(GlassCaption.Caption caption) {
+        if (!showing || !answer.equals(caption.text)) {
+            return;
+        }
+        handler.removeCallbacks(leave);
+        handler.postDelayed(leave, caption.millis);
+        if (GlassCaption.MOOD_SPEAKING.equals(caption.mood)) {
+            mascot.speak(caption.millis / 1000f, Mood.IDLE);
+        } else {
+            mascot.show(GlassCaption.MOOD_CURIOUS.equals(caption.mood) ? Mood.CURIOUS
+                    : GlassCaption.MOOD_ATTENTIVE.equals(caption.mood) ? Mood.LISTENING
+                    : GlassCaption.MOOD_SLEEP.equals(caption.mood) ? Mood.SLEEPY : Mood.IDLE);
+        }
     }
 
     /** The Mirror has stopped listening: the word for it goes, an answer stays for whoever reads it. */
