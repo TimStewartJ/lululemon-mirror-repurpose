@@ -51,6 +51,8 @@ public final class VoiceService extends Service {
      * request is being taken down, only the Mirror's name is reported so.
      */
     static final int MSG_FOLLOW = 5;
+    /** The Mirror's own chime may be heard for as many milliseconds from now as {@code arg1} says. */
+    static final int MSG_CHIME = 6;
     /** From the service. */
     static final int MSG_STATE = 10;
     static final int MSG_SENTENCE = 11;
@@ -215,6 +217,12 @@ public final class VoiceService extends Service {
                     listening.followed = message.arg1 == 1;
                 }
                 break;
+            case MSG_CHIME:
+                if (listening != null) {
+                    listening.chimeFrom = SystemClock.elapsedRealtime();
+                    listening.chimeUntil = listening.chimeFrom + message.arg1;
+                }
+                break;
             default:
                 break;
         }
@@ -304,6 +312,8 @@ public final class VoiceService extends Service {
         private final Ear ear = new Ear();
         private int reportedHearing = Ear.NOTHING;
         volatile boolean followed;
+        private volatile long chimeFrom;
+        private volatile long chimeUntil = -1;
         volatile boolean stopRequested;
 
         Listening(File model, String grammar, String wakePhrase, int session, Messenger client) {
@@ -510,7 +520,13 @@ public final class VoiceService extends Service {
                 }
                 measured += read;
                 ring.write(chunk, read);
-                ear.hear(RequestEnd.level(chunk, 0, read), read);
+                // By when the sound was made, which may be a while ago.
+                long madeAt = now - Math.max(0, late - startDelay);
+                if (madeAt >= chimeFrom && madeAt <= chimeUntil && Chime.heardIn(chunk, read, SAMPLE_RATE)) {
+                    ear.hearChime(read);
+                } else {
+                    ear.hear(RequestEnd.level(chunk, 0, read), read);
+                }
                 boolean ended = recognizer.accept(chunk, read);
                 int hearing = ended
                         ? Ear.NOTHING

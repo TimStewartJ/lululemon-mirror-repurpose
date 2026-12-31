@@ -14,10 +14,8 @@ On that unit these work: Wi-Fi, pairing, the device owner, an OTA update of
 Mirror Home and an automatic rollback of a failed one
 ([OTA updates](ota-updates.md#validation-and-rollback)), motion sleep (with
 a camera daemon the owner built privately; stage 6), a cold boot with the
-cable out, and private Wi-Fi debugging. Not yet proven on a unit:
-
-- stage 13's ten-minute heat watch with a film playing;
-- audio.
+cable out, private Wi-Fi debugging, the microphone and the speakers. Not yet
+proven on a unit: stage 13's ten-minute heat watch with a film playing.
 
 The guide stays a draft until an owner outside the project has followed it.
 
@@ -737,7 +735,9 @@ running (each has eight seconds): **power the unit off then.**
 
 By hand, from the paired browser:
 
-- **Sleep and wake, and audio.** Without a camera daemon (stage 6), as in
+- **Sound.** Set **Home > Volume** to 2 and choose **Settings > Sound >
+  Play**: two soft notes. The speakers are loud, so begin low.
+- **Sleep and wake.** Without a camera daemon (stage 6), as in
   any public Silvering image, motion sleep cannot see anyone: leave it off,
   and the display follows its awake schedule.
 - **An OTA update and a rollback**: build Mirror Home with a higher version
@@ -879,4 +879,4 @@ hand, and the installer will take them over:
   running its kernel (stage 8); nothing yet checks that the image was built
   from this unit's own files.
 - Preparing the build host (stage 5) is commands you run yourself.
-- Stage 13's sleep and wake, audio, and OTA update with a rollback.
+- Stage 13's sound, sleep and wake, and OTA update with a rollback.

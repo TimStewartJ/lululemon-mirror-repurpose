@@ -56,6 +56,8 @@ public final class VoiceManager {
     /** The panel says that the Mirror listens until it is told otherwise; no longer than this if it never is. */
     private static final long LISTENING_MILLIS = 30_000L;
     private static final long LOOK_AGAIN_MS = 250L;
+    /** After this much quiet whoever said the name has stopped for the Mirror to answer it. */
+    private static final int CHIME_AFTER_MS = 300;
 
     /** Told how many samples were written to the file; none if the sound is gone. */
     interface CutListener {
@@ -89,6 +91,8 @@ public final class VoiceManager {
     /** Whether the panel says already that the Mirror listens. */
     private boolean saysListening;
     private boolean followed;
+    /** Whether the chime has answered the name that is being said. */
+    private boolean chimed;
     private int session;
     private long lightOnAt;
     /** Measured on the last occasion: from the name's first sound to the light, and from the last word to its end. */
@@ -744,6 +748,7 @@ public final class VoiceManager {
         // An answer gives way to "Listening" when somebody speaks on; a question stays while it is answered.
         saysListening = question;
         light.waitFor(now, interpreter.openUntil(), false);
+        chime(false);
         follow();
         return VoiceInterpreter.awaitedMs(question);
     }
@@ -776,9 +781,47 @@ public final class VoiceManager {
         if (dark && light.on()) {
             lightOnAt = now;
         }
+        if (!light.on()) {
+            chimed = false;
+        } else if (!chimed && light.phase() == TalkLight.Phase.MAYBE
+                && hearing == Ear.NAME && quietMs >= CHIME_AFTER_MS) {
+            chimed = true;
+            chime(false);
+        }
         sayListening(now);
         stopIfOver();
         follow();
+    }
+
+    /** Plays the chime though it may be switched off, for whoever sets it. Any thread. */
+    boolean chime() {
+        return chime(true);
+    }
+
+    /**
+     * Chimes: it is somebody's turn to speak. Only ever while nobody does,
+     * for the microphones hear the speakers louder than a voice.
+     */
+    private boolean chime(boolean asked) {
+        if (!SoundManager.getInstance(context).chime(asked)) {
+            return false;
+        }
+        tell(Message.obtain(null, VoiceService.MSG_CHIME, (int) SoundManager.CHIME_HEARD_MS, 0));
+        return true;
+    }
+
+    private void tell(Message message) {
+        Messenger target;
+        synchronized (this) {
+            target = service;
+        }
+        if (target != null) {
+            try {
+                target.send(message);
+            } catch (RemoteException gone) {
+                // Its end is reported by itself.
+            }
+        }
     }
 
     /** Has the panel say that the Mirror listens, once somebody is plainly speaking to it. */
@@ -801,17 +844,7 @@ public final class VoiceManager {
             return;
         }
         followed = wanted;
-        Messenger target;
-        synchronized (this) {
-            target = service;
-        }
-        if (target != null) {
-            try {
-                target.send(Message.obtain(null, VoiceService.MSG_FOLLOW, wanted ? 1 : 0, 0));
-            } catch (RemoteException gone) {
-                // Its end is reported by itself.
-            }
-        }
+        tell(Message.obtain(null, VoiceService.MSG_FOLLOW, wanted ? 1 : 0, 0));
     }
 
     private void stopIfOver() {
@@ -845,6 +878,10 @@ public final class VoiceManager {
             until = interpreter.openUntil();
         }
         light.waitFor(now, until, true);
+        if (!chimed) {
+            chime(false);
+        }
+        chimed = false;
         saysListening = true;
         show(kind, KIND_LISTENING.equals(kind) ? LISTENING_MILLIS : until - now);
         follow();
@@ -1010,6 +1047,10 @@ public final class VoiceManager {
                 return wasSleeping
                         ? VoiceCommands.Command.WAKE.caption
                         : changeBrightness(automation, -BRIGHTNESS_STEP, command.caption, "Dimmest");
+            case LOUDER:
+                return volume(SoundManager.getInstance(context).step(1));
+            case QUIETER:
+                return volume(SoundManager.getInstance(context).step(-1));
             case NEXT_VIDEO:
                 return nextVideo(command.caption);
             default:
@@ -1031,6 +1072,10 @@ public final class VoiceManager {
     /** A sentence without the Mirror's name before it: the words of the command themselves. */
     private String wordingOf(String sentence) {
         return WakePhrase.withoutLeading(sentence, configStore.getWakePhrase());
+    }
+
+    private static String volume(int inForce) {
+        return inForce == 0 ? "Sound off" : inForce == SoundLevel.LOUDEST ? "Loudest" : "Volume " + inForce;
     }
 
     private static String changeBrightness(

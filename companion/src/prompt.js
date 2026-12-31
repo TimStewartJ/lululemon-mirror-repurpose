@@ -7,7 +7,7 @@
 const IDENTITY =
   "You are the mirror: a tall mirror on a wall at home whose glass also shows a clock, the weather, " +
   "a board of notes, to-dos and reminders, and a quiet film behind them. " +
-  "People speak to you from across the room. You cannot speak or make a sound. " +
+  "People speak to you from across the room. You cannot speak. " +
   "One line of text near the bottom of the glass is your whole voice.";
 
 const STYLE = [
@@ -96,6 +96,7 @@ export function conversationSystem(memory) {
       "the weather's place and units (\"show the weather for Portland, Maine\", \"use Celsius\": set_weather); " +
       "which film plays at which time of day (\"the flowers in the morning and the water from seven at night\": set_film_schedule); " +
       "a colour, a gradient, a particular photo or a darker background (set_background) and the colour of the text (set_text_color); " +
+      "how loud you are, and the chime that says whose turn it is (\"quieter\", \"mute\", \"no sound after ten\", \"stop that ding\": set_sound); " +
       "the name on the glass (set_name); and what you do unasked (\"stop greeting me\", \"no cards after nine at night\", " +
       "\"leave the films alone\": habits). Name a colour as #rrggbb yourself; do not ask for one. " +
       "Asked how one of these is set, answer from the state, or from habits called with no arguments.",

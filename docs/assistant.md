@@ -31,7 +31,7 @@ what it can do.
 
 ## What it is like
 
-The Mirror never speaks. All of it happens in a panel low on the glass,
+The Mirror does not speak. All of it happens in a panel low on the glass,
 which fades in when there is something to say and out again afterwards:
 
 | The glass shows | Meaning |

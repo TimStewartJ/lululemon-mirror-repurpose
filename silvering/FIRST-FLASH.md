@@ -393,7 +393,7 @@ Read over Wi-Fi through Mirror Home 2.3.0-dev.28 on the project's unit
    the wall), then checks ADB, Mirror Home in front on Wi-Fi from that boot,
    the paired client, and the supervisor's status over Wi-Fi, and watches
    every thermal zone for ten minutes with a film playing (stop and power off
-   above 90 °C). By hand: sleep and wake, audio, an OTA update of Mirror Home
+   above 90 °C). By hand: sleep and wake, sound, an OTA update of Mirror Home
    and a forced rollback (`ota.ps1 push` of a health-failure build).
 10. **Optional private Wi-Fi debugging.** With the owner's consent enroll the
     trusted computer over USB, then prove a new session after a power cycle

@@ -19,6 +19,7 @@ const OFFERED = [
   "look",
   "set_power",
   "set_brightness",
+  "set_sound",
   "set_background",
   "set_character",
   "set_answer_place",

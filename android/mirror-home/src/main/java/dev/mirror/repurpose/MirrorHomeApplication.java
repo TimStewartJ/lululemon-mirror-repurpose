@@ -48,6 +48,7 @@ public final class MirrorHomeApplication extends Application {
         SupervisorHold.getInstance(this).start();
         MirrorBinderClient.getInstance(this).connect();
         SystemHelperClient.getInstance(this).connect();
+        SoundManager.getInstance(this).start();
         MediaPlaybackManager.getInstance(this);
         AutomationManager.getInstance(this);
         WeatherProvider.getInstance(this);

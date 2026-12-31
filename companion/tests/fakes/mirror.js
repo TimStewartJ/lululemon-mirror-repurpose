@@ -113,6 +113,8 @@ export async function startFakeMirror({
       motion: { available: true, monitoring: true },
     },
     brightness: 180,
+    /** How loud it is; null for a Mirror Home without a volume of its own. */
+    sound: { volume: 3, muted: false, chime: false, night: { enabled: true, from: "22:00", until: "07:00", volume: 1 } },
     /** False for a mirror whose weather was never set up. */
     weather: true,
     weatherConfig: { enabled: true, locationName: "Seattle", units: "metric", latitude: 47.60621, longitude: -122.33207 },
@@ -247,10 +249,15 @@ export async function startFakeMirror({
       backgroundVideos: { selectedId: state.activeFilm, canRollback: false },
       automation: automation(),
       voice: voice(),
+      ...(state.sound ? { sound: sound() } : {}),
       weather: weather(),
       notesVersion: 0,
       boardVersion: state.board.version,
     };
+  }
+
+  function sound() {
+    return { ...state.sound, night: { ...state.sound.night }, inForce: state.sound.muted ? 0 : state.sound.volume, nightLimitHolds: false };
   }
 
   function voice() {
@@ -479,6 +486,13 @@ export async function startFakeMirror({
       if (width !== null && !(Number(width) >= 180 && Number(width) <= 1080)) return [400, { error: "width must be 180 to 1080" }];
       if (state.automation.sleeping) return [409, { error: "The display is dark." }];
       return [200, TINY_JPEG];
+    }
+    if (state.sound && is("PUT", "/api/v1/sound")) {
+      const { night, ...rest } = body;
+      if (rest.volume !== undefined && rest.muted === undefined) rest.muted = false;
+      Object.assign(state.sound, rest);
+      Object.assign(state.sound.night, night);
+      return [200, sound()];
     }
     if (is("GET", "/api/v1/automation")) return [200, automation()];
     if (is("PUT", "/api/v1/automation")) {
