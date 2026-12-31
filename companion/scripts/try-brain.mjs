@@ -11,7 +11,7 @@
 // Without --provider and --model it tries the model the companion's own config names.
 // --endpoint and --api are for a server of one's own, as "endpoint" in the config is.
 // --only runs the requests that contain one of the words, given with commas between them, or that belong to a group
-// of that name (settings, moments, listening); --calls adds one line per call to the model; --verbose prints the companion's whole log.
+// of that name (settings, sound, moments, listening); --calls adds one line per call to the model; --verbose prints the companion's whole log.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -337,6 +337,40 @@ const steps = [
     words: "Good morning, mirror.",
     check: (answer) =>
       answer.acted.includes("briefing") && answer.reply === "Good morning" && isCard(answer) ? "" : "it was not answered with the morning briefing",
+  },
+  // How loud the mirror is. It begins at 3, without a chime.
+  {
+    group: "sound",
+    words: "Mirror, set the volume to six.",
+    check: () => (mirror.state.sound.volume === 6 ? "" : `the volume is ${mirror.state.sound.volume}`),
+  },
+  {
+    group: "sound",
+    words: "Mirror, that's way too loud, turn it down a bit.",
+    check: () => (mirror.state.sound.volume < 6 && mirror.state.sound.volume > 0 ? "" : `the volume is ${mirror.state.sound.volume}`),
+  },
+  {
+    group: "sound",
+    words: "Mirror, mute.",
+    check: () => (mirror.state.sound.muted || mirror.state.sound.volume === 0 ? "" : "sound is still on"),
+  },
+  {
+    group: "sound",
+    words: "Mirror, unmute.",
+    check: () => (!mirror.state.sound.muted && mirror.state.sound.volume > 0 ? "" : "sound is still off"),
+  },
+  {
+    group: "sound",
+    words: "Mirror, make a little sound when it's my turn to talk.",
+    check: () => (mirror.state.sound.chime ? "" : "the chime is off"),
+  },
+  {
+    group: "sound",
+    words: "Mirror, be completely silent from nine in the evening.",
+    check: () => {
+      const { night } = mirror.state.sound;
+      return night.enabled && night.from === "21:00" && night.volume === 0 ? "" : `at night ${JSON.stringify(night)}`;
+    },
   },
   // The mirror's standing settings, asked for the way people say them.
   {
