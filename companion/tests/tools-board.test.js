@@ -154,7 +154,7 @@ test("board_remove takes off one item, the finished ones, or everything", async 
   assert.deepEqual(await use("board_remove", { all: "done" }), { removed: 1 });
   assert.deepEqual(fake.state.board.items.map((item) => item.title), ["Three", "Four"]);
   assert.deepEqual(await use("board_remove", { all: "everything" }), { removed: 2 });
-  assert.deepEqual(await use("board_remove", { all: "done" }), { removed: 0 });
+  assert.deepEqual(await use("board_remove", { all: "done" }), { removed: 0, note: "There was nothing of the kind on the board." });
 });
 
 test("board_remove refuses what is unclear or not there", async (t) => {

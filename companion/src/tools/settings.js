@@ -69,6 +69,7 @@ export function settingsTools({ mirror, clock, habits }) {
         timeZone: z.string().min(1).max(64).optional(),
       }),
       changes: true,
+      settled: ["clock", "zone", "utcOffset", "timeNow", "changed"],
       async handler({ format, timeZone }, turn) {
         if (format === undefined && timeZone === undefined) return { error: "Give format, timeZone or both." };
         const before = await mirror.get("/api/v1/preferences");
@@ -184,6 +185,7 @@ export function settingsTools({ mirror, clock, habits }) {
         on: z.boolean().optional(),
       }),
       changes: true,
+      settled: ["weather", "place", "units", "changed"],
       async handler({ place, units, on }, turn) {
         if (place === undefined && units === undefined && on === undefined) return { error: "Give place, units or on." };
         const before = await mirror.get("/api/v1/weather");
@@ -259,6 +261,7 @@ export function settingsTools({ mirror, clock, habits }) {
         resume: z.boolean().optional(),
       }),
       changes: true,
+      settled: ["filmSchedule", "timetable", "showingNow"],
       async handler({ slots, on, resume }) {
         if (slots === undefined && on === undefined && resume === undefined) return { error: "Give slots, on or resume." };
         const catalog = await mirror.get("/api/v1/background-videos");
@@ -390,8 +393,6 @@ export function settingsTools({ mirror, clock, habits }) {
         "It does not change the wake phrase. Use set_wake_phrase for what the mirror listens for.",
       schema: z.object({ name: z.string().min(1).max(64) }),
       changes: true,
-      // The person is also told what still wakes the mirror.
-      halfOf: () => true,
       async handler({ name }) {
         const wanted = name.trim().replace(/\s+/g, " ");
         if (!wanted) return { error: "A name needs at least one letter." };
@@ -423,6 +424,7 @@ export function settingsTools({ mirror, clock, habits }) {
         quietHours: z.string().optional(),
       }),
       changes: true,
+      settled: ["habits", "changed"],
       async handler({ greet, morningBriefing, reminders, tidy, tidyEveryMinutes, quietHours }) {
         const changes = { greet, morningBriefing, reminders, tend: tidy, tendMinutes: tidyEveryMinutes };
         if (quietHours !== undefined) {

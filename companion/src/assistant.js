@@ -13,6 +13,12 @@ const ANNOTATION = /[[(][^\])]*[\])]/g;
 const HUM = /^you[\s.!?]*$/i;
 // Words that join a second thing to the first: "brighter, and add milk".
 const JOINS = /\b(?:and|then|also|plus)\b/i;
+// What a request may be set off from by a comma without being two: "Brighter, please", "No, a bit more".
+const ASIDE = /^(?:(?:please|thanks|thank you|hey|hi|hello|okay|ok|oh|so|well|yes|yeah|no|now|actually|sorry|mirror)\b\s*)*$/i;
+// The decision whom words were said to is waited for no longer than this.
+const JUDGED_WITHIN_MS = 6000;
+// A caption that is late does not hold up the answer for longer than this.
+const CAPTION_WITHIN_MS = 500;
 
 const SECOND_LOOK =
   "Weigh those words once more before you let them pass. " +
@@ -20,6 +26,29 @@ const SECOND_LOOK =
   "the background, the brightness, the display), or greet you or thank you. Then answer them or act on them now. " +
   "They are not for you if someone is telling or asking another person something, or speaking about a mirror " +
   "and not to one. Then call ignore again.";
+
+/**
+ * Whether a request seems to ask for more than one thing: two are joined by
+ * a word, or by a comma, a semicolon or a full stop with words on both sides
+ * that are more than politeness. It is wrong now and then, and that costs
+ * only the time of a confirmation written afterwards.
+ */
+export function asksSeveral(words) {
+  const parts = words.replace(/\b([ap])\.\s?m\./gi, "$1m").split(/[,;.!?]+(?:\s+|$)/);
+  return JOINS.test(words) || parts.filter((part) => !ASIDE.test(part.trim())).length > 1;
+}
+
+/**
+ * Whom the words were said to, from what the model answered to that
+ * question: the one of the two words it wrote, or "unknown" when it wrote
+ * neither or both.
+ *
+ * @returns {"mirror"|"people"|"unknown"}
+ */
+export function whomOf(text) {
+  const named = new Set((text.toLowerCase().match(/\b(?:mirror|people)\b/g) ?? []));
+  return named.size === 1 ? [...named][0] : "unknown";
+}
 
 /** Whether a transcript holds no words that anyone could mean something by. */
 function saysNothing(words) {
@@ -87,8 +116,6 @@ export function createAssistant({
   let lastReply = "";
   /** Whether that answer asked for the request to be said again. */
   let askedAgain = false;
-  /** Whether the open conversation holds an answer to talk, which was never shown. */
-  let unseen = false;
   let expiry = null;
   /** Counts agent runs for people, to tell when a state read on arrival has gone stale. */
   let turnsFinished = 0;
@@ -177,32 +204,46 @@ export function createAssistant({
     return answer;
   }
 
+  /** Whether the last answer asked for something, so that what is said next is most likely the reply to it. */
+  const awaitsReply = () => lastReply === "" || asksSomething(lastReply) || askedAgain;
+
+  /** Shows what was understood. A caption that fails is not worth more than a line in the log. */
+  function showHeard(words) {
+    return mirror
+      .call("POST", "/api/v1/assistant/say", { body: { text: oneLine(words), kind: "heard" } })
+      .catch((error) => log("heard.not_shown", { detail: describeError(error) }));
+  }
+
   /**
    * Whether words that nobody can be sure of were said to the mirror. It is
    * asked beside the run that answers them, so a request waits no longer for
-   * it.
+   * it, and it is over within its time whatever the harness does.
    *
    * @returns {Promise<"mirror"|"people"|"unknown">}
    */
-  function saidTo({ id, words, after }) {
+  async function saidTo({ id, words, after }) {
     const asked = clock.now();
-    return brain
-      .run({ session: "proactive", system: addresseeSystem(), prompt: addresseeMessage({ words, after }), tools: [], turn: newTurn("conversation"), timeoutMs: 6000 })
-      .then(
-        ({ text }) => {
-          const whom = /^\W*(mirror|people)\b/i.exec(text)?.[1].toLowerCase() ?? "unknown";
-          log("request.judged", { id, whom, ms: clock.now() - asked });
-          return whom;
-        },
-        (error) => {
-          log("request.not_judged", { id, detail: describeError(error) });
-          return "unknown";
-        },
+    const stop = new AbortController();
+    try {
+      const { text } = await within(
+        brain.run({
+          session: "proactive", aside: true, system: addresseeSystem(), prompt: addresseeMessage({ words, after }), tools: [],
+          turn: newTurn("conversation"), timeoutMs: JUDGED_WITHIN_MS, signal: stop.signal,
+        }),
+        JUDGED_WITHIN_MS,
       );
+      const whom = whomOf(text);
+      log("request.judged", { id, whom, ms: clock.now() - asked });
+      return whom;
+    } catch (error) {
+      stop.abort();
+      log("request.not_judged", { id, detail: describeError(error) });
+      return "unknown";
+    }
   }
 
   /** The agent's part of an exchange, when its turn in the queue comes. */
-  function converse({ id, source, addressed, named, words, started, ms, stateAhead }) {
+  function converse({ id, source, addressed, named, words, started, ms, stateAhead, captioned = true }) {
     return queue.turn(async () => {
       const common = { id, source, started, ms, heard: words, addressed, named };
       // What the mirror shows may have been changed by the request served
@@ -218,18 +259,33 @@ export function createAssistant({
       // that "dismiss those" has something to refer to.
       const shown = briefings.recall();
       const turn = newTurn("conversation", seen.state, seen.at);
-      turn.severalAsked = JOINS.test(words);
+      turn.severalAsked = asksSeveral(words);
       // The answer that a follow-up follows. One that asked for something expects these words.
       const after = addressed === "follow-up" ? lastReply : "";
-      const expected = after !== "" && (asksSomething(after) || askedAgain);
+      const expected = after !== "" && awaitsReply();
       // Whether the words are more likely talk than a request: its name was
       // taken for heard and is not in them, or the mirror only went on
       // listening after an answer.
-      const doubtful = source === "voice" && (named === false || (after !== "" && !expected));
+      const doubtful = source === "voice" && (named === false || (addressed === "follow-up" && !awaitsReply()));
       // Then somebody else decides, and no tool acts before that is known.
       // Where there is no telling, the words are answered.
       const whom = doubtful ? saidTo({ id, words, after }) : null;
-      if (whom) turn.meant = whom.then((said) => said !== "people");
+      const stop = new AbortController();
+      let answered = false;
+      let caption = null;
+      /** Rejects as soon as the words are known to be talk: the run that answers them is over then. */
+      let talk = null;
+      if (whom) {
+        turn.meant = whom.then((said) => said !== "people");
+        talk = whom.then((said) => {
+          // With the answer there already, the answer brings the words.
+          if (said === "mirror" && !answered) caption = showHeard(words);
+          if (said !== "people") return new Promise(() => {});
+          stop.abort();
+          throw new BrainError("aborted", "The words were not for the mirror.");
+        });
+        talk.catch(() => {});
+      } else if (!captioned) showHeard(words);
       // Typed words cannot have been overheard, and a sentence that both the
       // mirror and the transcript have beginning with its name was said to it.
       turn.certain = source !== "voice" || named === true || doubtful;
@@ -237,32 +293,37 @@ export function createAssistant({
       let text = "";
       let closing = false;
       let failure = null;
-      const run = async (prompt, fresh, timeoutMs) => {
-        const said = await within(
-          brain.run({ session: "conversation", fresh, system: conversationSystem(memory.lines()), prompt, tools: conversationTools, turn, timeoutMs }),
-          timeoutMs + 1500,
-        );
+      const run = async (prompt, { fresh = false, aside = false, timeoutMs }) => {
+        const running = brain.run({
+          session: "conversation", aside, fresh, system: conversationSystem(memory.lines()), prompt, tools: conversationTools, turn, timeoutMs, signal: stop.signal,
+        });
+        const said = await within(talk ? Promise.race([running, talk]) : running, timeoutMs + 1500);
         text = said.text;
         closing = said.closing === true;
+        return said;
       };
       try {
-        await run(
-          conversationMessage({ words, source, addressed, named, after, expected, unseen: !fresh && unseen, briefing: shown, snapshot: seen.state?.snapshot ?? null }),
-          fresh,
-          budget,
+        // Doubtful words are answered in a copy of the conversation, which
+        // is left as it is when they turn out to be talk or the run fails.
+        const said = await run(
+          conversationMessage({ words, source, addressed, named, after, expected, briefing: shown, snapshot: seen.state?.snapshot ?? null }),
+          { fresh, aside: doubtful, timeoutMs: budget },
         );
-        unseen = false;
-        if (doubtful && !(await turn.meant)) turn.ignored = "talk";
+        answered = true;
+        if (doubtful) {
+          if ((await whom) === "people") throw new BrainError("aborted", "The words were not for the mirror.");
+          said.keep?.();
+        }
         // A model that passed such words over all the same, and so said
         // nothing, is asked once more.
         const left = started + answerWithinMs - clock.now() - 1500;
         if (turn.certain && turn.ignored === null && !oneLine(text) && !turn.card && turn.changes === 0 && left >= 3000) {
           log("request.passed_over", { id });
-          await run(
+          const again = await run(
             "Those words were addressed to you and are meant for you. Answer them now in one line, or act on them. Do not call ignore.",
-            false,
-            Math.min(agentTimeoutMs, left),
+            { aside: doubtful, timeoutMs: Math.min(agentTimeoutMs, left) },
           );
+          again.keep?.();
         }
         // Words that may or may not have been for the mirror, and were
         // passed over, get a second look. Asked once, the model drops about
@@ -272,7 +333,7 @@ export function createAssistant({
         if (!turn.certain && turn.ignored !== null && leftToLook >= 3000) {
           turn.ignored = null;
           log("request.second_look", { id });
-          await run(SECOND_LOOK, false, Math.min(agentTimeoutMs, leftToLook));
+          await run(SECOND_LOOK, { timeoutMs: Math.min(agentTimeoutMs, leftToLook) });
         }
       } catch (error) {
         failure = error;
@@ -285,7 +346,10 @@ export function createAssistant({
       ms.agent = clock.now() - agentStarted;
       const acted = turn.acted;
 
-      if (failure) closeNow();
+      // A caption on its way must not come after the answer and take its place.
+      if (caption) await within(caption, CAPTION_WITHIN_MS).catch(() => {});
+      // A session that failed was dropped with its conversation. One that was only a copy leaves the conversation open.
+      if (failure && !(doubtful && !fresh)) closeNow();
       if (failure && turn.ignored === null) {
         const kind = failure instanceof BrainError ? failure.kind : "failed";
         let reply = "Something went wrong on my side.";
@@ -300,8 +364,8 @@ export function createAssistant({
       if (turn.ignored !== null) {
         // Overheard talk does not open a conversation, and does not prolong one.
         if (fresh) closeNow();
-        else unseen = doubtful && !failure;
-        return finish({ ...common, ignored: true, reason: "not-addressed", acted, error: failure ? describeError(failure) : undefined });
+        const trouble = failure && !(failure instanceof BrainError && failure.kind === "aborted");
+        return finish({ ...common, ignored: true, reason: "not-addressed", acted, error: trouble ? describeError(failure) : undefined });
       }
       if (turn.briefing) briefings.note(turn.briefing.briefing, turn.briefing.state);
       // Once the items of a briefing were dealt with, what it said of them is out of date.
@@ -372,15 +436,11 @@ export function createAssistant({
         return finish({ ...common, named, called: named === true, heard: words, ignored: true, reason: "nothing-heard" });
       }
       // Shown at once, without waiting for it, so the person sees what was
-      // understood. Words that lack the name they were taken for are most
-      // likely talk, and that is not put on the glass; if they are answered
-      // after all, the answer brings them.
-      if (named !== false) {
-        mirror
-          .call("POST", "/api/v1/assistant/say", { body: { text: oneLine(words), kind: "heard" } })
-          .catch((error) => log("heard.not_shown", { detail: describeError(error) }));
-      }
-      return converse({ id, source: "voice", addressed, named, words, started, ms, stateAhead });
+      // understood. Words that may be talk are not put on the glass before
+      // it is known that they were for the mirror.
+      const captioned = named !== false && (addressed !== "follow-up" || awaitsReply());
+      if (captioned) showHeard(words);
+      return converse({ id, source: "voice", addressed, named, words, started, ms, stateAhead, captioned });
     },
 
     /**

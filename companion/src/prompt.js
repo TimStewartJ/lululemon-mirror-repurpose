@@ -161,12 +161,11 @@ export function addresseeMessage({ words, after }) {
  * @param {boolean} [turn.named] Whether the transcript began with the mirror's name; undefined when that cannot be told.
  * @param {string} [turn.after] The answer that a follow-up follows.
  * @param {boolean} [turn.expected] Whether that answer asked for something, so that these words are likely the reply to it.
- * @param {boolean} [turn.unseen] Whether the words before these turned out to be talk, so that the answer to them was held back.
  * @param {{ reply: string, details: { label: string, text: string }[], missed: { id: string, title: string }[] } | null} [turn.briefing]
  *   The briefing the glass showed a moment ago, if it did.
  * @param {object|null} turn.snapshot The mirror's state, or null when it could not be read.
  */
-export function conversationMessage({ words, source, addressed, named, after, expected, unseen, briefing, snapshot }) {
+export function conversationMessage({ words, source, addressed, named, after, expected, briefing, snapshot }) {
   let opening;
   if (source !== "voice") {
     opening = `Typed to you in the phone controls, so certainly meant for you:\n"${words}"`;
@@ -187,8 +186,6 @@ export function conversationMessage({ words, source, addressed, named, after, ex
   } else {
     opening = `Your name was heard, and then:\n"${words}"`;
   }
-  // An answer to talk is not shown, but it stands in the conversation the model reads.
-  if (unseen) opening = `What you heard just before was talk between people, and nothing you said to it was shown.\n\n${opening}`;
   return [opening, briefing ? briefingNote(briefing) : "", stateBlock(snapshot)].filter(Boolean).join("\n\n");
 }
 

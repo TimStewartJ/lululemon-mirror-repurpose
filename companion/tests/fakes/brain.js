@@ -29,6 +29,8 @@ export function scriptedBrain(clock, script = []) {
     /** Awaited before it says so, when set. */
     judging: null,
     ended: 0,
+    /** How many turns had aside were made part of the open conversation. */
+    kept: 0,
     ready: true,
     detail: "",
     script,
@@ -55,9 +57,12 @@ export function scriptedBrain(clock, script = []) {
       }
       const turn = brain.script.shift() ?? { text: "Done." };
       const results = [];
+      const answer = (said) => (run.aside ? { ...said, keep: () => (brain.kept += 1) } : said);
       brain.runs.push({
         session: run.session,
         fresh: run.fresh ?? false,
+        aside: run.aside ?? false,
+        signal: run.signal,
         system: run.system,
         prompt: run.prompt,
         tools: run.tools.map((tool) => tool.name),
@@ -79,10 +84,10 @@ export function scriptedBrain(clock, script = []) {
         const result = await runTool(tool, args, run.turn);
         results.push(result);
         const line = closingOf(tool, args, result, run.turn, turn.calls.length);
-        if (line) return { text: line, closing: true };
-        if (tool.endsTurn && !result.error) return { text: "" };
+        if (line) return answer({ text: line, closing: true });
+        if (tool.endsTurn && !result.error) return answer({ text: "" });
       }
-      return { text: typeof turn.text === "function" ? turn.text(results) : turn.text ?? "" };
+      return answer({ text: typeof turn.text === "function" ? turn.text(results) : turn.text ?? "" });
     },
   };
   return brain;

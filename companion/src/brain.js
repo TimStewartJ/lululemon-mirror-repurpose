@@ -11,6 +11,9 @@ import { closingOf, runTool } from "./tools.js";
  * @typedef {Object} BrainRun
  * @property {"conversation"|"proactive"} session A conversation keeps its session between turns, so a
  *   follow-up has its context; a proactive run gets a session of its own that is closed afterwards.
+ * @property {boolean} [aside] A run that must leave everything else as it is, however it ends: a conversation turn is
+ *   had in a copy of the open conversation, which takes its place only when `keep` is called, and no run of the kind
+ *   sets about reaching the model again.
  * @property {boolean} [fresh] Start a new conversation even if one is open.
  * @property {string} system The standing instructions; used when a session is opened.
  * @property {string} prompt What is said in this turn.
@@ -23,8 +26,9 @@ import { closingOf, runTool } from "./tools.js";
  * @property {() => Promise<void>} start
  * @property {() => Promise<void>} stop
  * @property {() => { ready: boolean, detail: string }} health
- * @property {(run: BrainRun) => Promise<{ text: string, closing?: true }>} run Rejects with a {@link BrainError}.
- *   `closing` tells that the text came along with a tool call, with no further call to the model.
+ * @property {(run: BrainRun) => Promise<{ text: string, closing?: true, keep?: () => void }>} run Rejects with a {@link BrainError}.
+ *   `closing` tells that the text came along with a tool call, with no further call to the model. `keep` comes with a
+ *   conversation turn had aside, and makes the copy the open conversation.
  * @property {(run: Pick<BrainRun, "fresh"|"system"|"tools">) => void} prepare
  *   A hint that a conversation turn is coming, so a session can be opened meanwhile.
  * @property {() => Promise<void>} endConversation Closes the conversation's session.
@@ -274,32 +278,31 @@ function createPiBrain({
             details: {},
           };
         }
-        // Words that turned out not to be for the mirror need no answer either.
-        const talk = Boolean(holder.turn?.meant) && holder.turn.ignored !== null;
-        const line = !talk && holder.turn ? closingOf(tool, args, result, holder.turn, holder.calls) : "";
+        const line = holder.turn ? closingOf(tool, args, result, holder.turn, holder.calls) : "";
         // A model that wrote a line takes what it says for told, and for done, unless it hears otherwise.
-        const told = tool.closes && args?.closing && !line && !talk ? { ...result, closing: NOT_SHOWN } : result;
+        const told = tool.closes && args?.closing && !line ? { ...result, closing: NOT_SHOWN } : result;
         const content = [{ type: "text", text: JSON.stringify(told) }];
         // A refusal goes back as a failure, so the model reads why and can call again or answer.
         if (result.error) return { content, details: {}, isError: true };
         // A tool that ends the turn ends it only when it did what it was asked, and so does a call that brought the
         // closing line.
         if (line) holder.turn.closing = line;
-        return { content, details: {}, terminate: tool.endsTurn === true || line !== "" || talk };
+        return { content, details: {}, terminate: tool.endsTurn === true || line !== "" };
       },
     };
   }
 
-  function open(system, tools) {
+  /** Opens a session; with one to go on from, it begins with all that was said in that. */
+  function open(system, tools, from = null) {
     const { models } = source;
     const holder = { turn: null, calls: 0, ran: new Set(), asked: new Map() };
     const agent = new pi.Agent({
       // Only the tools given here: Pi's agent core has none of its own.
-      initialState: { systemPrompt: system, model, thinkingLevel: level, tools: tools.map((tool) => adapt(tool, holder)) },
+      initialState: { systemPrompt: system, model, thinkingLevel: level, tools: tools.map((tool) => adapt(tool, holder)), messages: from?.agent.state.messages },
       streamFn: (which, context, options) => models.streamSimple(which, context, options),
       onPayload: asTheMirrorNeedsIt,
       // What the provider keys its cache of the instructions on.
-      sessionId: randomUUID(),
+      sessionId: from?.agent.sessionId ?? randomUUID(),
       // runTool takes the calls of a turn one at a time as well; here Pi is told so.
       toolExecution: "sequential",
     });
@@ -354,6 +357,11 @@ function createPiBrain({
     close(conversation);
     conversation = open(system, tools);
     return conversation;
+  }
+
+  /** The open conversation as a session of its own, or an empty one when a new conversation is to begin. */
+  function branch(fresh, system, tools) {
+    return open(system, tools, !fresh && conversation?.used ? conversation : null);
   }
 
   /** Sends the prompt and waits for the final message, the deadline or the signal, whichever is first. */
@@ -420,17 +428,30 @@ function createPiBrain({
       if (ready) conversationSession(fresh, system, tools);
     },
 
-    async run({ session, fresh = false, system, prompt, tools, turn, timeoutMs, signal }) {
+    async run({ session, aside = false, fresh = false, system, prompt, tools, turn, timeoutMs, signal }) {
       if (!ready) throw new BrainError("not-ready", detail);
       const deadline = clock.now() + timeoutMs;
       for (let attempt = 1; ; attempt++) {
         let live = null;
         try {
-          live = session === "conversation" ? conversationSession(fresh || attempt > 1, system, tools) : open(system, tools);
+          if (session !== "conversation") live = open(system, tools);
+          else live = aside ? branch(fresh, system, tools) : conversationSession(fresh || attempt > 1, system, tools);
+          const from = source;
           live.holder.turn = turn;
           const text = await exchange(live, prompt, deadline - clock.now(), signal);
           if (session !== "conversation") close(live);
-          return turn.closing ? { text: turn.closing, closing: true } : { text };
+          const said = turn.closing ? { text: turn.closing, closing: true } : { text };
+          if (session === "conversation" && aside) {
+            const branched = live;
+            said.keep = () => {
+              // A session of providers that were closed meanwhile is of no use.
+              if (source !== from) return;
+              close(conversation);
+              branched.used = true;
+              conversation = branched;
+            };
+          }
+          return said;
         } catch (error) {
           // A session that failed or was cut off is not trusted with another turn.
           if (live === conversation) conversation = null;
@@ -444,7 +465,10 @@ function createPiBrain({
           if (!again) throw new BrainError("failed", failure);
           // A sign-in that has gone, or cannot be renewed, is looked into before the second try.
           const signedIn = await source?.models.getAuth(source.providerId).catch(() => null);
+          if (signal?.aborted) throw new BrainError("aborted", "The run was stopped.");
           if (!signedIn) {
+            // To reach the model again takes its time and ends the open conversation. The minute's check sees to it.
+            if (aside) throw new BrainError("failed", failure);
             await reconnect();
             if (!ready) throw new BrainError("not-ready", detail);
           }

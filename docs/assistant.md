@@ -246,9 +246,11 @@ to play need an address, which nobody dictates.
 4. The companion transcribes it and looks for the name in the words. If the
    name is there, the words are shown on the glass and always answered. If
    it is not, the model is asked separately whether they were said to the
-   Mirror or to people. Until that is known nothing is changed, and talk
-   between people is let pass. The model that answers has tools for the
-   Mirror, may use several of them, and may look at a picture of the glass.
+   Mirror or to people. The words are shown once it is known that they were
+   for the Mirror, and nothing is changed before that. Talk between people
+   is let pass, and an open conversation goes on as if it had not been said.
+   The model that answers has tools for the Mirror, may use several of them,
+   and may look at a picture of the glass.
 5. The companion's answer comes back and is shown. What is said next, within
    eight seconds or ten after a question, goes to the companion as well, name
    or no name. It is checked in the same way unless it answers a question.

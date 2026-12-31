@@ -300,12 +300,12 @@ In a conversation, every tool that changes something also takes `closing`:
 the line that confirms it, written together with the call. If the call
 succeeds, that line is the answer, and the model is not asked again to write
 one, which saves about half a second. The line is written before anything has
-happened, so it is used only for one simple act. The model answers after it
-has read the results when it makes more than one call, when a request joins
-two things with "and", when a call fails or its result has a note for the
-model, and when a call is usually only half of the matter: a timer is a
-countdown and a reminder, and to stop it is to take both away. Moving widgets
-often gives such a note. Programs on the network and what the companion does by
+happened, so it is used only for one simple act whose result has nothing to
+tell. Each tool names the fields its result holds in that case (`settled`);
+with any other field in it, such as a note or a darkening that stays, the
+model reads the result first and then answers. It also does so when it makes
+more than one call, when the request may be several ("brighter, add milk"),
+and for a countdown, since a timer is a reminder as well. Programs on the network and what the companion does by
 itself do not have this argument.
 
 A request within two minutes of the last one continues the same
@@ -455,11 +455,16 @@ list. How the words came decides what happens to them:
 | Said after the name and a pause, with the name not in the sound (`window`) | Meant for the mirror, unless they plainly are not. |
 
 The separate question is asked beside the run that answers the words, so a
-request does not wait for it. No tool acts before the decision is there, and
-if the words were for people, the answer is dropped. The model that has the
-tools and the mirror's state is not the one to ask: it either answers what
-people ask each other or lets requests pass. If the question fails, the words
-are answered; if the answer fails as well, nothing is shown. The log line `request.judged` has each decision.
+request does not wait for it. That run has a copy of the open conversation,
+and the copy takes its place only if the words were for the mirror. No tool
+acts before the decision is there. If the words were for people, the run is
+stopped at once, and the conversation and its time stay as they were. If they
+were for the mirror, they are shown on the glass as heard. The model that has
+the tools and the mirror's state is not the one to ask: it either answers
+what people ask each other or lets requests pass. The question has six
+seconds. If it brings no decision, the words are answered; if the answer
+fails as well, nothing is shown. The log line `request.judged` has each
+decision.
 
 In the last two rows the model itself decides, and is asked to weigh the
 words a second time before it drops them, because asked once it dropped about
@@ -472,8 +477,8 @@ answer came along with a tool call.
 
 Whisper looks at 15 seconds of sound when the recording has at most 14, and
 otherwise at 30 as it was made to. The short look takes about half the time.
-A text that repeats itself or that Whisper is unsure of is done again the
-long way.
+When the short look finds nothing, fails, repeats itself or is unsure, the
+sound is done again the long way.
 
 ## For other agents: MCP
 

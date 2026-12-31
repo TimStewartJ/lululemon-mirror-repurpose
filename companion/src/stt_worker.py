@@ -28,10 +28,11 @@ SHORT_SOUND_SECONDS = 14
 FRAMES_PER_SECOND = 100
 # More than anyone says in that time; a text that needs more has gone round in circles.
 SHORT_WINDOW_TOKENS = 120
-# When Whisper's own way tries again or finds that nothing was said; the same limits as the library's.
+# When Whisper's own way tries again; the same limits as the library's.
 MOST_REPETITIVE = 2.4
 LEAST_LIKELY = -1.0
-SILENCE = 0.6
+# What Whisper writes when it hears next to nothing.
+WRITTEN_FOR_SILENCE = "you"
 # Whisper's list of marks and sounds that are not speech.
 NOT_SPEECH = -1
 
@@ -64,8 +65,13 @@ def transcribe(model, pcm):
     # decoder (PyAV) does not work on the server this was built for.
     sound = numpy.frombuffer(pcm, dtype="<i2").astype(numpy.float32) / 32768.0
     if len(sound) <= SHORT_SOUND_SECONDS * RATE:
-        text = transcribe_short(model, sound)
-        if text is not None:
+        try:
+            text = transcribe_short(model, sound)
+        except Exception as error:
+            # What the library keeps inside may differ from one version to the next; its own way still works then.
+            sys.stderr.write("the short window failed: %s\n" % one_line(error))
+            text = None
+        if text:
             return text
     return transcribe_long(model, sound)
 
@@ -85,7 +91,7 @@ def transcribe_long(model, sound):
 
 
 def transcribe_short(model, sound):
-    """One look at a window half as long. None when the text cannot be trusted and the long way should decide.
+    """One look at a window half as long. None when the long way should decide.
 
     The library pads every window to 30 seconds, whatever length it is asked
     for, so its steps are taken here one by one.
@@ -103,7 +109,6 @@ def transcribe_short(model, sound):
         beam_size=1,
         max_length=len(prompt) + SHORT_WINDOW_TOKENS,
         return_scores=True,
-        return_no_speech_prob=True,
         suppress_blank=True,
         suppress_tokens=get_suppressed_tokens(tokenizer, [NOT_SPEECH]),
     )[0]
@@ -111,14 +116,12 @@ def transcribe_short(model, sound):
     text = tokenizer.decode(tokens).strip()
     # The score is the mean over the tokens; the library counts the end mark as one more.
     likely = result.scores[0] * len(tokens) / (len(tokens) + 1)
-    return judge(text, len(tokens), likely, result.no_speech_prob)
+    return judge(text, len(tokens), likely)
 
 
-def judge(text, tokens, likely, no_speech):
-    """The text of a short window, "" when nothing was said, or None when it cannot be trusted."""
-    if likely < LEAST_LIKELY:
-        return "" if no_speech > SILENCE else None
-    if tokens >= SHORT_WINDOW_TOKENS or repetitive(text):
+def judge(text, tokens, likely):
+    """The text of a short window, or None when it cannot be trusted or is empty: the long way may still find quiet words."""
+    if text.lower().strip(" .!?") in ("", WRITTEN_FOR_SILENCE) or likely < LEAST_LIKELY or tokens >= SHORT_WINDOW_TOKENS or repetitive(text):
         return None
     return text
 

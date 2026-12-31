@@ -26,9 +26,12 @@ import { talkTools } from "./tools/talk.js";
  * @property {import("zod").ZodType} schema
  * @property {boolean} [changes] True when it alters what the mirror shows or holds.
  * @property {boolean} [endsTurn] True when a successful call leaves nothing more to say.
- * @property {(args: any) => boolean} [halfOf] True for a call that, made alone, is seldom all there is to do or say,
- *   so that the line it brings does not end the turn.
- * @property {boolean} [closes] True when a call may bring the line that ends the turn; see {@link withClosing}.
+ * @property {string[]} [settled] What a result holds when the call did what it was asked and there is nothing to tell
+ *   about it. Only a tool that names these can bring the line that ends the turn, and only with a result that holds
+ *   nothing else; see {@link closingOf}.
+ * @property {(args: any) => boolean} [halfOf] True for a call that, made alone, is seldom all there is to do, so that
+ *   the line it brings does not end the turn.
+ * @property {boolean} [closes] True when a call takes that line; see {@link withClosing}.
  * @property {(args: any, turn: Turn) => Promise<object>} handler
  */
 
@@ -127,15 +130,16 @@ export function withClosing(tool) {
 
 /**
  * The line a call brought with it, or "" when it brought none or when it is
- * not to end the turn: the tool did not do what it was asked, or has
- * something to tell the model about it, or it is not all that is to be done.
+ * not to end the turn: the call did not do what it was asked, or it is not
+ * all that is to be done, or its result has more to tell than that.
  *
  * A line is written before anything has happened, so it holds only for one
  * simple act. With several, one may undo or miss what another did, and a
  * model now and then makes the first of two calls and already confirms
- * both. So where more than one call is made, or a request joins two things,
- * or the call is half of something (see halfOf), the model answers after it
- * has read the results.
+ * both. And a result that holds anything beside what the tool names as
+ * settled (a note, a darkening that stays, a widget that was moved) is for
+ * the model to read first. A field that is added to a result later is
+ * therefore read until it is named there.
  *
  * @param {Tool} tool
  * @param {any} args
@@ -144,25 +148,23 @@ export function withClosing(tool) {
  * @param {number} calls How many calls the model's message has.
  */
 export function closingOf(tool, args, result, turn, calls) {
-  if (!tool.closes || result.error || result.note || result.notes || typeof args?.closing !== "string") return "";
+  if (!tool.closes || typeof args?.closing !== "string" || result.changed === false) return "";
+  if (Object.keys(result).some((field) => !tool.settled?.includes(field))) return "";
   if (calls > 1 || turn.changes > 1 || turn.severalAsked || tool.halfOf?.(args)) return "";
   return oneLine(args.closing);
 }
 
-// Tools that change what is remembered and not the mirror; their calls too may bring the closing line.
-const ALSO_CLOSE = ["remember", "forget"];
-
 /**
  * The tools a kind of run may use: a greeting may only speak, a tending run
- * may only tidy. In a conversation the tools that change something also take
- * the closing line.
+ * may only tidy. In a conversation the tools whose results can be settled
+ * also take the closing line.
  */
 export function toolsFor(kind, tools) {
   const allowed = FOR_KIND[kind];
   const kept = (NOT_FOR_KIND[kind] ?? []);
   const usable = tools.filter((tool) => (allowed ? allowed.includes(tool.name) : !kept.includes(tool.name)));
   if (kind !== "conversation") return usable;
-  return usable.map((tool) => (tool.changes || ALSO_CLOSE.includes(tool.name) ? withClosing(tool) : tool));
+  return usable.map((tool) => (tool.settled ? withClosing(tool) : tool));
 }
 
 /**
@@ -194,10 +196,7 @@ export async function runTool(tool, args, turn, log = () => {}) {
 }
 
 async function runOne(tool, args, turn, log) {
-  if (turn.meant && !(await turn.meant)) {
-    turn.ignored ??= "talk";
-    return { ignored: true };
-  }
+  if (turn.meant && !(await turn.meant)) return { error: "These words were not meant for you. Do nothing more." };
   if (turn.closed) return { error: "This request is over. Do nothing more." };
   turn.acted.push(tool.name);
   if (turn.kind === "tend" && tool.changes && turn.changes >= 1) {

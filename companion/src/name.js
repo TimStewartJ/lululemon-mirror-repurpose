@@ -19,7 +19,7 @@ export function withoutName(transcript, wakePhrase) {
 // all day: the words after it must be alike by themselves as well.
 const GREETING = /^(?:hey|hi|hello|ok|okay)$/;
 // Someone who begins so speaks of a mirror, or of a friend, and not to one.
-const SPEAKS_OF = /^\s*(?:the|my|your|his|her|our|their|this|that)\b/i;
+const SPEAKS_OF = /^\s*(a|an|the|my|your|his|her|our|their|this|that)\b/i;
 
 /** Sounds that a recogniser takes for one another across a room, one group to a line. */
 const ALIKE = ["aeiouy", "bpfvw", "dtkgcq", "szxjc", "mn", "rlw"];
@@ -75,15 +75,16 @@ export function hearName(transcript, wakePhrase) {
   if (exact !== transcript.trim()) return { found: true, words: exact };
   const missing = { found: false, words: transcript };
   const phrase = (wakePhrase?.trim() || "mirror").split(/\s+/).map(spelled);
-  if (SPEAKS_OF.test(transcript) && !SPEAKS_OF.test(wakePhrase ?? "")) return missing;
+  const speaksOf = SPEAKS_OF.exec(transcript);
+  if (speaksOf && spelled(speaksOf[1]) !== phrase[0]) return missing;
   const greets = phrase.length > 1 && GREETING.test(phrase[0]);
   const whole = phrase.join("");
   const name = phrase.slice(greets ? 1 : 0).join("");
   const heard = [...transcript.matchAll(/[\p{L}\p{N}']+/gu)]
     .slice(0, phrase.length + 1)
     .map((word) => ({ letters: spelled(word[0]), end: word.index + word[0].length }));
-  // "Mirrors are expensive" is about them.
-  if (heard[0]?.letters === `${name}s`) return missing;
+  // "Mirrors are expensive", "Hello friends": about several, or to them.
+  if (heard.some(({ letters }) => phrase.some((word) => !GREETING.test(word) && letters === `${word}s`))) return missing;
 
   let best = { phrase: 0, name: 0, end: 0 };
   heard.forEach(({ end }, last) => {
