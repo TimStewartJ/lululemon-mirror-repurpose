@@ -50,6 +50,7 @@ import { talkTools } from "./tools/talk.js";
  * @property {boolean} closed Set when the run is over; a tool call that comes later is refused.
  * @property {number} changes How many tools altered the mirror in this run.
  * @property {number} [deadline] After this moment a greeting may no longer speak.
+ * @property {string} [voice] The voice that was chosen in this run, in which its answer is said.
  * @property {string} [said] The line the say tool put on the glass, if it did.
  * @property {{ reply: string, details: { label: string, text: string }[], seconds?: number }} [card]
  *   The card that is the answer of this turn, when the briefing or the present tool made one.

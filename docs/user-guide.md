@@ -339,6 +339,8 @@ A Mirror begins at 3. A cast's own volume works within it.
 - **Speak answers**: the Mirror also says the assistant's answers aloud. Off
   until you switch it on, and it needs a voice on the companion. See [spoken
   answers](assistant.md#spoken-answers).
+- **Voice**: which of the companion's voices says them. **Play** lets you
+  hear it.
 - **Chime**: two soft notes when it is your turn to speak. Off until you
   switch it on; **Play** lets you hear it. See [the chime](voice.md#the-chime).
 - **Quieter at night**: from 22:00 until 07:00 the Mirror plays no louder

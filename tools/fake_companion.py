@@ -121,6 +121,11 @@ class FakeCompanion:
                             companion.sounds[name] = spoken
                         answer["speech"] = {"id": name}
                     self._answer(status, answer)
+                elif (method, self.path) == ("POST", "/v1/speech"):
+                    with companion._lock:
+                        name = f"speech-{len(companion.sounds) + 1}"
+                        companion.sounds[name] = 2
+                    self._answer(200, {"voice": json.loads(body)["voice"], "speech": {"id": name}})
                 elif method == "GET" and companion.sounds.get(self.path.removeprefix("/v1/speech/"), -1) >= 0:
                     self._speak(companion.sounds[self.path.removeprefix("/v1/speech/")])
                 else:

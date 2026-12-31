@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import test from "node:test";
+import { VOICES } from "../src/voices.js";
 import { writeWav } from "../src/wav.js";
 import { until } from "./fakes/clock.js";
 import { speech } from "./fakes/stt.js";
@@ -68,7 +69,7 @@ test("health reports every part from what is known, without asking anyone", asyn
     model: "a-model",
     brain: { ready: true, detail: "" },
     stt: { ready: true, model: "small.en", device: "cuda", detail: "" },
-    speech: { ready: true, voice: "Everly", detail: "" },
+    speech: { ready: true, voice: "Everly", voices: VOICES, detail: "" },
     mirror: { reachable: true, version: "2.3.0", detail: "" },
     mcp: { on: false, toolsOnly: false, calls: 0 },
     busy: false,

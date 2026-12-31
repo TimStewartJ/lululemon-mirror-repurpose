@@ -35,7 +35,7 @@ export function createHealth({ version, provider, model, brain, stt, tts, mirror
       model,
       brain: { ready: brainNow.ready, detail: brainNow.detail },
       stt: { ready: sttNow.ready, model: sttNow.model, device: sttNow.device, detail: sttNow.detail },
-      speech: { ready: ttsNow.ready, voice: ttsNow.voice, detail: ttsNow.detail },
+      speech: { ready: ttsNow.ready, voice: ttsNow.voice, voices: ttsNow.voices, detail: ttsNow.detail },
       mirror: { reachable: mirrorNow.reachable, version: mirrorNow.version, detail: mirrorNow.detail },
       mcp: { on: Boolean(mcp), toolsOnly, calls: mcp ? mcp.calls() : 0 },
       busy: queue.busy,

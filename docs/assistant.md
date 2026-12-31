@@ -73,6 +73,11 @@ row under it. It is off until you switch on **Settings > Sound > Speak
 answers**, or ask: "Hey Mochi, speak your answers". "Hey Mochi, stop talking"
 goes back to the glass alone.
 
+**Voice**, under that switch, offers eight: women and men, American and
+British, and a pompous knight. **Play** lets you hear the chosen one. Or ask:
+"Hey Mochi, use Preston's voice", "use a man's voice". The answer to that is
+said in the new voice.
+
 - The answer stands on the glass as soon as before. The voice follows a
   moment later, and the answer stays at least until it has been said.
 - The Mirror's microphones hear nobody over its own speakers. While it speaks
@@ -90,7 +95,7 @@ goes back to the glass alone.
 The voice is English and is made on the companion's computer, from the answer
 in words: "Thu, Dec 31 at 7:05 AM" is said as "Thursday, December
 thirty-first at seven oh five AM". Nothing leaves the house for it. It has to
-be installed there once; see [the companion's guide](../companion/README.md#the-voice).
+be installed there once; see [the companion's guide](../companion/README.md#the-voices).
 Without it, or when the sound does not come within two seconds, the Mirror
 goes on as if it did not speak, and the controls say under the switch what is
 missing.
@@ -237,7 +242,7 @@ asked for as well, in your own words:
 | "Mirror, play the flowers film from six in the morning and the water one from seven at night", "also the forest one from noon", "stop changing the film by the clock", "go back to the schedule" | Which film plays from which time of day. |
 | "Mirror, make the background a deep blue", "a gradient from navy to purple", "the next photo", "the second photo", "it's hard to read, darken it a bit" | A plain colour, a gradient, a particular photo, and how far the background is darkened behind the widgets. |
 | "Mirror, make the text a warm amber", "put the text back to normal" | The colour of what is written on the glass. |
-| "Mirror, speak your answers", "stop talking", "volume five", "mute", "no louder than 1 after ten" | Whether answers are said aloud, and how loud the Mirror is. |
+| "Mirror, speak your answers", "stop talking", "use a British voice", "volume five", "mute", "no louder than 1 after ten" | Whether answers are said aloud and in which voice, and how loud the Mirror is. |
 | "Hey Mochi, call yourself Hallway" | The name on the glass and in the controls. This does not change the wake phrase. |
 | "Hey Mochi, change your wake phrase to hello friend", "Hello friend, use your character's name again" | The phrase to say before a request, or the default that follows the selected character. The assistant tells you the new phrase. |
 | "Mirror, stop greeting me", "no morning briefing", "nothing by yourself after nine at night until seven", "leave the films alone", "what do you do on your own?" | What the assistant does unasked. A change holds after the companion restarts. |
@@ -438,7 +443,8 @@ The Mirror waits 45 seconds. Any status but `200` counts as no answer;
 `401` is reported as a key that is not accepted.
 
 A Mirror that says its answers aloud sends `X-Mirror-Speech: pcm` with
-`/v1/utterance` and `/v1/ask`; one that does not, or whose volume is 0,
+`/v1/utterance` and `/v1/ask`, and in `X-Mirror-Voice` the name of the voice
+if its owner chose one; one that does not, or whose volume is 0,
 leaves it out, and then no sound is made. The companion begins to make the
 sound, puts its id in `speech` and answers without waiting for it. The
 Mirror shows the answer and asks at once for `GET /v1/speech/ID`. That is
@@ -448,7 +454,10 @@ made, so the Mirror speaks before the last of them exist. Closing the
 connection means that no more is wanted. A sound can be fetched once, within
 fifteen seconds, and only until the next one is made; otherwise the answer is
 `404`. If the first of it has not come two seconds after the answer, the
-Mirror goes on without it. A companion that knows none of this ignores the
+Mirror goes on without it. `POST /v1/speech` with `{"voice": "Preston"}` has a
+voice say who it is, and answers with `{"voice": "Preston", "speech": {"id":
+"..."}}`. A voice the companion does not have, or an empty name, stands for its
+own. A companion that knows none of this ignores the
 header, and a Mirror that knows none of it never sends it.
 
 `POST /v1/event` tells the companion what the Mirror noticed:
@@ -459,7 +468,9 @@ header, and a Mirror that knows none of it never sends it.
 change. `{"ok": true, "model": "..."}` makes the Mirror **Connected**. With
 `ok` false, the first of `brain.ready`, `stt.ready` and `mirror.reachable`
 that is false is named in the controls, with its `detail`. `speech`, with
-`ready` and `detail`, says whether there is a voice. It has no part in `ok`.
+`ready` and `detail`, says whether there is a voice; `voice` is the
+companion's own and `voices` lists those to choose from, each with `name` and
+`description`. It has no part in `ok`.
 
 ### The companion asks the Mirror
 

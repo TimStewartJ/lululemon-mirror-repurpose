@@ -85,10 +85,11 @@ export function createServer({ secret, assistant, tts, proactive, activity, queu
    * Has an answer spoken for a mirror that said it wants to say it aloud, and
    * names the sound in the answer. The answer does not wait for it.
    */
-  function voiced(request, answer) {
+  function voiced(request, { voice, ...answer }) {
     if (request.headers["x-mirror-speech"] !== "pcm" || answer.ignored || !answer.reply) return answer;
     try {
-      const id = tts.say(spokenAnswer(answer));
+      // Whoever has just chosen another voice is told so in that one.
+      const id = tts.say(spokenAnswer(answer), voice ?? request.headers["x-mirror-voice"]);
       return id ? { ...answer, speech: { id } } : answer;
     } catch (error) {
       log("speech.failed", { detail: describeError(error) });
@@ -165,6 +166,15 @@ export function createServer({ secret, assistant, tts, proactive, activity, queu
       } finally {
         leave();
       }
+    }
+    if (path === "/v1/speech") {
+      requireMethod(request, "POST");
+      const body = await readJson(request);
+      const { voice, voices } = tts.health();
+      const name = voices.some((each) => each.name === body.voice) ? body.voice : voice;
+      const id = tts.say(`Hello, I'm ${name}. This is how I sound when I answer you.`, name);
+      if (!id) throw new Refusal(503, tts.health().detail || "There is no voice.");
+      return [200, { voice: name, speech: { id } }];
     }
     if (path.startsWith("/v1/speech/")) {
       requireMethod(request, "GET");

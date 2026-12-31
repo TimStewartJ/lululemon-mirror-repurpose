@@ -264,6 +264,37 @@ public final class AssistantManager {
         return now;
     }
 
+    /**
+     * Has the chosen voice say a line, whether or not answers are spoken, for
+     * whoever chooses it. Waits for the companion.
+     *
+     * @return why nothing is heard; empty if it is
+     */
+    String hearVoice() throws JSONException {
+        SoundManager sound = SoundManager.getInstance(context);
+        if (sound.inForce() == 0) {
+            return "The sound is off";
+        }
+        if (busy() || speaker.speaking() || VoiceManager.getInstance(context).light().on()) {
+            return "The Mirror is in a conversation";
+        }
+        String id;
+        try {
+            byte[] body = new JSONObject().put("voice", sound.voice()).toString().getBytes(StandardCharsets.UTF_8);
+            id = AssistantReply.speech(new JSONObject(
+                    send("POST", "/v1/speech", "application/json", body, null, null, SIDE_TIMEOUT_MS)));
+        } catch (IOException error) {
+            return reason(error);
+        }
+        if (id.isEmpty()) {
+            return "The companion has no voice";
+        }
+        Runnable nothing = () -> { };
+        speaker.say(configStore.getAssistantAddress() + "/v1/speech/" + id, configStore.getAssistantKey(),
+                nothing, nothing, nothing);
+        return "";
+    }
+
     /** Stops saying an answer at once, for something newer: nothing follows it. Any thread. */
     void hush() {
         speaker.drop();
@@ -397,6 +428,10 @@ public final class AssistantManager {
                 .put("ready", companionVoice == null ? JSONObject.NULL : companionVoice.optBoolean("ready", false))
                 .put("detail", companionVoice == null
                         ? "" : AssistantReply.oneLine(companionVoice.optString("detail", "")))
+                .put("voice", companionVoice == null
+                        ? "" : AssistantReply.oneLine(companionVoice.optString("voice", "")))
+                .put("voices", companionVoice == null || companionVoice.optJSONArray("voices") == null
+                        ? new JSONArray() : companionVoice.optJSONArray("voices"))
                 .put("speaking", speaker.speaking())
                 .put("said", speaker.said())
                 .put("firstSoundMs", speaker.firstSoundMs() < 0 ? JSONObject.NULL : speaker.firstSoundMs());
@@ -788,6 +823,10 @@ public final class AssistantManager {
                         && SoundManager.getInstance(context).speaks()) {
                     // A companion that knows no speech passes this over, and answers without a sound.
                     connection.setRequestProperty("X-Mirror-Speech", "pcm");
+                    String voice = SoundManager.getInstance(context).voice();
+                    if (!voice.isEmpty()) {
+                        connection.setRequestProperty("X-Mirror-Voice", voice);
+                    }
                 }
                 if (body != null) {
                     connection.setDoOutput(true);

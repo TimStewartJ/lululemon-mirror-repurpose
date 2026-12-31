@@ -134,6 +134,7 @@ function describeNow(status, now, offsetMinutes) {
 export function describeSound(sound) {
   const seen = { volume: sound.inForce, chime: Boolean(sound.chime) };
   if (typeof sound.speak === "boolean") seen.speaksAnswers = sound.speak;
+  if (sound.voice) seen.voice = sound.voice;
   if (sound.muted) Object.assign(seen, { volume: 0, muted: true });
   const night = sound.night ?? {};
   seen.atNight = night.enabled ? `at most ${night.volume}, from ${night.from} until ${night.until}` : "no limit";

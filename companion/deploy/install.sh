@@ -74,9 +74,9 @@ download_model(sys.argv[1], cache_dir=sys.argv[2])
 PY
 
 if [ "$voice" = 1 ]; then
-  echo "Installing the voice and fetching it into $state/models/voice, about 75 MB."
+  echo "Installing the voices and fetching them into $state/models/voice, about 75 MB."
   "$python" -m pip install --quiet -r "$here/deploy/requirements-voice.txt"
-  HF_HOME="$state/models/voice" "$python" "$here/src/tts_worker.py" Everly 2 </dev/null
+  HF_HOME="$state/models/voice" "$python" "$here/src/tts_worker.py" Everly 2 "$(cd "$here" && node -e 'import("./src/voices.js").then(({ VOICES }) => console.log(VOICES.map(({ name }) => name).join(",")))')" </dev/null
 fi
 
 echo "Done. The speech-to-text Python is $python."

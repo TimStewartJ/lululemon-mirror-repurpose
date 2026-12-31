@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { systemClock } from "./clock.js";
 import { lines } from "./stt.js";
+import { voicesWith } from "./voices.js";
 
 const WORKER = fileURLToPath(new URL("./tts_worker.py", import.meta.url));
 const FIRST_RETRY_MS = 1000;
@@ -17,9 +18,11 @@ const STUCK_MS = 10_000;
  * @typedef {Object} Tts
  * @property {() => void} start
  * @property {() => Promise<void>} stop
- * @property {() => { ready: boolean, voice: string, detail: string }} health
- * @property {(text: string) => string | null} say Begins to speak a text and returns the id its sound is fetched by;
- *   null when there is no voice. It speaks for one mirror, so what it was saying before is given up.
+ * @property {() => { ready: boolean, voice: string, voices: { name: string, description: string }[], detail: string }} health
+ *   Its own voice, and those that can be asked for by name.
+ * @property {(text: string, voice?: string) => string | null} say Begins to speak a text and returns the id its sound is
+ *   fetched by; null when there is no voice. A name that is not among its voices gets its own. It speaks for one mirror,
+ *   so what it was saying before is given up.
  * @property {(id: string) => { rate: number, sound: AsyncGenerator<Buffer>, stop: () => void } | null} listen The sound
  *   of a text, mono 16-bit samples as they are made, and how to give up the rest. Once only; null for an id that is not known.
  */
@@ -31,7 +34,7 @@ const STUCK_MS = 10_000;
  *
  * @param {Object} options
  * @param {string} options.python The Python that has ptts installed.
- * @param {string} options.voice
+ * @param {string} options.voice The one for a mirror that names no other.
  * @param {number} options.threads
  * @param {string} options.modelsDir Where the voice is kept.
  * @param {string} [options.script] The worker to run; tests supply their own.
@@ -44,6 +47,9 @@ export function createTts({ python, voice, threads, modelsDir, script = WORKER, 
   let ready = false;
   let stopped = true;
   let rate = 0;
+  const offered = voicesWith(voice);
+  /** What the worker could load of them. */
+  let voices = [];
   let detail = "Not started.";
   let retryMs = FIRST_RETRY_MS;
   let retryTimer = null;
@@ -57,7 +63,7 @@ export function createTts({ python, voice, threads, modelsDir, script = WORKER, 
     ready = false;
     detail = "The voice is loading.";
     const env = { ...process.env, PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8", HF_HOME: modelsDir };
-    const started = spawn(python, [script, voice, String(threads)], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const started = spawn(python, [script, voice, String(threads), offered.map(({ name }) => name).join(",")], { env, stdio: ["pipe", "pipe", "pipe"] });
     child = started;
     let fatal = "";
     let missing = false;
@@ -72,9 +78,10 @@ export function createTts({ python, voice, threads, modelsDir, script = WORKER, 
       if (message.event === "ready") {
         ready = true;
         rate = message.rate;
+        voices = offered.filter(({ name }) => message.voices.includes(name));
         detail = "";
         retryMs = FIRST_RETRY_MS;
-        log("tts.ready", { voice, rate, loadMs: message.loadMs });
+        log("tts.ready", { voice, voices: voices.length, rate, loadMs: message.loadMs });
       } else if (message.event === "fatal") {
         fatal = message.detail;
         missing = message.missing === true;
@@ -189,15 +196,15 @@ export function createTts({ python, voice, threads, modelsDir, script = WORKER, 
       });
     },
 
-    health: () => ({ ready, voice, detail }),
+    health: () => ({ ready, voice, voices, detail }),
 
-    say(text) {
+    say(text, wanted) {
       if (!ready || !child || !text) return null;
       drop(current);
       // Not to be guessed from the one before: the count begins anew with the companion.
       const id = `${clock.now().toString(36)}-${nextId++}`;
       current = { id, chunks: [], over: false, taken: false, timer: null, wake: () => {} };
-      child.stdin.write(JSON.stringify({ id, text }) + "\n");
+      child.stdin.write(JSON.stringify({ id, text, voice: voices.some(({ name }) => name === wanted) ? wanted : voice }) + "\n");
       watch(current);
       return id;
     },

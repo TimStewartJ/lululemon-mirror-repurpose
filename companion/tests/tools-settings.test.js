@@ -3,6 +3,7 @@ import test from "node:test";
 import { fetchState } from "../src/state.js";
 import { createTools, newTurn, runTool, toolsFor } from "../src/tools.js";
 import { resolveZone } from "../src/tools/settings.js";
+import { VOICES } from "../src/voices.js";
 import { startTools } from "./helpers.js";
 
 const written = (fake) => fake.writes().map((request) => [request.method, request.path, request.body]);
@@ -508,4 +509,19 @@ test("a Mirror Home without a volume is not said to have one", async (t) => {
   fake.state.sound = null;
   assert.equal((await fetchState(mirror, clock)).snapshot.sound, undefined);
   assert.match((await use("set_sound", { volume: 2 })).error, /Update Mirror Home first/);
+});
+
+test("set_sound chooses the voice by its name, and says which there are", async (t) => {
+  const { mirror, clock, memory, fake } = await startTools(t);
+  const voice = () => ({ ready: true, voice: "Everly", voices: VOICES, detail: "" });
+  const tool = createTools({ mirror, memory, clock, log: () => {}, voice }).find(({ name }) => name === "set_sound");
+  const turn = {};
+  assert.equal((await tool.handler({}, turn)).voice, "Everly", "its own, as long as nobody chose another");
+  const chosen = await tool.handler({ voice: "sir bramwell" }, turn);
+  assert.deepEqual([chosen.voice, chosen.changed, turn.voice, fake.state.sound.voice], ["Sir Bramwell", true, "Sir Bramwell", "Sir Bramwell"]);
+  assert.match(chosen.note, /not said aloud now/);
+  assert.match((await tool.handler({ voice: "Nobody" }, {})).error, /There are Everly, Hadley/);
+  assert.equal(fake.state.sound.voice, "Sir Bramwell");
+  delete fake.state.sound.voice;
+  assert.match((await tool.handler({ voice: "Hugh" }, {})).error, /Update Mirror Home first/);
 });
