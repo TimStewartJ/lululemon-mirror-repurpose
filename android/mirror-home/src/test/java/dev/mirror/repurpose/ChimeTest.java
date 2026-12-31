@@ -61,14 +61,22 @@ public final class ChimeTest {
     public void theEarTakesTheChimeForNobody() {
         Ear ear = new Ear();
         for (int index = 0; index < 80; index++) {
-            ear.hear(40, TENTH);
+            ear.hear(tone(40), TENTH);
         }
         for (int index = 0; index < 4; index++) {
             ear.hearChime(TENTH);
         }
-        assertEquals("The quiet goes on", 8_400, ear.quietMs());
+        assertEquals("The meter does not show it", 0f, ear.loudness()[0], 0f);
         assertFalse(ear.spoken(80L * TENTH, 84L * TENTH));
-        ear.hear(2_000, TENTH);
-        assertEquals(0, ear.quietMs());
+        ear.hear(tone(2_000), TENTH);
+        assertTrue(ear.loudness()[0] > 0.8f);
+    }
+
+    private static short[] tone(int level) {
+        short[] sound = new short[TENTH];
+        for (int index = 0; index < TENTH; index++) {
+            sound[index] = (short) (index % 2 == 0 ? level : -level);
+        }
+        return sound;
     }
 }

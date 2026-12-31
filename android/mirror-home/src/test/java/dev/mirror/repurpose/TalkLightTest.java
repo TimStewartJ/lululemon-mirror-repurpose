@@ -20,10 +20,10 @@ public final class TalkLightTest {
     }
 
     /** What the microphone hears for a while, reported ten times a second. */
-    private void hear(int tenths, int hearing, boolean loud) {
+    private void hear(int tenths, int hearing, boolean voice) {
         for (int index = 0; index < tenths; index++) {
-            quiet = loud ? 0 : quiet + 100;
-            light.hear(now, hearing, loud ? 0.8f : 0f, quiet);
+            quiet = voice ? 0 : quiet + 100;
+            light.hear(now, hearing, voice, quiet);
             pass(100);
         }
     }
@@ -32,7 +32,7 @@ public final class TalkLightTest {
 
     @Test
     public void whatMayBeTheNameLightsTheEdgeAtOnceButFaintly() {
-        light.hear(now, Ear.NAME, 0.5f, 0);
+        light.hear(now, Ear.NAME, true, 0);
         pass(50);
 
         assertEquals(1f, light.lit(), 0f);
@@ -46,7 +46,7 @@ public final class TalkLightTest {
     @Test
     public void aNameTheRecogniserTakesBackGoesDarkAgain() {
         hear(3, Ear.NAME, true);
-        light.hear(now, Ear.WORDS, 0.5f, 0);
+        light.hear(now, Ear.WORDS, true, 0);
         pass(300);
 
         assertFalse(light.on());
@@ -59,18 +59,17 @@ public final class TalkLightTest {
         hear(5, Ear.NAME_AND_WORDS, true);
 
         assertEquals(1f, light.brightness(), 0.01f);
-        assertTrue(light.movement() > 0.3f);
+        assertEquals(1f, light.lit(), 0f);
     }
 
     @Test
-    public void itStopsMovingWhenTheSpeakerPausesThenRunsOutAndFillsUpWhenTheyGoOn() {
+    public void itRunsOutWhenTheSpeakerPausesAndFillsUpWhenTheyGoOn() {
         hear(1, Ear.NAME, true);
         light.take(now);
         hear(10, Ear.WORDS, true);
         hear(1, Ear.WORDS, false);
         assertEquals("A gap between words is no pause", 1f, light.lit(), 0.01f);
         hear(5, Ear.WORDS, false);
-        assertEquals(0f, light.movement(), 0.1f);
         assertTrue("It has begun to run out: " + light.lit(), light.lit() < 0.5f && light.lit() > 0.2f);
 
         hear(3, Ear.WORDS, true);
@@ -107,14 +106,50 @@ public final class TalkLightTest {
     }
 
     @Test
-    public void whoeverBeginsInTimeIsHeardOutAndOneNoiseIsNobody() {
+    public void aNoiseNeitherFillsItNorHoldsItUp() {
+        TalkLight undisturbed = new TalkLight();
+        light.waitFor(now, now + 6_000, true);
+        undisturbed.waitFor(now, now + 6_000, true);
+        for (int tenth = 0; tenth < 59; tenth++) {
+            // Dishes, of which the recogniser makes a word now and then.
+            quiet += 100;
+            light.hear(now, tenth % 9 < 4 ? Ear.WORDS : Ear.NOTHING, false, quiet);
+            for (int frame = 0; frame < 5; frame++) {
+                now += 20;
+                light.frame(now);
+                undisturbed.frame(now);
+                assertEquals(undisturbed.lit(), light.lit(), 0f);
+                assertEquals(undisturbed.brightness(), light.brightness(), 0f);
+            }
+            assertFalse(light.hearsVoice());
+        }
+        assertFalse(light.over(now));
+        pass(200);
+        assertTrue("Its time is up, dishes or no dishes", light.over(now));
+    }
+
+    @Test
+    public void aVoiceFillsItAtOnceHoldsItStillAndLetsItRunOut() {
+        light.waitFor(now, now + 6_000, true);
+        pass(4_000);
+        assertEquals(1f / 3, light.lit(), 0.02f);
+        hear(2, Ear.NOTHING, true);
+        assertTrue("Full after two tenths of a second: " + light.lit(), light.lit() > 0.95f);
+        for (int tenth = 0; tenth < 20; tenth++) {
+            hear(1, Ear.WORDS, true);
+            assertTrue("It stands still", light.lit() > 0.98f);
+        }
+        hear(5, Ear.WORDS, false);
+        assertTrue("It runs out: " + light.lit(), light.lit() < 0.7f && light.lit() > 0.3f);
+        hear(4, Ear.WORDS, false);
+        assertEquals(TalkLight.LEAST, light.lit(), 0.02f);
+    }
+
+    @Test
+    public void whoeverBeginsInTimeIsHeardOut() {
         long until = now + 8_000;
         light.waitFor(now, until, false);
-        pass(6_000);
-        hear(1, Ear.NOTHING, true);
-        assertTrue("A single knock does not fill it: " + light.lit(), light.lit() < 0.3f);
-
-        pass(1_500);
+        pass(7_500);
         hear(10, Ear.WORDS, true);
         assertTrue(now > until);
         assertFalse("Somebody is speaking", light.over(now));
@@ -126,22 +161,35 @@ public final class TalkLightTest {
     }
 
     @Test
-    public void aNoiseDoesNotKeepItOnPastItsTime() {
-        light.waitFor(now, now + 2_000, true);
-        pass(1_000);
-        hear(20, Ear.NOTHING, true);
-
+    public void aTelevisionDoesNotHoldItForEver() {
+        light.waitFor(now, now + 6_000, true);
+        hear(185, Ear.WORDS, true);
+        assertFalse(light.over(now));
+        hear(10, Ear.WORDS, true);
         assertTrue(light.over(now));
     }
 
     @Test
-    public void soundWithoutWordsIsForgotten() {
+    public void aVoiceWithoutWordsIsForgotten() {
         light.waitFor(now, now + 8_000, true);
         hear(5, Ear.NOTHING, true);
-        assertFalse("The glass does not say that it takes this down", light.spokenTo(now));
+        assertTrue("The meter says that there is a voice", light.hearsVoice());
+        assertFalse("No answer gives way to it", light.spokenTo(now));
         hear(13, Ear.NOTHING, false);
 
+        assertFalse(light.hearsVoice());
         assertEquals("Back to where the time stands", 1f - 1_800f / 8_000f, light.lit(), 0.03f);
+        assertEquals(8_000 - 1_800, light.leftMs(now), 1);
+    }
+
+    @Test
+    public void whatWasPassedOverWhileSomebodySpeaksOnDoesNotMakeItJump() {
+        light.waitFor(now, now + 8_000, true);
+        pass(3_000);
+        hear(5, Ear.WORDS, true);
+        light.passOver(now);
+        pass(90);
+        assertTrue("Still full: " + light.lit(), light.lit() > 0.95f);
     }
 
     @Test

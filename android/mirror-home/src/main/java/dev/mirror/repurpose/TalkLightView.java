@@ -29,17 +29,12 @@ final class TalkLightView extends View {
     private static final int CORNER_STEPS = 6;
     /** How much of the way the end of the light takes to fade out. */
     private static final float END = 0.035f;
-    /** How long a sound takes to run from the foot of the glass to the top, in seconds. */
-    private static final float RUN = 0.3f;
     /** How far the glow is drawn, as a multiple of its width. */
     private static final float REACH = 3f;
     private static final int GLOW_PIXELS = 128;
     private static final int LINE_PIXELS = 32;
-    /** From frame to frame while the light only runs out. */
+    /** From frame to frame while the light runs out slowly or stands still. */
     private static final long CALM_MS = 33L;
-    private static final int TRAIL = 64;
-    /** Frames further apart than this are not of the same light. */
-    private static final long LONGEST_FRAME_MS = 500L;
 
     private final TalkLight light;
     private final Runnable draw = this::postInvalidateOnAnimation;
@@ -56,10 +51,6 @@ final class TalkLightView extends View {
     private float[] vertices;
     private int[] colors;
     private float scale;
-    /** The movement of the last frames, for the sound to run along the edge. */
-    private final float[] trail = new float[TRAIL];
-    private final long[] trailAt = new long[TRAIL];
-    private int trailNext;
 
     TalkLightView(Context context, TalkLight light) {
         super(context);
@@ -180,18 +171,14 @@ final class TalkLightView extends View {
         if (!shown) {
             return;
         }
-        long now = SystemClock.elapsedRealtime();
-        light.frame(now);
+        light.frame(SystemClock.elapsedRealtime());
         if (light.dark() || x.length == 0) {
             say(false);
             return;
         }
         say(light.on());
-        trail[trailNext] = light.movement();
-        trailAt[trailNext] = now;
-        trailNext = (trailNext + 1) % TRAIL;
-        draw(canvas, glow, now, true);
-        draw(canvas, line, now, false);
+        draw(canvas, glow, true);
+        draw(canvas, line, false);
         if (light.calm()) {
             postInvalidateDelayed(CALM_MS);
         } else {
@@ -199,13 +186,12 @@ final class TalkLightView extends View {
         }
     }
 
-    private void draw(Canvas canvas, Bitmap section, long now, boolean soft) {
+    private void draw(Canvas canvas, Bitmap section, boolean soft) {
         int count = x.length;
         float inset = INSET * scale;
+        float wide = scale * (soft ? REACH * 12f : 4.4f);
         for (int index = 0; index < count; index++) {
-            float moved = movement(now - Math.round(1000 * RUN * way[index]));
-            float wide = scale * (soft ? REACH * (12f + 24f * moved) : 4.4f + 3.2f * moved);
-            float strength = light.brightness() * end(way[index]) * (soft ? 0.34f + 0.46f * moved : 1f);
+            float strength = light.brightness() * end(way[index]) * (soft ? 0.34f : 1f);
             vertices[2 * index] = x[index] + normalX[index] * wide;
             vertices[2 * index + 1] = y[index] + normalY[index] * wide;
             // Inwards the glow is wider than the corners are round: there it stops at the corner of
@@ -229,22 +215,6 @@ final class TalkLightView extends View {
     /** How much of the light there is so far along: all of it, down to none past where it ends. */
     private float end(float along) {
         return Math.max(0f, Math.min(1f, (light.lit() * (1f + END) - along) / END));
-    }
-
-    /** How the light moved at a moment that has just passed. */
-    private float movement(long at) {
-        int later = (trailNext - 1 + TRAIL) % TRAIL;
-        for (int back = 1; back < TRAIL && trailAt[later] > at; back++) {
-            int earlier = (later - 1 + TRAIL) % TRAIL;
-            if (trailAt[earlier] <= at) {
-                long between = trailAt[later] - trailAt[earlier];
-                // What is left from the last time there was light has nothing to do with this.
-                return between > LONGEST_FRAME_MS ? 0f : trail[earlier]
-                        + (trail[later] - trail[earlier]) * (at - trailAt[earlier]) / between;
-            }
-            later = earlier;
-        }
-        return trail[later];
     }
 
     /** For whoever cannot see it, and for the validation suite, which reads the glass this way. */

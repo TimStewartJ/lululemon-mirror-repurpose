@@ -53,6 +53,14 @@ const schema = z.object({
       python: z.string().default(""),
     })
     .prefault({}),
+  // The voice the mirror speaks its answers in, for one that asks for it. It is used if its package is installed.
+  speech: z
+    .object({
+      voice: z.string().min(1).default("Everly"),
+      threads: z.number().int().min(1).max(64).default(2),
+      python: z.string().default(""),
+    })
+    .prefault({}),
   proactive: z
     .object({
       greet: z.boolean().default(true),
@@ -125,10 +133,12 @@ export function parseConfig(raw, file = "config.json") {
     throw new Error(`${file} is not usable. mcp.key: must differ from secret; "mcp-key --new" writes one. Correct it and start again.`);
   }
   const stateDir = path.resolve(expandHome(config.stateDir));
+  const python = config.stt.python ? expandHome(config.stt.python) : defaultPython(stateDir);
   return {
     ...config,
     stateDir,
-    stt: { ...config.stt, python: config.stt.python ? expandHome(config.stt.python) : defaultPython(stateDir) },
+    stt: { ...config.stt, python },
+    speech: { ...config.speech, python: config.speech.python ? expandHome(config.speech.python) : python },
     path: file,
   };
 }
@@ -163,6 +173,7 @@ export function freshConfig() {
     model: "",
     reasoningEffort: "low",
     stt: { model: "small.en", device: "auto", python: "" },
+    speech: { voice: "Everly", threads: 2, python: "" },
     proactive: { greet: true, morningBriefing: true, reminders: true, tend: true, tendMinutes: 60, quietHours: ["22:30", "06:30"] },
     keepUtterances: 20,
     mcp: { key: "" },

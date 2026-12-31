@@ -86,6 +86,7 @@ public final class VoiceManager {
     private volatile long requestEnd = -1;
     /** When the glass says to talk; it and what follows are the main thread's own. */
     private final TalkLight light = new TalkLight();
+    private final SoundMeter meter = new SoundMeter();
     /** The name that was said alone, for the request that follows it. */
     private SpokenSpan name;
     /** Whether the panel says already that the Mirror listens. */
@@ -141,6 +142,7 @@ public final class VoiceManager {
     private double peakDb = Double.NaN;
     private boolean silent;
     private double cpuShare = Double.NaN;
+    private double voiceWorkMs = Double.NaN;
     private long behindMs;
     private long listenedMs;
     private long sentences;
@@ -176,6 +178,11 @@ public final class VoiceManager {
     /** The light that says when to talk, for a glass to show. Main thread only. */
     TalkLight light() {
         return light;
+    }
+
+    /** What the Mirror hears, for the panel to show while the light says to talk. Main thread only. */
+    SoundMeter meter() {
+        return meter;
     }
 
     /** Begins looking after the recogniser; called once when Mirror Home starts. */
@@ -360,6 +367,7 @@ public final class VoiceManager {
     public synchronized JSONObject snapshot() throws JSONException {
         boolean enabled = configStore.isVoiceEnabled();
         JSONObject model = models.describe();
+        long left = light.leftMs(SystemClock.elapsedRealtime());
         boolean permission = mayRecord();
         JSONObject result = new JSONObject()
                 .put("enabled", enabled)
@@ -380,6 +388,7 @@ public final class VoiceManager {
                 .put("recogniser", new JSONObject()
                         .put("modelLoadMs", modelLoadMs == 0 ? JSONObject.NULL : modelLoadMs)
                         .put("cpuShare", number(cpuShare, 100))
+                        .put("voiceWorkMs", number(voiceWorkMs, 10))
                         .put("behindMs", behindMs)
                         .put("listenedSeconds", listenedMs / 1000))
                 .put("microphone", new JSONObject()
@@ -388,6 +397,8 @@ public final class VoiceManager {
                         .put("silent", silent))
                 .put("light", new JSONObject()
                         .put("state", light.phase().name().toLowerCase(java.util.Locale.ROOT))
+                        .put("lit", light.on() ? number(light.lit(), 100) : 0)
+                        .put("leftMs", left < 0 ? JSONObject.NULL : left)
                         .put("afterNameMs", nameToLightMs < 0 ? JSONObject.NULL : nameToLightMs)
                         .put("afterWordsMs", wordsToDarkMs < 0 ? JSONObject.NULL : wordsToDarkMs)
                         .put("frames", light.frames())
@@ -629,6 +640,7 @@ public final class VoiceManager {
                     peakDb = data.getDouble(VoiceService.KEY_PEAK_DB, Double.NaN);
                     silent = data.getBoolean(VoiceService.KEY_SILENT, false);
                     cpuShare = data.getDouble(VoiceService.KEY_CPU_SHARE, Double.NaN);
+                    voiceWorkMs = data.getDouble(VoiceService.KEY_VOICE_WORK_MS, voiceWorkMs);
                     behindMs = data.getLong(VoiceService.KEY_BEHIND_MS, 0);
                     listenedMs = data.getLong(VoiceService.KEY_LISTENED_MS, 0);
                 }
@@ -642,7 +654,7 @@ public final class VoiceManager {
                             data.getString(VoiceService.KEY_JSON, "{}"), configStore.getWakePhrase());
                     if (sentence != null && Double.isNaN(sentence.nameConfidence)
                             && !data.getBoolean(VoiceService.KEY_SPOKEN, true)) {
-                        // Words made of a quiet room, which would otherwise pass for a request where none needs a name.
+                        // Words made of a quiet room or a noise, which would otherwise pass for a request where none needs a name.
                         light.passOver(SystemClock.elapsedRealtime());
                     } else if (sentence != null) {
                         heard(
@@ -660,7 +672,8 @@ public final class VoiceManager {
             case VoiceService.MSG_EAR:
                 hears(
                         data.getInt(VoiceService.KEY_HEARING, Ear.NOTHING),
-                        data.getFloat(VoiceService.KEY_LOUDNESS, 0f),
+                        data.getFloatArray(VoiceService.KEY_LOUDNESS),
+                        data.getBoolean(VoiceService.KEY_VOICE, false),
                         data.getInt(VoiceService.KEY_QUIET_MS, 0));
                 break;
             case VoiceService.MSG_CUT_DONE:
@@ -745,7 +758,7 @@ public final class VoiceManager {
             }
             interpreter.awaitAnswer(now, question);
         }
-        // An answer gives way to "Listening" when somebody speaks on; a question stays while it is answered.
+        // An answer gives way to "Hearing you" when somebody speaks on; a question stays while it is answered.
         saysListening = question;
         light.waitFor(now, interpreter.openUntil(), false);
         chime(false);
@@ -770,14 +783,15 @@ public final class VoiceManager {
 
     /** Whether the Mirror listens for a request, or takes one down. Main thread. */
     boolean attends() {
-        return light.on() && light.phase() != TalkLight.Phase.MAYBE;
+        return light.attends();
     }
 
     /** What the microphone hears, from moment to moment while it matters. */
-    private void hears(int hearing, float loudness, int quietMs) {
+    private void hears(int hearing, float[] loudness, boolean voice, int quietMs) {
         long now = SystemClock.elapsedRealtime();
         boolean dark = !light.on();
-        light.hear(now, hearing, loudness, quietMs);
+        meter.hear(now, loudness, voice, quietMs);
+        light.hear(now, hearing, voice, quietMs);
         if (dark && light.on()) {
             lightOnAt = now;
         }
@@ -808,6 +822,11 @@ public final class VoiceManager {
         }
         tell(Message.obtain(null, VoiceService.MSG_CHIME, (int) SoundManager.CHIME_HEARD_MS, 0));
         return true;
+    }
+
+    /** The Mirror speaks for as long as this from now, and what the microphones hear is nobody. Any thread. */
+    void speaking(long millis) {
+        tell(Message.obtain(null, VoiceService.MSG_SPEAKING, (int) millis, 0));
     }
 
     private void tell(Message message) {

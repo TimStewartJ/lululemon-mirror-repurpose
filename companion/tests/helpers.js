@@ -12,6 +12,7 @@ import { scriptedBrain } from "./fakes/brain.js";
 import { fakeClock } from "./fakes/clock.js";
 import { startFakeMirror } from "./fakes/mirror.js";
 import { fakeStt } from "./fakes/stt.js";
+import { fakeTts } from "./fakes/tts.js";
 
 export const SECRET = "test-secret-0123456789";
 export const MCP_KEY = "test-mcp-key-0123456789";
@@ -24,7 +25,7 @@ export function temporaryDirectory(t) {
 
 /**
  * A whole companion on a free port, with a fake mirror, a scripted brain, a
- * fake speech-to-text and a clock that the test moves.
+ * fake speech-to-text, a fake voice and a clock that the test moves.
  *
  * @param {import("node:test").TestContext} t
  * @param {object[]} [script] The scripted brain's turns.
@@ -51,7 +52,8 @@ export async function startCompanion(t, script = [], proactive = {}, options = {
   config.listen = { host: "127.0.0.1", port: 0 };
   const brain = scriptedBrain(clock, script);
   const stt = fakeStt(clock);
-  const running = await serve(config, { clock, log, brain, stt, toolsOnly: options.toolsOnly });
+  const tts = fakeTts();
+  const running = await serve(config, { clock, log, brain, stt, tts, toolsOnly: options.toolsOnly });
   t.after(async () => {
     await running.stop();
     await mirror.close();
@@ -70,6 +72,7 @@ export async function startCompanion(t, script = [], proactive = {}, options = {
     mirror,
     brain,
     stt,
+    tts,
     lines,
     config,
     running,

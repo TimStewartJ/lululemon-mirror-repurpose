@@ -1,11 +1,15 @@
 package dev.mirror.repurpose;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * The light around the edge of the glass that says when to talk: on means
- * talk, off means wait. It is told what the Mirror does with what it hears
- * and works out from that how much of the edge is lit, how brightly, and how
- * much it moves. It keeps no time of its own for how long the Mirror listens:
- * it is told until when, and by whoever decides it.
+ * talk, off means wait. How much of it is left is the time left to talk and
+ * nothing else: it runs down, a voice fills it and holds it still, and a
+ * noise does nothing to it. What is heard is for the {@link SoundMeter} to
+ * show. It keeps no time of its own for how long the Mirror listens: it is
+ * told until when, and by whoever decides it.
  *
  * <p>It knows nothing of Android and reads no clock, so that a test sees what
  * the glass shows. All of it runs on the main thread; times are milliseconds
@@ -29,13 +33,13 @@ final class TalkLight {
     static final float OPEN = 0.8f;
     /** A name that the recogniser has held for this long, with words after it, is as good as certain. */
     static final long HELD_MS = 500L;
-    /** So much quiet belongs to speech: the light goes on moving through it. */
+    /** So much quiet belongs to speech: the light stands still through it. */
     static final int GAP_MS = 200;
-    /** The light has run out when a request is usually taken; see {@link RequestEnd}. */
+    /** The light has run out when the request is taken; see {@link RequestEnd}. */
     static final int PAUSE_MS = 900;
     /** What stays lit until the request really is taken. */
     static final float LEAST = 0.05f;
-    /** Sound that has been over for this long, and of which the recogniser made no words, was no speech. */
+    /** A voice that has been over for this long, and of which the recogniser made no words, said nothing to the Mirror. */
     static final int NO_SPEECH_MS = 1_200;
     /** So much quiet is the end of whatever the recogniser still makes of it. */
     static final int SILENCE_MS = 2_500;
@@ -51,8 +55,6 @@ final class TalkLight {
     private static final float ON_MS = 25f;
     private static final float OFF_MS = 45f;
     private static final float FILL_MS = 60f;
-    private static final float RISE_MS = 40f;
-    private static final float FALL_MS = 130f;
     /** The microphone is heard ten times a second; in between, quiet goes on for no longer than this. */
     private static final long BETWEEN_MS = 150L;
     /** The longest step of time taken at once; a glass that stood still for longer does not jump. */
@@ -62,35 +64,30 @@ final class TalkLight {
 
     private volatile Phase phase = Phase.OFF;
     private long since;
-    private long until;
+    private volatile long until;
     private float waitingBrightness;
     /** When somebody began to speak while it waited; -1 for nobody. */
     private long speechAt = -1;
-    private int loudInARow;
     private int hearing;
+    private boolean voice;
     private int quietMs;
     private long heardAt;
-    private float loudness;
 
-    private float lit = 1f;
+    private volatile float lit = 1f;
     private float brightness;
-    private float movement;
     private long frameAt = -1;
     private volatile long frames;
     private volatile long slowFrames;
-    private Runnable watcher;
+    private final List<Runnable> watchers = new ArrayList<>();
 
-    /** Has a glass told whenever there is something to draw, in place of the one before. */
+    /** Has part of a glass told whenever there may be something new to show. */
     void watch(Runnable glass) {
-        watcher = glass;
-        changed();
+        watchers.add(glass);
+        glass.run();
     }
 
-    /** A glass that is taken down; its successor may be watching already. */
     void unwatch(Runnable glass) {
-        if (watcher == glass) {
-            watcher = null;
-        }
+        watchers.remove(glass);
     }
 
     Phase phase() {
@@ -102,15 +99,35 @@ final class TalkLight {
         return phase != Phase.OFF;
     }
 
+    /** Whether the Mirror listens for a request, or takes one down. */
+    boolean attends() {
+        return phase == Phase.WAITING || phase == Phase.TAKING;
+    }
+
+    /** Whether it hears somebody who may be speaking to it. */
+    boolean hearsVoice() {
+        return phase == Phase.TAKING || (phase == Phase.WAITING && speechAt >= 0);
+    }
+
+    /** For how long somebody may still begin to speak, in milliseconds; -1 when it does not wait for that. */
+    long leftMs(long now) {
+        return phase == Phase.WAITING ? Math.max(0, until - now) : -1;
+    }
+
     // ---- what the Mirror does
 
-    /** What the microphone hears now, as an {@link Ear} has it. */
-    void hear(long now, int hearing, float loudness, int quietMs) {
+    /**
+     * What the microphone hears now.
+     *
+     * @param hearing what the recogniser makes of it, as an {@link Ear} has it
+     * @param voice whether somebody is speaking, as {@link VoiceWatch} has it
+     * @param quietMs for how long nobody has been
+     */
+    void hear(long now, int hearing, boolean voice, int quietMs) {
         this.hearing = hearing;
-        this.loudness = loudness;
+        this.voice = voice;
         this.quietMs = quietMs;
         heardAt = now;
-        loudInARow = quietMs == 0 ? loudInARow + 1 : 0;
         switch (phase) {
             case OFF:
                 if (hearing >= Ear.NAME && quietMs < SILENCE_MS) {
@@ -125,7 +142,7 @@ final class TalkLight {
                 break;
             case WAITING:
                 if (speechAt < 0) {
-                    if (now <= until && (loudInARow >= 2 || (loudInARow == 1 && hearing != Ear.NOTHING))) {
+                    if (voice && now <= until) {
                         speechAt = now;
                     }
                 } else if (quietMs >= (hearing == Ear.NOTHING ? NO_SPEECH_MS : SILENCE_MS)) {
@@ -150,7 +167,6 @@ final class TalkLight {
         this.until = until;
         waitingBrightness = called ? 1f : OPEN;
         speechAt = -1;
-        loudInARow = 0;
         changed();
     }
 
@@ -165,7 +181,8 @@ final class TalkLight {
         if (phase == Phase.MAYBE) {
             enter(Phase.OFF, now);
         } else if (phase == Phase.WAITING) {
-            speechAt = -1;
+            // Whoever is still speaking may yet mean the Mirror.
+            speechAt = voice && now <= until ? now : -1;
         }
         changed();
     }
@@ -183,7 +200,7 @@ final class TalkLight {
         if (phase != Phase.WAITING) {
             return phase == Phase.MAYBE && now - heardAt > SILENCE_MS;
         }
-        // Whoever began in time is heard out, but a noise is nobody: the recogniser has to have words of it by then.
+        // Whoever began in time is heard out, but not for ever, and the recogniser has to have words of it by then.
         boolean speaking = speechAt >= 0 && now <= until + LONGEST_MS
                 && (hearing != Ear.NOTHING || now - speechAt < WORDS_LATE_MS);
         return now > until && !speaking;
@@ -202,7 +219,6 @@ final class TalkLight {
             if (phase == Phase.OFF && brightness < 0.02f) {
                 // It comes on whole, wherever it had run out to.
                 lit = 1f;
-                movement = 0f;
             }
             phase = next;
             since = now;
@@ -210,7 +226,7 @@ final class TalkLight {
     }
 
     private void changed() {
-        if (watcher != null) {
+        for (Runnable watcher : new ArrayList<>(watchers)) {
             watcher.run();
         }
     }
@@ -230,10 +246,8 @@ final class TalkLight {
         float wantedBrightness = wantedBrightness(now);
         brightness = follow(brightness, wantedBrightness, wantedBrightness > brightness ? ON_MS : OFF_MS, passed);
         if (phase == Phase.OFF) {
-            movement = follow(movement, 0f, FALL_MS, passed);
             if (brightness < 0.01f) {
                 brightness = 0f;
-                movement = 0f;
                 frameAt = -1;
             }
             // It goes out where it is, and does not fill up on the way.
@@ -242,8 +256,6 @@ final class TalkLight {
         float wantedLit = wantedLit(now);
         // It runs out by the clock and fills up at once.
         lit = wantedLit > lit ? follow(lit, wantedLit, FILL_MS, passed) : wantedLit;
-        float wantedMovement = moves() ? loudness * (phase == Phase.MAYBE ? 0.6f : 1f) : 0f;
-        movement = follow(movement, wantedMovement, wantedMovement > movement ? RISE_MS : FALL_MS, passed);
     }
 
     /** Whether nothing is to be drawn, and nothing will be until something changes. */
@@ -251,10 +263,10 @@ final class TalkLight {
         return phase == Phase.OFF && brightness == 0f;
     }
 
-    /** Whether all it does is run out slowly, for which every other frame is enough. */
+    /** Whether it runs out slowly or stands still, for which every other frame is enough. */
     boolean calm() {
-        return phase == Phase.WAITING && speechAt < 0 && movement < 0.01f
-                && Math.abs(brightness - waitingBrightness) < 0.01f;
+        return phase != Phase.OFF && Math.abs(brightness - wantedBrightness(frameAt)) < 0.01f
+                && (phase == Phase.WAITING && speechAt < 0 ? lit <= wantedLit(frameAt) + 0.01f : lit > 0.99f);
     }
 
     /** How many frames it was drawn in, and how many of them came late. */
@@ -273,15 +285,6 @@ final class TalkLight {
 
     float brightness() {
         return brightness;
-    }
-
-    /** How much it moves with the voice, 0 to 1. */
-    float movement() {
-        return movement;
-    }
-
-    private boolean moves() {
-        return quietMs <= GAP_MS && (phase != Phase.WAITING || speechAt >= 0);
     }
 
     private float wantedBrightness(long now) {

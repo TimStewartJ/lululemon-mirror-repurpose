@@ -3,6 +3,7 @@ import http from "node:http";
 import { SHORTCUTS } from "./briefing.js";
 import { describeError } from "./log.js";
 import { rpcFailure } from "./mcp.js";
+import { spokenAnswer } from "./spoken.js";
 import { readWav } from "./wav.js";
 
 export const MAX_UTTERANCE_BYTES = 1_500_000;
@@ -20,6 +21,13 @@ class Refusal extends Error {
   }
 }
 
+/** An answer that is sound, sent as it is made. */
+class Sound {
+  constructor(speech) {
+    this.speech = speech;
+  }
+}
+
 /**
  * The companion's HTTP side: what Mirror Home calls, and at /mcp what
  * programs on the home network call.
@@ -27,6 +35,7 @@ class Refusal extends Error {
  * @param {Object} parts
  * @param {string} parts.secret The bearer secret shared with the mirror.
  * @param {ReturnType<import("./assistant.js").createAssistant>} parts.assistant
+ * @param {import("./tts.js").Tts} parts.tts
  * @param {{ event: (event: object) => void }} parts.proactive
  * @param {ReturnType<import("./activity.js").createActivity>} parts.activity
  * @param {ReturnType<import("./queue.js").createQueue>} parts.queue
@@ -37,7 +46,7 @@ class Refusal extends Error {
  * @param {string} [parts.mcpKey] The bearer key those programs send, which is not the mirror's secret.
  * @returns {http.Server}
  */
-export function createServer({ secret, assistant, proactive, activity, queue, health, log, clock, mcp = null, mcpKey = "" }) {
+export function createServer({ secret, assistant, tts, proactive, activity, queue, health, log, clock, mcp = null, mcpKey = "" }) {
   const digest = (given) => crypto.createHash("sha256").update(String(given ?? "")).digest();
   const expected = digest(`Bearer ${secret}`);
   const expectedOutside = mcp && mcpKey ? digest(`Bearer ${mcpKey}`) : null;
@@ -70,6 +79,21 @@ export function createServer({ secret, assistant, proactive, activity, queue, he
     }
     const answer = await mcp.receive(delivered);
     return answer ? [200, answer] : [202, null];
+  }
+
+  /**
+   * Has an answer spoken for a mirror that said it wants to say it aloud, and
+   * names the sound in the answer. The answer does not wait for it.
+   */
+  function voiced(request, answer) {
+    if (request.headers["x-mirror-speech"] !== "pcm" || answer.ignored || !answer.reply) return answer;
+    try {
+      const id = tts.say(spokenAnswer(answer));
+      return id ? { ...answer, speech: { id } } : answer;
+    } catch (error) {
+      log("speech.failed", { detail: describeError(error) });
+      return answer;
+    }
   }
 
   async function route(request, url) {
@@ -112,11 +136,11 @@ export function createServer({ secret, assistant, proactive, activity, queue, he
       // turned away as one too many. A shortcut this companion does not
       // know is taken as the words it came with.
       if (body.source === "shortcut" && SHORTCUTS.includes(body.shortcut)) {
-        return [200, await assistant.shortcut({ id, text, shortcut: body.shortcut })];
+        return [200, voiced(request, await assistant.shortcut({ id, text, shortcut: body.shortcut }))];
       }
       const leave = enter();
       try {
-        return [200, await assistant.ask({ id, text, source: body.source === "test" ? "test" : "controls" })];
+        return [200, voiced(request, await assistant.ask({ id, text, source: body.source === "test" ? "test" : "controls" }))];
       } finally {
         leave();
       }
@@ -137,10 +161,16 @@ export function createServer({ secret, assistant, proactive, activity, queue, he
       if (sound.problem) throw new Refusal(400, sound.problem);
       const leave = enter();
       try {
-        return [200, await assistant.utterance({ id, wav, addressed, ...sound })];
+        return [200, voiced(request, await assistant.utterance({ id, wav, addressed, ...sound }))];
       } finally {
         leave();
       }
+    }
+    if (path.startsWith("/v1/speech/")) {
+      requireMethod(request, "GET");
+      const speech = tts.listen(path.slice("/v1/speech/".length));
+      if (!speech) throw new Refusal(404, "That is not being said, or has been fetched already.");
+      return [200, new Sound(speech)];
     }
     throw new Refusal(404, "There is no such route.");
   }
@@ -199,6 +229,10 @@ function requireMethod(request, method) {
 }
 
 function send(response, status, body) {
+  if (body instanceof Sound) {
+    stream(response, body.speech);
+    return;
+  }
   if (response.headersSent || response.destroyed) return;
   // A message that gets no answer is accepted with nothing after it.
   if (body === null) {
@@ -213,6 +247,18 @@ function send(response, status, body) {
     "Cache-Control": "no-store",
   });
   response.end(payload);
+}
+
+/** Sends sound while it is being made. A mirror that hangs up has heard enough, and the rest is not made. */
+async function stream(response, { rate, sound, stop }) {
+  response.on("close", stop);
+  if (response.destroyed) {
+    stop();
+    return;
+  }
+  response.writeHead(200, { "Content-Type": `audio/pcm;rate=${rate}`, "Cache-Control": "no-store" });
+  for await (const piece of sound) response.write(piece);
+  response.end();
 }
 
 /**

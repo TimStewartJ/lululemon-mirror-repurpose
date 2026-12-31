@@ -9,6 +9,10 @@ Silvering builds from Qualcomm's public CodeLinaro/CAF LA.BR.1.2.7-01010-8x16.0
 Android 6.0.1 sources combined at build time with files extracted from the
 owner's own unit. No Qualcomm or MIRROR proprietary binaries are hosted here.
 
+The companion's optional voice uses the `ptts` package (MIT or Apache-2.0) and
+the Phonon 31M English model (Apache-2.0), both by Gradium. They are downloaded
+when an owner installs the voice and are not included here.
+
 The opt-in Linux kernel module sources under `silvering/opt-in/root/`
 (`SILVERING_ENABLE_ROOT=1`, disabled by default) link against Linux 3.10
 `EXPORT_SYMBOL_GPL` kernel symbols and are licensed separately under the GNU
@@ -16,3 +20,29 @@ General Public License, version 2 only (`silvering/opt-in/root/LICENSE`). They
 are built on the owner's host as standalone loadable kernel modules and are not
 linked with Apache-2.0 userland binaries.
 
+Mirror Home tells a voice from a noise with the weights of Silero VAD 6.3
+(https://github.com/snakers4/silero-vad), converted to half precision in
+`android/mirror-home/src/main/assets/voice-detector.bin`. They are licensed
+as follows:
+
+    MIT License
+
+    Copyright (c) 2020-present Silero Team
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.

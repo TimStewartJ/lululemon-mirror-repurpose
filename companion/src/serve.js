@@ -18,6 +18,7 @@ import { createRecordings } from "./recordings.js";
 import { createServer } from "./server.js";
 import { createStt } from "./stt.js";
 import { createTools } from "./tools.js";
+import { createTts } from "./tts.js";
 
 /**
  * Puts the parts together and runs the companion until it is told to stop.
@@ -56,6 +57,9 @@ export async function serve(config, parts = {}) {
       log,
       clock,
     });
+  const tts =
+    parts.tts ??
+    createTts({ ...config.speech, modelsDir: path.join(config.stateDir, "models", "voice"), log, clock });
   const brain =
     parts.brain ??
     createBrain({
@@ -74,7 +78,7 @@ export async function serve(config, parts = {}) {
   const queue = createQueue();
   // What the companion does unasked can be changed by asking it; a change is written to the config it was started from.
   const habits = createHabits({ settings: config.proactive, file: config.onDisk ? config.path : null, log });
-  const tools = createTools({ mirror, memory, clock, log, habits });
+  const tools = createTools({ mirror, memory, clock, log, habits, voice: tts.health });
   // One memory of the last briefing for both: a card shown unasked can be answered with "dismiss those" as well.
   const briefings = createBriefingMemory(clock);
   const assistant = createAssistant({ brain, stt, mirror, tools, memory, activity, recordings, queue, briefings, log, clock });
@@ -82,8 +86,8 @@ export async function serve(config, parts = {}) {
   habits.onChange(() => proactive.settingsChanged());
   // The same tools for programs on the network, which wait in the same queue as people do.
   const mcp = config.mcp.key ? createMcp({ tools, mirror, queue, clock, version, log, activity }) : null;
-  const health = createHealth({ version, provider: config.provider, model: config.model, brain, stt, mirror, queue, activity, clock, mcp, toolsOnly });
-  const server = createServer({ secret: config.secret, assistant, proactive, activity, queue, health, log, clock, mcp, mcpKey: config.mcp.key });
+  const health = createHealth({ version, provider: config.provider, model: config.model, brain, stt, tts, mirror, queue, activity, clock, mcp, toolsOnly });
+  const server = createServer({ secret: config.secret, assistant, tts, proactive, activity, queue, health, log, clock, mcp, mcpKey: config.mcp.key });
 
   await new Promise((resolve, reject) => {
     server.once("error", (error) => {
@@ -107,6 +111,7 @@ export async function serve(config, parts = {}) {
     // The port answers at once; the model and the speech worker come up behind it
     // and the health report says how far they are.
     stt.start();
+    tts.start();
     brain.start().catch((error) => log("brain.start_failed", { detail: describeError(error) }));
     proactive.start();
   }
@@ -125,7 +130,7 @@ export async function serve(config, parts = {}) {
         server.close();
         server.closeIdleConnections?.();
         await brain.stop().catch(() => {});
-        await stt.stop().catch(() => {});
+        await Promise.all([stt.stop(), tts.stop()].map((stopping) => stopping.catch(() => {})));
         mirror.close();
         server.closeAllConnections?.();
       })();

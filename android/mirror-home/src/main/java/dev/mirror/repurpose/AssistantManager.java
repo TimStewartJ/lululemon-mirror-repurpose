@@ -43,6 +43,8 @@ public final class AssistantManager {
     static final String KIND_REPLY = "reply";
     static final String KIND_NOTICE = "notice";
     static final String KIND_CLEAR = "clear";
+    /** The answer that shows stays for longer. */
+    static final String KIND_KEEP = "keep";
     /** What the glass shows at the place its answers were moved to. */
     static final String PLACE_NOTICE = "Answers appear here";
 
@@ -59,6 +61,8 @@ public final class AssistantManager {
     private static final long THINKING_MILLIS = ANSWER_TIMEOUT_MS + 2_000L;
     /** A greeting is answered from what the companion already knows: at once, or not worth the wait. */
     private static final int SHORTCUT_TIMEOUT_MS = 8_000;
+    /** An answer that has been said stays at least this much longer. */
+    private static final long SAID_MILLIS = 1_000L;
 
     private static volatile AssistantManager instance;
 
@@ -80,6 +84,9 @@ public final class AssistantManager {
         }
     };
 
+    /** Says the answers aloud, on a Mirror that is to. */
+    private final Speaker speaker;
+
     private boolean started;
     private int waiting;
     private long lastAnswerAt;
@@ -88,6 +95,8 @@ public final class AssistantManager {
     private boolean companionOk;
     private String companionDetail = "";
     private String companionModel = "";
+    /** Whether the companion has a voice, as it reports it; null before that and from one that knows none. */
+    private JSONObject companionVoice;
     private long requests;
     private long ignored;
     private long failures;
@@ -99,6 +108,7 @@ public final class AssistantManager {
     private AssistantManager(Context context) {
         this.context = context.getApplicationContext();
         configStore = new ConfigStore(this.context);
+        speaker = new Speaker(this.context);
     }
 
     public static AssistantManager getInstance(Context context) {
@@ -152,6 +162,7 @@ public final class AssistantManager {
         synchronized (this) {
             companionOk = false;
             companionDetail = "";
+            companionVoice = null;
             lastAnswerAt = 0;
             lastFailureAt = 0;
             lastFailure = "";
@@ -225,18 +236,11 @@ public final class AssistantManager {
                     return;
                 }
                 AssistantReply reply = result.reply;
-                long shown = 1_200L;
                 if (reply != null && !reply.ignored && !reply.reply.isEmpty()) {
-                    boolean leaves = then != null;
-                    long open = leaves ? 0 : listenOn(VoiceManager.getInstance(context), reply);
-                    shown = Math.max(reply.millis(), open);
-                    GlassCaption.show(new GlassCaption.Caption(
-                            KIND_NOTICE, reply.reply, "", reply.details, shown,
-                            leaves ? GlassCaption.MOOD_SLEEP : GlassCaption.MOOD_GREET));
-                }
-                if (then != null) {
-                    afterShown = then;
-                    handler.postDelayed(then, shown);
+                    answer(KIND_NOTICE, reply, "", VoiceManager.getInstance(context),
+                            then != null ? GlassCaption.MOOD_SLEEP : GlassCaption.MOOD_GREET, then);
+                } else {
+                    follow(then, 1_200L);
                 }
             });
         }, "mirror-greeting").start();
@@ -250,6 +254,7 @@ public final class AssistantManager {
      */
     int cancelAfterShown() {
         int now = spoken.incrementAndGet();
+        hush();
         handler.post(() -> {
             if (afterShown != null) {
                 handler.removeCallbacks(afterShown);
@@ -257,6 +262,16 @@ public final class AssistantManager {
             }
         });
         return now;
+    }
+
+    /** Stops saying an answer at once, for something newer: nothing follows it. Any thread. */
+    void hush() {
+        speaker.drop();
+    }
+
+    /** The Mirror is not to be heard any more: an answer that is being said is as good as said. Any thread. */
+    void silence() {
+        speaker.silence();
     }
 
     /**
@@ -372,7 +387,19 @@ public final class AssistantManager {
         return new JSONObject()
                 .put("enabled", configStore.isAssistantEnabled())
                 .put("state", state())
-                .put("place", configStore.getPanelPlace().toJson());
+                .put("place", configStore.getPanelPlace().toJson())
+                .put("speech", speech());
+    }
+
+    /** What is said aloud, and whether the companion has a voice for it: "ready" is null while nobody knows. */
+    private synchronized JSONObject speech() throws JSONException {
+        return new JSONObject()
+                .put("ready", companionVoice == null ? JSONObject.NULL : companionVoice.optBoolean("ready", false))
+                .put("detail", companionVoice == null
+                        ? "" : AssistantReply.oneLine(companionVoice.optString("detail", "")))
+                .put("speaking", speaker.speaking())
+                .put("said", speaker.said())
+                .put("firstSoundMs", speaker.firstSoundMs() < 0 ? JSONObject.NULL : speaker.firstSoundMs());
     }
 
     public synchronized JSONObject snapshot() throws JSONException {
@@ -388,6 +415,7 @@ public final class AssistantManager {
                 .put("mascots", mascots())
                 .put("place", configStore.getPanelPlace().toJson())
                 .put("places", PanelPlace.choices())
+                .put("speech", speech())
                 .put("busy", waiting > 0)
                 .put("lastAnswerAt", lastAnswerAt == 0 ? JSONObject.NULL : lastAnswerAt)
                 .put("counts", new JSONObject()
@@ -511,18 +539,75 @@ public final class AssistantManager {
                 // Someone asked and was answered: the answer has to be seen.
                 automation.wakeForPresence();
             }
-            // It stays for as long as the next request needs no name, so that there is something to reply to.
-            long open = listenOn(voice, reply);
-            String mood = open == 0 ? "" : reply.asks() ? GlassCaption.MOOD_CURIOUS : GlassCaption.MOOD_ATTENTIVE;
             // With what was understood above it, so that a mishearing can be seen for what it is.
-            GlassCaption.show(new GlassCaption.Caption(
-                    KIND_REPLY,
-                    reply.reply,
-                    reply.heard.isEmpty() ? typed : reply.heard,
-                    reply.details,
-                    Math.max(reply.millis(), open),
-                    mood));
+            answer(KIND_REPLY, reply, reply.heard.isEmpty() ? typed : reply.heard, voice, "", null);
         });
+    }
+
+    /**
+     * Shows an answer at once and, if it is to be heard, says it. What
+     * follows it, listening on or going dark, waits until it has been said.
+     * Main thread.
+     *
+     * @param voice what listens for more; null for nothing
+     * @param mood how it is meant; empty for as its words and what follows have it
+     * @param then what to do once it has been read, in place of listening on; may be null
+     */
+    private void answer(
+            String kind, AssistantReply reply, String heard, VoiceManager voice, String mood, Runnable then) {
+        long shownAt = SystemClock.elapsedRealtime();
+        boolean aloud = aloud(reply);
+        // It stays for as long as the next request needs no name, so that there is something to reply to.
+        long open = aloud || then != null ? 0 : listenOn(voice, reply);
+        long shown = Math.max(reply.millis(), open);
+        GlassCaption.show(new GlassCaption.Caption(
+                kind, reply.reply, heard, reply.details, aloud ? SpeechTurn.LONGEST_MS * 2 : shown,
+                mood.isEmpty() ? moodOf(reply, open) : mood));
+        if (!aloud) {
+            follow(then, shown);
+            return;
+        }
+        speaker.say(
+                configStore.getAssistantAddress() + "/v1/speech/" + reply.speech,
+                configStore.getAssistantKey(),
+                () -> keep(reply, SpeechTurn.LONGEST_MS * 2, GlassCaption.MOOD_SPEAKING),
+                () -> {
+                    long left = leftToRead(reply, shownAt);
+                    long listens = then != null ? 0 : listenOn(voice, reply);
+                    keep(reply, Math.max(left, listens),
+                            then != null ? GlassCaption.MOOD_SLEEP : moodOf(reply, listens));
+                    follow(then, left);
+                },
+                () -> keep(reply, leftToRead(reply, shownAt), ""));
+    }
+
+    /** Whether an answer is said: it has a sound that would be heard, and nobody speaks or waits for another. */
+    private boolean aloud(AssistantReply reply) {
+        return !reply.speech.isEmpty()
+                && SoundManager.getInstance(context).speaks()
+                && !busy()
+                && !VoiceManager.getInstance(context).light().on()
+                && !AutomationManager.getInstance(context).isSleeping();
+    }
+
+    private void follow(Runnable then, long millis) {
+        if (then != null) {
+            afterShown = then;
+            handler.postDelayed(then, millis);
+        }
+    }
+
+    private static String moodOf(AssistantReply reply, long open) {
+        return open == 0 ? "" : reply.asks() ? GlassCaption.MOOD_CURIOUS : GlassCaption.MOOD_ATTENTIVE;
+    }
+
+    /** For how long an answer still shows once it is no longer said. */
+    private static long leftToRead(AssistantReply reply, long shownAt) {
+        return Math.max(SAID_MILLIS, shownAt + reply.millis() - SystemClock.elapsedRealtime());
+    }
+
+    private void keep(AssistantReply reply, long millis, String mood) {
+        GlassCaption.show(KIND_KEEP, reply.reply, millis, mood);
     }
 
     /** Whether something else that was asked is still being worked on. */
@@ -621,6 +706,7 @@ public final class AssistantManager {
                 companionOk = ok;
                 companionDetail = detail;
                 companionModel = AssistantReply.oneLine(health.optString("model", ""));
+                companionVoice = health.optJSONObject("speech");
             }
         } catch (IOException | JSONException error) {
             synchronized (this) {
@@ -697,6 +783,11 @@ public final class AssistantManager {
                 }
                 if (id != null) {
                     connection.setRequestProperty("X-Mirror-Utterance", id);
+                }
+                if (("/v1/utterance".equals(path) || "/v1/ask".equals(path))
+                        && SoundManager.getInstance(context).speaks()) {
+                    // A companion that knows no speech passes this over, and answers without a sound.
+                    connection.setRequestProperty("X-Mirror-Speech", "pcm");
                 }
                 if (body != null) {
                     connection.setDoOutput(true);

@@ -29,6 +29,7 @@ public final class SoundLevelTest {
     public void aMirrorBeginsQuietAndWithoutAChime() {
         assertEquals(3, heard(SoundLevel.parse(""), NOON));
         assertFalse(SoundLevel.parse("not json").chime);
+        assertFalse("It speaks only when told to", SoundLevel.parse("{\"volume\": 5}").speak);
     }
 
     @Test
@@ -89,7 +90,7 @@ public final class SoundLevelTest {
     @Test
     public void itIsKeptAsItWas() throws Exception {
         SoundLevel level = with(SoundLevel.FIRST,
-                "{\"volume\": 7, \"chime\": true, \"night\": {\"from\": \"21:30\", \"until\": \"06:15\", \"volume\": 2}}",
+                "{\"volume\": 7, \"chime\": true, \"speak\": true, \"night\": {\"from\": \"21:30\", \"until\": \"06:15\", \"volume\": 2}}",
                 NOON + 600 * MINUTE);
 
         SoundLevel read = SoundLevel.parse(level.stored());
@@ -97,13 +98,14 @@ public final class SoundLevelTest {
         assertEquals(level.stored(), read.stored());
         assertEquals("Also when the volume was set", 7, heard(read, NOON + 601 * MINUTE));
         assertTrue(read.chime);
+        assertTrue(read.step(1, NOON, 720).speak);
     }
 
     @Test
     public void whatCannotBeIsRefused() throws Exception {
         for (String body : new String[]{
                 "{\"volume\": 11}", "{\"volume\": -1}", "{\"volume\": 2.5}", "{\"volume\": \"3\"}", "{\"muted\": \"yes\"}",
-                "{\"chime\": 1}", "{\"night\": true}", "{\"night\": {\"from\": \"25:00\"}}",
+                "{\"chime\": 1}", "{\"speak\": \"yes\"}", "{\"night\": true}", "{\"night\": {\"from\": \"25:00\"}}",
                 "{\"night\": {\"from\": \"07:00\"}}", "{\"night\": {\"volume\": 12}}"}) {
             try {
                 with(SoundLevel.FIRST, body, NOON);

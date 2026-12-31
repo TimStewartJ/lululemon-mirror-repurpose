@@ -419,6 +419,9 @@ public final class AutomationManager implements SensorEventListener {
         }
         sleeping = shouldSleep;
         sleepReason = nextReason;
+        if (shouldSleep && stateChanged) {
+            handler.post(() -> AssistantManager.getInstance(context).hush());
+        }
         if (stateChanged || reasonChanged) {
             broadcast();
         }

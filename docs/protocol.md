@@ -345,12 +345,13 @@ One volume holds for all that the Mirror plays. `GET /api/v1/sound`, and
 |---|---|
 | `volume`, `muted` | The volume that was set, 0 to 10, and whether sound is off for now. |
 | `chime`, `chimes` | Whether two notes say that it is somebody's turn to speak, and how often they have sounded since Mirror Home started. |
+| `speak` | Whether the assistant's answers are also said aloud; see [Spoken answers](assistant.md#spoken-answers). |
 | `night` | `enabled`, `from`, `until` (`HH:MM`, local time) and `volume`: the most that is played in those hours. |
 | `inForce`, `nightLimitHolds` | The volume that holds now, and whether the night's limit is what made it so. A volume set during the night holds until the next one. |
 | `system` | Android's own media volume: its `step` of `steps`. |
 
-`PUT /api/v1/sound` takes `volume`, `muted`, `chime`, and any part of `night`,
-and answers with the same report. Setting a volume ends a mute unless `muted`
+`PUT /api/v1/sound` takes `volume`, `muted`, `chime`, `speak`, and any part of
+`night`, and answers with the same report. Setting a volume ends a mute unless `muted`
 says otherwise. An invalid request answers `400` and changes nothing.
 `POST /api/v1/sound/chime` plays the chime, switched on or not, and answers
 `{"played": true}`, or `false` when the volume in force is 0.
@@ -372,9 +373,9 @@ Spoken commands are recognised on the Mirror; see [Voice commands](voice.md).
 | `model`, `maxModelBytes` | `null`, or the installed model's `name`, unpacked `bytes`, number of `files`, the `sha256` of the archive it came in and `installedAt`; and the largest archive that is accepted. |
 | `permissionGranted` | Whether Mirror Home may use the microphone. |
 | `process` | The recogniser's `pid` and `pssKb`, measured at most every half minute, and `restarts`: how often it stopped by itself since Mirror Home started. |
-| `recogniser` | `modelLoadMs`; `cpuShare`, the share of one core it used over the last five seconds; `behindMs`, how late sound reached it at worst in that time; and `listenedSeconds`. |
+| `recogniser` | `modelLoadMs`; `cpuShare`, the share of one core it used over the last five seconds; `behindMs`, how late sound reached it at worst in that time; `listenedSeconds`; and `voiceWorkMs`, the milliseconds of processor time that telling a voice from a noise takes for each second of sound it is done for, `null` until it has been done. |
 | `microphone` | `levelDb` and `peakDb` of the last five seconds, in dB below full scale, and `silent` when every sample was zero. |
-| `light` | The light that says when to talk. Its `state` is `off`, `maybe` (what is being said may have begun with the name), `waiting` (somebody may begin to speak) or `taking` (a request is being taken down). Of the last time, in milliseconds or `null`: `afterNameMs`, from the first sound of the name said alone until the light came on, and `afterWordsMs`, how long it had been quiet after a request when the light went off. `frames` it was drawn in since Mirror Home started, and `slowFrames` that came more than 70 ms after the one before. |
+| `light` | The light that says when to talk. Its `state` is `off`, `maybe` (what is being said may have begun with the name), `waiting` (somebody may begin to speak) or `taking` (a request is being taken down). `lit` is how much of the edge is lit, 0 to 1, and `leftMs` for how many milliseconds somebody may still begin, `null` unless it is `waiting`; a noise changes neither, a voice fills `lit`. Of the last time, in milliseconds or `null`: `afterNameMs`, from the first sound of the name said alone until the light came on, and `afterWordsMs`, how long nobody had spoken after a request when the light went off. `frames` it was drawn in since Mirror Home started, and `slowFrames` that came more than 70 ms after the one before. |
 | `counts` | Since Mirror Home started: `sentences` (stretches of speech the recogniser ended), `wakeWords` (the name alone), `commands`, `notUnderstood`, `unsure` (commands the recogniser had doubts about, which are not carried out), and `asked` (requests passed to the [assistant](#assistant)). |
 | `lastCommand`, `recent` | The last command's `id`, its time `at` and what the glass has `shown`; and up to twenty sentences that were addressed to the Mirror, each with `heard` (in which every word that is not a command's word reads `[unk]`), `confidence`, `outcome` (`command`, `wake`, `not-understood` or `unsure`), `command` and, for a command, what the glass has `shown`. Speech that was not addressed to it is counted and not kept. |
 | `testHooks` | True in a debug build only; see below. |

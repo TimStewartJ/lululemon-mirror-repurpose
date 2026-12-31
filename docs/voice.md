@@ -55,24 +55,40 @@ on, it passes what it heard on instead.
 
 ### When to talk
 
-A line of light around the edge of the glass says when the Mirror listens to
-you. **On means talk, off means wait.** It can be seen from across a room,
-where words are too small to read:
+A line of light around the edge of the glass is your time to talk. **On means
+talk, off means wait**, and how much of it is lit is how much time is left. It
+can be seen from across a room, where words are too small to read:
 
 | The light | What it means |
 |---|---|
 | comes on, faintly | The Mirror believes it heard its name. This takes a moment, often less than the name itself, so just keep talking: nothing you say meanwhile is lost. |
-| is bright and moves with your voice | It heard its name for certain and is listening to you. |
-| stops moving and runs out, from the top down | You have paused. When it has run out, after about a second, the Mirror takes what you said. Speak on before that and it fills up again. |
-| runs out slowly and does not move | The Mirror is waiting for you to begin: for six seconds after its name, for eight after an answer from the assistant, for ten after a question. |
+| runs out slowly, from the top down | The Mirror is waiting for you to begin: for six seconds after its name, for eight after an answer from the assistant, for ten after a question. |
+| fills up and stands still | It hears your voice. Take your time. |
+| runs out quickly | You have paused. When it has run out, after about a second, the Mirror takes what you said. Speak on before that and it fills up again. |
 | is off | The Mirror is not listening for a request. It is working on one, or nobody has called it. |
 
 A faint light that goes away again was other talk that sounded like the name.
-The light follows the microphone itself: while you speak it goes off only
-when what you said has been taken down.
+A noise does nothing to the light: dishes neither fill it nor keep the
+Mirror waiting once you have stopped.
 
-The Mirror does not speak. It shows what it did in a line near the bottom of
-the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**.
+What the Mirror hears is shown apart from that, by a row of bars in the
+panel under **Listening**:
+
+| The bars | What it means |
+|---|---|
+| are small dots | It is quiet. |
+| stir, small and grey | The Mirror hears a noise, and takes no notice of it. |
+| are a tall green wave, and the word is **Hearing you** | It hears a voice. |
+
+They also stand under an answer for as long as you can go on without the
+name, and leave when that time is over. A voice is any voice: a television
+or somebody else in the room makes a green wave too. A cough or a laugh now
+and then passes for one, and dishes very seldom.
+
+The Mirror shows what it did in a line near the bottom of
+the glass: **Sleeping**, **Awake**, **Brighter**, **Next video**. It does not say these
+aloud. The answers of the assistant it can say, if you
+[switch that on](assistant.md#spoken-answers).
 
 ### The chime
 
@@ -81,7 +97,8 @@ two soft notes that say the same as the light: it is your turn. It is off
 until you switch it on. The chime sounds
 
 - when you have said the name and then paused, and
-- when an answer after which the Mirror goes on listening appears.
+- when an answer after which the Mirror goes on listening appears, or has
+  been [said aloud](assistant.md#spoken-answers).
 
 It never sounds while you speak: a request said in one breath with the name
 gets no chime. You need not wait for it to end.
@@ -218,8 +235,9 @@ counting the name alone and commands in doubt.
 
 What does not work:
 
-- Speech from the Mirror's own speakers. Its microphones hear them near
-  full scale and the words do not survive.
+- Speech while the Mirror itself plays something. Its microphones hear its
+  speakers near full scale and the words do not survive. While it [speaks an
+  answer](assistant.md#spoken-answers) it therefore does not listen at all.
 - Languages other than English. The command list is English, and the usual
   model is for US English.
 - A whisper, or a command spoken while someone else talks louder.
@@ -235,6 +253,13 @@ recognise as it lasts, so it catches up: it mostly keeps within a quarter
 of a second of the microphone, and fell up to two seconds behind during
 talk. The dashboard and its background video were measured beside it and
 lost no frame.
+
+Telling a voice from a noise is a second, much smaller piece of work: half a
+megabyte in the app, about one more in memory. It runs only while the light
+is on. What it takes is in the report of the
+[control protocol](protocol.md#voice) as `voiceWorkMs`; on a desktop computer
+it is 5 ms for each second of sound, and on a Mirror it has not been measured
+yet.
 
 If the recogniser stops, Android starts it again and the dashboard does not
 notice. If it stops five times in ten minutes, Mirror Home leaves it alone
@@ -296,12 +321,30 @@ be in its vocabulary, so it must be an English model.
 The command list is `VoiceCommands.java`, the rules about the name are
 `VoiceInterpreter.java`, and both have unit tests. The light is
 `TalkLight.java`, which decides what it shows and knows nothing of Android,
-and `TalkLightView.java`, which draws it. The recogniser's process reports
+and `TalkLightView.java`, which draws it; the bars are `SoundMeter.java` and
+`SoundMeterView.java` in the same way. The recogniser's process reports
 what it hears ten times a second while the light needs it (`Ear.java`): the
 light comes on with the recogniser's guess at a sentence under way, which has
 the name about a second before the finished sentence does. In four hours of
 people reading aloud that guess was wrong 53 times, which is why the first
-light is faint and the word **Listening** waits. What becomes of a
+light is faint and the word **Listening** waits.
+
+Whether a sound is a voice is said by [Silero VAD](https://github.com/snakers4/silero-vad)
+6.3 (MIT licence), a network of 244,000 numbers that `SileroVad.java` computes
+without a library. `tools/make_voice_detector.py` makes its weights,
+`assets/voice-detector.bin`, from the published package. `VoiceWatch.java`
+makes voices of what it says: one begins when the network is at least 70% sure
+for a tenth of a second, and goes on while it is at least 35% sure. Within 0.9
+seconds of a voice, 50% is enough for it to go on: from across an echoing
+room the network wavers in the middle of a sentence. `RequestEnd.java` ends a
+request 0.9 seconds after the last voice, which is when the light has run
+out, or after twelve seconds where a voice never stops. In trials on a
+computer it caught all 23 recordings of the owner's voice and all 864
+synthetic commands, near and far. Of 2,000 recorded noises at two levels, it
+took 3.8% for a voice, mostly coughs and sneezes, and 1.1% of those that
+neither people nor animals made.
+
+What becomes of a
 sentence that is no command is in [The assistant](assistant.md#for-developers). The API is described in
 [Control protocol](protocol.md#voice). The
 [emulator suite](validation.md#how-the-suite-speaks) plays recordings to a

@@ -240,6 +240,7 @@ const commands = {
     } else {
       part(report.model ? `Model ${report.model}${report.provider ? ` of ${report.provider}` : ""}` : "Model", report.brain.ready, report.brain.detail);
       part(`Speech-to-text ${report.stt.model} on ${report.stt.device || "an unknown device"}`, report.stt.ready, report.stt.detail);
+      if (report.speech) part(`Voice ${report.speech.voice}`, report.speech.ready, report.speech.detail);
     }
     print(
       `Mirror: ${report.mirror.reachable ? `reachable, Mirror Home ${report.mirror.version || "of unknown version"}` : "not reachable"}` +
