@@ -3689,8 +3689,12 @@ def check_sound(ctx: Context) -> None:
         )
         return report
 
-    zone = ctx.api.expect("GET", "/api/v1/status")
-    minute = int((time.time() + zone["utcOffsetMinutes"] * 60) // 60) % 1440
+    # The night is to begin after the volume was set, so not in the last seconds of a minute.
+    left = 60 - ctx.device_now() / 1000 % 60
+    if left < 10:
+        time.sleep(left + 1)
+    offset = ctx.api.expect("GET", "/api/v1/status")["utcOffsetMinutes"]
+    minute = (ctx.device_now() // 60_000 + offset) % 1440
 
     def at(offset: int) -> str:
         return "{:02d}:{:02d}".format(*divmod((minute + offset) % 1440, 60))

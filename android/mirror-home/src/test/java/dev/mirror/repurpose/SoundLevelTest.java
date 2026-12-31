@@ -55,6 +55,17 @@ public final class SoundLevelTest {
     }
 
     @Test
+    public void aVolumeSetJustBeforeTheNightDoesNotCountAsSetInIt() throws Exception {
+        long night = NOON + 600 * MINUTE;
+        SoundLevel before = with(SoundLevel.FIRST, "{\"volume\": 5}", night - 1_000);
+        SoundLevel after = with(SoundLevel.FIRST, "{\"volume\": 5}", night);
+        for (long later = 0; later < 3 * MINUTE; later += 1_000) {
+            assertEquals(1, heard(before, night + later));
+            assertEquals(5, heard(after, night + later));
+        }
+    }
+
+    @Test
     public void aStepGoesFromWhatIsHeard() {
         long night = NOON + 660 * MINUTE;
         assertEquals(2, heard(SoundLevel.FIRST.step(1, night, minute(night)), night));

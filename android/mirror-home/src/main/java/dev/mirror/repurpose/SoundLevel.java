@@ -136,8 +136,8 @@ final class SoundLevel {
         }
         int sinceItBegan = Math.floorMod(minuteOfDay - nightFrom, DAY_MINUTES);
         boolean night = sinceItBegan < Math.floorMod(nightUntil - nightFrom, DAY_MINUTES);
-        long began = now - (sinceItBegan + 1) * 60_000L;
-        return night && !(setAt > began && setAt <= now);
+        long began = now - now % 60_000L - sinceItBegan * 60_000L;
+        return night && !(setAt >= began && setAt <= now);
     }
 
     /** The step of Android's own volume, of {@code most}, that a volume stands for. */
