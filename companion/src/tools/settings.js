@@ -51,7 +51,7 @@ export function resolveZone(name, ms) {
 }
 
 /** @returns {import("../tools.js").Tool[]} */
-export function settingsTools({ mirror, clock, habits }) {
+export function settingsTools({ mirror, clock, habits, voice }) {
   /** The mirror's own clock at this moment, from the state the turn began with; null when that is not known. */
   function mirrorNow(turn) {
     return turn.state ? { ms: turn.state.now + (clock.now() - turn.stateAt), offsetMinutes: turn.state.offsetMinutes } : null;
@@ -340,10 +340,12 @@ export function settingsTools({ mirror, clock, habits }) {
     {
       name: "set_sound",
       description:
-        "Sets how loud the mirror is: films with sound, what is cast to it, and its chime. sound in the state shows how it is now. " +
+        "Sets how loud the mirror is: films with sound, what is cast to it, its voice and its chime. sound in the state shows how it is now. " +
         "volume: 0 (silent) to 10; its speakers are loud, 3 is usual and 6 fills a room. Or change: \"louder\" or \"quieter\", one step. " +
         "muted: true for no sound at all until it is false again. " +
         "chime: whether two soft notes say when it is someone's turn to speak, after the name and after an answer. " +
+        "speakAnswers: whether it also says its answers aloud (\"talk to me\", \"say it out loud\"), or only shows them " +
+        "(\"stop talking\", \"just show it\"); that leaves the volume alone. " +
         "nightLimit: the most it may be at night, 0 to 10, or \"none\"; nightFrom and nightUntil: that night, as 24-hour HH:MM. " +
         "A volume set during the night holds until the next one. Give only what is to change; with nothing given it tells how all of it is set.",
       schema: z.object({
@@ -351,17 +353,21 @@ export function settingsTools({ mirror, clock, habits }) {
         change: z.enum(["louder", "quieter"]).optional(),
         muted: z.boolean().optional(),
         chime: z.boolean().optional(),
+        speakAnswers: z.boolean().optional(),
         nightLimit: z.union([z.number().int().min(0).max(LOUDEST), z.literal("none")]).optional(),
         nightFrom: z.string().optional(),
         nightUntil: z.string().optional(),
       }),
       changes: true,
-      settled: ["volume", "was", "muted", "chime", "atNight", "changed"],
-      async handler({ volume, change, muted, chime, nightLimit, nightFrom, nightUntil }) {
+      settled: ["volume", "was", "muted", "chime", "speaksAnswers", "atNight", "changed"],
+      async handler({ volume, change, muted, chime, speakAnswers, nightLimit, nightFrom, nightUntil }) {
         if (volume !== undefined && change !== undefined) return { error: "Give volume or change, not both." };
         const before = (await mirror.get("/api/v1/status")).sound;
         if (!before) return { error: "This Mirror Home has no volume of its own yet. Update Mirror Home first." };
-        if ([volume, change, muted, chime, nightLimit, nightFrom, nightUntil].every((value) => value === undefined)) return describeSound(before);
+        if ([volume, change, muted, chime, speakAnswers, nightLimit, nightFrom, nightUntil].every((value) => value === undefined)) return describeSound(before);
+        if (speakAnswers !== undefined && typeof before.speak !== "boolean") {
+          return { error: "This Mirror Home cannot speak its answers yet. Update Mirror Home first. Nothing was changed." };
+        }
         const body = {};
         if (volume !== undefined) body.volume = volume;
         // Someone who wants it louder wants to hear it, so that ends a mute first.
@@ -370,6 +376,7 @@ export function settingsTools({ mirror, clock, habits }) {
         if (change === "quieter" && before.muted) return { ...describeSound(before), changed: false, note: "It is muted already." };
         if (muted !== undefined) body.muted = muted;
         if (chime !== undefined) body.chime = chime;
+        if (speakAnswers !== undefined) body.speak = speakAnswers;
         const night = {};
         for (const [name, given] of [["from", nightFrom], ["until", nightUntil]]) {
           if (given === undefined) continue;
@@ -381,8 +388,11 @@ export function settingsTools({ mirror, clock, habits }) {
         if (Object.keys(night).length > 0) body.night = night;
         const after = await mirror.call("PUT", "/api/v1/sound", { body });
         const now = describeSound(after);
+        // Switched on, it may still not be heard; whoever asked is told why.
+        const missing = speakAnswers && voice && !voice().ready ? `It cannot speak yet: ${voice().detail}`
+          : speakAnswers && after.inForce === 0 ? "It will not be heard: the sound is off." : "";
         if (volume === undefined && !change && JSON.stringify(now) === JSON.stringify(describeSound(before))) {
-          return { ...now, changed: false, note: "It was already like that." };
+          return { ...now, changed: false, note: `It was already like that.${missing && ` ${missing}`}` };
         }
         if (body.volume !== undefined && before.inForce === after.inForce && !before.muted) {
           const limit = after.inForce >= LOUDEST ? " It is at its loudest." : after.inForce === 0 ? " It makes no sound at all." : "";
@@ -390,6 +400,7 @@ export function settingsTools({ mirror, clock, habits }) {
         }
         const answer = { ...now, was: before.inForce, changed: true };
         if (chime === true && after.inForce === 0) answer.note = "The chime is on but cannot be heard: the sound is off.";
+        if (missing) answer.note = missing;
         return answer;
       },
     },

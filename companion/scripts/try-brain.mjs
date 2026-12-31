@@ -366,6 +366,16 @@ const steps = [
   },
   {
     group: "sound",
+    words: "Mirror, speak your answers from now on.",
+    check: () => (mirror.state.sound.speak ? "" : "the answers are not spoken"),
+  },
+  {
+    group: "sound",
+    words: "Mirror, stop talking.",
+    check: () => (!mirror.state.sound.speak && mirror.state.sound.volume > 0 && !mirror.state.sound.muted ? "" : `the sound is ${JSON.stringify(mirror.state.sound)}`),
+  },
+  {
+    group: "sound",
     words: "Mirror, be completely silent from nine in the evening.",
     check: () => {
       const { night } = mirror.state.sound;

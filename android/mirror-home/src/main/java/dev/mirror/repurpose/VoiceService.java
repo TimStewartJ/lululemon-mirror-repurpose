@@ -55,6 +55,8 @@ public final class VoiceService extends Service {
     static final int MSG_FOLLOW = 5;
     /** The Mirror's own chime may be heard for as many milliseconds from now as {@code arg1} says. */
     static final int MSG_CHIME = 6;
+    /** The Mirror speaks, or its room still echoes: until {@code arg1} milliseconds from now nothing is heard. */
+    static final int MSG_SPEAKING = 7;
     /** From the service. */
     static final int MSG_STATE = 10;
     static final int MSG_SENTENCE = 11;
@@ -230,6 +232,15 @@ public final class VoiceService extends Service {
                     listening.chimeUntil = listening.chimeFrom + message.arg1;
                 }
                 break;
+            case MSG_SPEAKING:
+                if (listening != null) {
+                    long from = SystemClock.elapsedRealtime();
+                    if (from > listening.speakingUntil) {
+                        listening.speakingFrom = from;
+                    }
+                    listening.speakingUntil = from + message.arg1;
+                }
+                break;
             default:
                 break;
         }
@@ -325,6 +336,8 @@ public final class VoiceService extends Service {
         volatile boolean followed;
         private volatile long chimeFrom;
         private volatile long chimeUntil = -1;
+        private volatile long speakingFrom;
+        private volatile long speakingUntil = -1;
         volatile boolean stopRequested;
 
         Listening(File model, String grammar, String wakePhrase, int session, Messenger client) {
@@ -447,7 +460,7 @@ public final class VoiceService extends Service {
         }
 
         /** Has the detector listen along for as long as anybody needs to know whether there is a voice. */
-        private void listenForVoice(short[] chunk, int read, int hearing, boolean chime) {
+        private void listenForVoice(short[] chunk, int read, int hearing, boolean own) {
             boolean asked;
             synchronized (clipLock) {
                 asked = wanted != null;
@@ -463,7 +476,8 @@ public final class VoiceService extends Service {
                 voice.start(lately, before);
                 voiceWorkSamples += lately.length;
             }
-            if (chime) {
+            if (own) {
+                // The Mirror's own chime or speech.
                 voice.hearNothing(read);
             } else {
                 voice.hear(chunk, read);
@@ -556,11 +570,16 @@ public final class VoiceService extends Service {
                     peak = Math.max(peak, Math.abs(sample));
                 }
                 measured += read;
-                ring.write(chunk, read);
                 // By when the sound was made, which may be a while ago.
                 long madeAt = now - Math.max(0, late - startDelay);
-                boolean chime = madeAt >= chimeFrom && madeAt <= chimeUntil && Chime.heardIn(chunk, read, SAMPLE_RATE);
-                if (chime) {
+                boolean speaking = madeAt >= speakingFrom && madeAt <= speakingUntil;
+                if (speaking) {
+                    ear.hush(chunk, read);
+                }
+                ring.write(chunk, read);
+                boolean own = speaking || (madeAt >= chimeFrom && madeAt <= chimeUntil
+                        && Chime.heardIn(chunk, read, SAMPLE_RATE));
+                if (own) {
                     ear.hearChime(read);
                 } else {
                     ear.hear(chunk, read);
@@ -569,7 +588,7 @@ public final class VoiceService extends Service {
                 int hearing = ended
                         ? Ear.NOTHING
                         : Ear.hearing(recognizer.wordsUnderWay(), wakePhrase);
-                listenForVoice(chunk, read, hearing, chime);
+                listenForVoice(chunk, read, hearing, own);
                 long wordEnd = -1;
                 if (!ended && hearing != Ear.NOTHING && voice.on()
                         && voice.lastVoice(ring.written()) > sentenceFrom

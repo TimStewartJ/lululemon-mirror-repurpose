@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fetchState } from "../src/state.js";
-import { newTurn, runTool, toolsFor } from "../src/tools.js";
+import { createTools, newTurn, runTool, toolsFor } from "../src/tools.js";
 import { resolveZone } from "../src/tools/settings.js";
 import { startTools } from "./helpers.js";
 
@@ -447,13 +447,13 @@ test("the settings are for a conversation only: a tending run cannot touch them"
 test("set_sound sets the volume, by a number or by a step from what is heard", async (t) => {
   const { use, fake } = await startTools(t);
   assert.deepEqual(await use("set_sound", { volume: 5 }), {
-    volume: 5, chime: false, atNight: "at most 1, from 22:00 until 07:00", was: 3, changed: true,
+    volume: 5, chime: false, speaksAnswers: false, atNight: "at most 1, from 22:00 until 07:00", was: 3, changed: true,
   });
   assert.equal((await use("set_sound", { change: "quieter" })).volume, 4);
   await use("set_sound", { volume: 10 });
   const loudest = await use("set_sound", { change: "louder" });
   assert.deepEqual([loudest.changed, loudest.note], [false, "The volume was already 10. It is at its loudest."]);
-  assert.deepEqual(await use("set_sound", {}), { volume: 10, chime: false, atNight: "at most 1, from 22:00 until 07:00" });
+  assert.deepEqual(await use("set_sound", {}), { volume: 10, chime: false, speaksAnswers: false, atNight: "at most 1, from 22:00 until 07:00" });
   assert.match((await use("set_sound", { volume: 3, change: "louder" })).error, /not both/);
   assert.match((await use("set_sound", { volume: 11 })).error, /The arguments are not right/);
   assert.equal(fake.state.sound.volume, 10);
@@ -479,6 +479,27 @@ test("set_sound turns the chime on and sets the night, and says when nothing cha
   fake.state.sound.muted = true;
   await use("set_sound", { chime: false });
   assert.match((await use("set_sound", { chime: true })).note, /cannot be heard/);
+});
+
+test("set_sound has the answers spoken or not, and leaves the volume alone", async (t) => {
+  const { use, fake } = await startTools(t);
+  const on = await use("set_sound", { speakAnswers: true });
+  assert.deepEqual([on.speaksAnswers, on.volume, on.changed, on.note], [true, 3, true, undefined]);
+  assert.equal(fake.state.sound.speak, true);
+  assert.equal((await use("set_sound", { speakAnswers: true })).note, "It was already like that.");
+  assert.equal((await use("set_sound", { speakAnswers: false })).speaksAnswers, false);
+  assert.equal(fake.state.sound.volume, 3);
+  await use("set_sound", { muted: true });
+  assert.match((await use("set_sound", { speakAnswers: true })).note, /the sound is off/);
+  delete fake.state.sound.speak;
+  assert.match((await use("set_sound", { speakAnswers: true })).error, /Update Mirror Home first/);
+});
+
+test("set_sound says when the companion has no voice", async (t) => {
+  const { mirror, clock, memory } = await startTools(t);
+  const voice = () => ({ ready: false, voice: "Everly", detail: "No voice is installed." });
+  const tool = createTools({ mirror, memory, clock, log: () => {}, voice }).find(({ name }) => name === "set_sound");
+  assert.equal((await tool.handler({ speakAnswers: true }, {})).note, "It cannot speak yet: No voice is installed.");
 });
 
 test("a Mirror Home without a volume is not said to have one", async (t) => {

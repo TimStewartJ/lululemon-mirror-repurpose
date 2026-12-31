@@ -9,8 +9,21 @@ from __future__ import annotations
 
 import http.server
 import json
+import math
+import struct
 import threading
 import time
+
+
+SPEECH_RATE = 24_000
+
+
+def tone(seconds: float) -> bytes:
+    """A soft low tone, as a voice's samples come: one channel, 16 bits."""
+    return b"".join(
+        struct.pack("<h", round(4_000 * math.sin(2 * math.pi * 220 * index / SPEECH_RATE)))
+        for index in range(round(seconds * SPEECH_RATE))
+    )
 
 
 class FakeCompanion:
@@ -21,6 +34,9 @@ class FakeCompanion:
         self.requests: list[dict] = []
         # Answers for the requests to come, first in first out; then the default.
         self.answers: list[dict] = []
+        # What an answer with "spokenSeconds" is said as, by the id it was given; such an answer
+        # brings a sound only to a Mirror that asks for one, and none is there for seconds below 0.
+        self.sounds: dict[str, float] = {}
         self.default_answer = {"reply": "Done.", "ignored": False, "listen": False, "acted": []}
         self.health = {
             "ok": True,
@@ -54,6 +70,25 @@ class FakeCompanion:
                 self.wfile.write(raw)
                 self.close_connection = True
 
+            def _speak(self, seconds: float) -> None:
+                """Sends the sound in pieces, the first at once, as a companion does that is still making the rest."""
+                sound = tone(seconds)
+                self.send_response(200)
+                self.send_header("Content-Type", f"audio/pcm;rate={SPEECH_RATE}")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    # A piece of an odd length: a sample may be cut in two on its way.
+                    for piece in (sound[:9_601], sound[9_601:], b""):
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    # The Mirror has heard enough.
+                    pass
+
             def _handle(self, method: str) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
@@ -79,7 +114,15 @@ class FakeCompanion:
                     time.sleep(float(answer.pop("delaySeconds", 0)))
                     status = int(answer.pop("status", 200))
                     answer.setdefault("id", self.headers.get("X-Mirror-Utterance", ""))
+                    spoken = answer.pop("spokenSeconds", None)
+                    if spoken is not None and self.headers.get("X-Mirror-Speech") == "pcm":
+                        with companion._lock:
+                            name = f"speech-{len(companion.sounds) + 1}"
+                            companion.sounds[name] = spoken
+                        answer["speech"] = {"id": name}
                     self._answer(status, answer)
+                elif method == "GET" and companion.sounds.get(self.path.removeprefix("/v1/speech/"), -1) >= 0:
+                    self._speak(companion.sounds[self.path.removeprefix("/v1/speech/")])
                 else:
                     self._answer(404, {"error": "Not found"})
 

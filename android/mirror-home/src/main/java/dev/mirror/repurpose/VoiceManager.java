@@ -824,6 +824,11 @@ public final class VoiceManager {
         return true;
     }
 
+    /** The Mirror speaks for as long as this from now, and what the microphones hear is nobody. Any thread. */
+    void speaking(long millis) {
+        tell(Message.obtain(null, VoiceService.MSG_SPEAKING, (int) millis, 0));
+    }
+
     private void tell(Message message) {
         Messenger target;
         synchronized (this) {

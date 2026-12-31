@@ -9,6 +9,10 @@ Silvering builds from Qualcomm's public CodeLinaro/CAF LA.BR.1.2.7-01010-8x16.0
 Android 6.0.1 sources combined at build time with files extracted from the
 owner's own unit. No Qualcomm or MIRROR proprietary binaries are hosted here.
 
+The companion's optional voice uses the `ptts` package (MIT or Apache-2.0) and
+the Phonon 31M English model (Apache-2.0), both by Gradium. They are downloaded
+when an owner installs the voice and are not included here.
+
 The opt-in Linux kernel module sources under `silvering/opt-in/root/`
 (`SILVERING_ENABLE_ROOT=1`, disabled by default) link against Linux 3.10
 `EXPORT_SYMBOL_GPL` kernel symbols and are licensed separately under the GNU

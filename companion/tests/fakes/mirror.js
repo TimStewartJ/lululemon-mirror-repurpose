@@ -114,7 +114,7 @@ export async function startFakeMirror({
     },
     brightness: 180,
     /** How loud it is; null for a Mirror Home without a volume of its own. */
-    sound: { volume: 3, muted: false, chime: false, night: { enabled: true, from: "22:00", until: "07:00", volume: 1 } },
+    sound: { volume: 3, muted: false, chime: false, speak: false, night: { enabled: true, from: "22:00", until: "07:00", volume: 1 } },
     /** False for a mirror whose weather was never set up. */
     weather: true,
     weatherConfig: { enabled: true, locationName: "Seattle", units: "metric", latitude: 47.60621, longitude: -122.33207 },

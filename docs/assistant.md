@@ -31,8 +31,8 @@ what it can do.
 
 ## What it is like
 
-The Mirror does not speak. All of it happens in a panel low on the glass,
-which fades in when there is something to say and out again afterwards:
+All of it happens in a panel low on the glass, and the Mirror can also
+[say its answers aloud](#spoken-answers). The panel fades in when there is something to say and out again afterwards:
 
 | The glass shows | Meaning |
 |---|---|
@@ -65,6 +65,35 @@ Mirror waits for you to go on, and stands still while you speak.
 Whatever is said in the room in those seconds goes to the companion too. It
 is told that no name was heard, and drops what does not carry on the
 conversation or ask it for something.
+
+### Spoken answers
+
+The Mirror can say its answers as well as show them: the line, and then each
+row under it. It is off until you switch on **Settings > Sound > Speak
+answers**, or ask: "Hey Mochi, speak your answers". "Hey Mochi, stop talking"
+goes back to the glass alone.
+
+- The answer stands on the glass as soon as before. The voice follows a
+  moment later, and the answer stays at least until it has been said.
+- The Mirror's microphones hear nobody over its own speakers. While it speaks
+  the light is off and it listens to nothing, not even its name; when it has
+  finished, the light comes on (with the chime, if you use that) and you can
+  go on. To cut it short, use the phone: type a request, put the display to
+  sleep, set the volume to 0 or switch **Speak answers** off.
+- It is as loud as [the one volume](voice.md#how-loud) says, at night as well.
+  At volume 0 it does not speak. A cast that plays goes on softly meanwhile.
+- After "good night" the display goes dark once the answer has been said.
+- Answers to typed requests and to greetings are said too. Reminders, lines
+  from other agents and what the Mirror says to its own commands
+  (**Brighter**) are only shown.
+
+The voice is English and is made on the companion's computer, from the answer
+in words: "Thu, Dec 31 at 7:05 AM" is said as "Thursday, December
+thirty-first at seven oh five AM". Nothing leaves the house for it. It has to
+be installed there once; see [the companion's guide](../companion/README.md#the-voice).
+Without it, or when the sound does not come within two seconds, the Mirror
+goes on as if it did not speak, and the controls say under the switch what is
+missing.
 
 ### Greetings
 
@@ -208,6 +237,7 @@ asked for as well, in your own words:
 | "Mirror, play the flowers film from six in the morning and the water one from seven at night", "also the forest one from noon", "stop changing the film by the clock", "go back to the schedule" | Which film plays from which time of day. |
 | "Mirror, make the background a deep blue", "a gradient from navy to purple", "the next photo", "the second photo", "it's hard to read, darken it a bit" | A plain colour, a gradient, a particular photo, and how far the background is darkened behind the widgets. |
 | "Mirror, make the text a warm amber", "put the text back to normal" | The colour of what is written on the glass. |
+| "Mirror, speak your answers", "stop talking", "volume five", "mute", "no louder than 1 after ten" | Whether answers are said aloud, and how loud the Mirror is. |
 | "Hey Mochi, call yourself Hallway" | The name on the glass and in the controls. This does not change the wake phrase. |
 | "Hey Mochi, change your wake phrase to hello friend", "Hello friend, use your character's name again" | The phrase to say before a request, or the default that follows the selected character. The assistant tells you the new phrase. |
 | "Mirror, stop greeting me", "no morning briefing", "nothing by yourself after nine at night until seven", "leave the films alone", "what do you do on your own?" | What the assistant does unasked. A change holds after the companion restarts. |
@@ -350,7 +380,7 @@ are set.
   what it can.
 - A background film cannot be pictured: in a picture of the glass it
   appears as its still poster.
-- It answers in writing only: one line of at most 200 characters, or a
+- An answer is short, written or spoken: one line of at most 200 characters, or a
   heading with up to five rows, with a moment beside it if it shows one.
 - A drawing is what a language model can describe in a few dozen lines and
   curves: a heart, a sun, a house. It is no picture.
@@ -363,8 +393,8 @@ Two directions, both plain HTTP on the home network.
 ### The Mirror asks the companion
 
 The Mirror sends `Authorization: Bearer KEY` with every request, to the
-address in its settings. Anything that answers these four routes can be a
-companion.
+address in its settings. Anything that answers the first four routes can be
+a companion; the fifth is for one that has a voice.
 
 `POST /v1/utterance` carries a spoken request: a WAV file (`audio/wav`,
 16 kHz, one channel, 16 bits) of sixteen seconds at most, with two headers.
@@ -401,10 +431,25 @@ also is. All are answered with:
 | `listen` | True if the Mirror should go on listening after `reply`: what is said within the next eight seconds, or ten if `reply` ends in a question mark, is sent as a `follow-up`. With `ignored` and the `reason` `nothing-heard` it means that the name was said and nothing after it: the Mirror then shows **Listening** and waits for the request. |
 | `acted` | The names of what the companion did. If `set_power` is among them, a dark Mirror is not woken for the answer. |
 | `details` | Optional: up to five rows to show under `reply`, which is then their heading. Each is `{"label": "Weather", "text": "Clear, 31° later"}`: a label of at most 14 characters, which may be empty or left out, and a text of 1 to 90. More rows are dropped and longer ones cut. |
+| `speech` | Optional, and only for a request that asked for it: `{"id": "..."}`, up to 64 letters, digits and dashes. The sound of this answer can be fetched; see below. |
 | `seconds` | Optional: how long to show the answer, 2 to 30. Without it the Mirror goes by the length of what there is to read. |
 
 The Mirror waits 45 seconds. Any status but `200` counts as no answer;
 `401` is reported as a key that is not accepted.
+
+A Mirror that says its answers aloud sends `X-Mirror-Speech: pcm` with
+`/v1/utterance` and `/v1/ask`; one that does not, or whose volume is 0,
+leaves it out, and then no sound is made. The companion begins to make the
+sound, puts its id in `speech` and answers without waiting for it. The
+Mirror shows the answer and asks at once for `GET /v1/speech/ID`. That is
+answered with `Content-Type: audio/pcm;rate=24000` (the rate may be 8000 to
+48000) and samples of 16 bits, one channel, low byte first, sent as they are
+made, so the Mirror speaks before the last of them exist. Closing the
+connection means that no more is wanted. A sound can be fetched once, within
+fifteen seconds, and only until the next one is made; otherwise the answer is
+`404`. If the first of it has not come two seconds after the answer, the
+Mirror goes on without it. A companion that knows none of this ignores the
+header, and a Mirror that knows none of it never sends it.
 
 `POST /v1/event` tells the companion what the Mirror noticed:
 `{"type": "started", "at": 1790990000000}`, or `"presence"` with
@@ -413,7 +458,8 @@ The Mirror waits 45 seconds. Any status but `200` counts as no answer;
 `GET /v1/health` is asked once a minute, and at once when the settings
 change. `{"ok": true, "model": "..."}` makes the Mirror **Connected**. With
 `ok` false, the first of `brain.ready`, `stt.ready` and `mirror.reachable`
-that is false is named in the controls, with its `detail`.
+that is false is named in the controls, with its `detail`. `speech`, with
+`ready` and `detail`, says whether there is a voice. It has no part in `ok`.
 
 ### The companion asks the Mirror
 
@@ -464,9 +510,11 @@ Home. The dashboard's transitions are in `dashboard/mirror.js` and
 `mirror.css`, and `ControlServer.changesGlass` decides which requests make
 the dashboard look again at once. Whether a sentence is a request is decided in
 `VoiceInterpreter.java`; where a request ends, in `RequestEnd.java`; both
-have unit tests. `SoundRing.java` is the half minute of sound, which exists
+have unit tests. `Speaker.java` plays a spoken answer and `SpeechTurn.java`, which has unit
+tests, decides when what follows it may begin. `SoundRing.java` is the half minute of sound, which exists
 only in the recogniser's process and only in memory.
 
 The [emulator suite](validation.md) runs a stand-in companion on the
 computer (`tools/fake_companion.py`) and checks the whole path against it:
-`assistant-off`, `assistant-asks` and `assistant-voice`.
+`assistant-off`, `assistant-asks`, `assistant-voice`, `assistant-greets` and
+`assistant-speaks`.

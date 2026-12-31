@@ -59,6 +59,12 @@ class AssistingMirror(SpeakingMirror):
         self.greeted = None
         self.mascot = "wisp" if "mascot-from-the-start" in self.faults else "none"
         self.place = {"height": "top" if "placed-from-the-start" in self.faults else "bottom", "side": "center"}
+        self.sound = {
+            "volume": 3, "muted": False, "chime": False, "speak": "speaks-from-the-start" in self.faults,
+            "night": {"enabled": True, "from": "22:00", "until": "07:00", "volume": 1},
+        }
+        # Until when an answer is being said, and what follows it: "listen", "sleep" or nothing.
+        self.saying = None
         with wave.open(str(validate.VOICE_CLIPS / validate.ASSISTANT_CLIP), "rb") as clip:
             self.request_sound = clip.readframes(clip.getnframes())
         self.request_clip = (validate.VOICE_CLIPS / validate.ASSISTANT_CLIP).read_bytes()
@@ -72,6 +78,10 @@ class AssistingMirror(SpeakingMirror):
         """One request to the companion: its status and its answer, or why there was none."""
         address = urlsplit(self.address)
         sent = {"Authorization": "Bearer " + self.key, **(headers or {})}
+        if method == "POST" and path != "/v1/event" and (
+            (self.sound["speak"] and self.sound["volume"] > 0) or "always-asks-for-a-voice" in self.faults
+        ):
+            sent["X-Mirror-Speech"] = "pcm"
         if "forgets-its-key" in self.faults:
             del sent["Authorization"]
         connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=10)
@@ -88,6 +98,25 @@ class AssistingMirror(SpeakingMirror):
         if response.status != 200 and response.status != 202:
             return None, f"The companion answered {response.status}"
         return json.loads(raw.decode("utf-8")), ""
+
+    def say_aloud(self, answer, follows):
+        """Fetches the sound of an answer; whether there is one, which is then being said."""
+        if "speech" not in answer:
+            return False
+        connection = http.client.HTTPConnection("127.0.0.1", urlsplit(self.address).port, timeout=10)
+        try:
+            connection.request("GET", "/v1/speech/" + answer["speech"]["id"], headers={"Authorization": "Bearer " + self.key})
+            response = connection.getresponse()
+            sound = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            return False
+        self.saying = (self.clock.now + len(sound) / 2 / fake_companion.SPEECH_RATE, follows)
+        return True
+
+    def listen_on(self, seconds=8):
+        self.answer_until = self.lit_until = self.clock.now + seconds
 
     def available(self):
         return self.assistant_on and bool(self.address) and bool(self.key)
@@ -133,6 +162,7 @@ class AssistingMirror(SpeakingMirror):
                 "heights": ["top", "upper", "middle", "lower", "bottom"],
                 "sides": ["center"] if "one-side-only" in self.faults else ["left", "center", "right"],
             },
+            "speech": {"ready": True, "detail": "", "speaking": self.saying is not None, "said": 1, "firstSoundMs": 250},
             "busy": False,
             "lastAnswerAt": None,
             "counts": dict(self.asked),
@@ -167,6 +197,11 @@ class AssistingMirror(SpeakingMirror):
             self.sleeping = False
         if "shows-no-answers" not in self.faults:
             self.show(reply, 6)
+        if self.say_aloud(answer, "listen" if spoken and answer.get("listen") else ""):
+            self.show(reply, self.saying[0] - self.clock.now + 8)
+            if "lit-while-it-speaks" in self.faults:
+                self.listen_on(60)
+            return answer, ""
         if spoken and answer.get("listen") and "deaf-to-answers" not in self.faults:
             self.answer_until = self.lit_until = self.clock.now + (10 if reply.endswith("?") else 8)
             if "hears-only-answers" in self.faults and not reply.endswith("?"):
@@ -212,6 +247,12 @@ class AssistingMirror(SpeakingMirror):
             self.working_until = now + 4
             self.answer_until = self.lit_until = self.working_until + 8
         """Time passes between one look at the Mirror and the next."""
+        if self.saying is not None and self.clock.now >= self.saying[0]:
+            follows, self.saying = self.saying[1], None
+            if follows == "listen" and "deaf-after-speaking" not in self.faults:
+                self.listen_on()
+            elif follows == "sleep":
+                self.sleep_at = self.clock.now
         if self.sleep_at is not None and self.clock.now >= self.sleep_at:
             self.sleeping, self.sleep_at = True, None
         if self.next_shown is not None and self.clock.now >= self.next_shown[0]:
@@ -252,6 +293,8 @@ class AssistingMirror(SpeakingMirror):
             pass
         elif answer is None and "waits-for-an-answer" in self.faults:
             pass
+        elif answer is not None and self.say_aloud(answer, "sleep") and "sleeps-while-it-speaks" not in self.faults:
+            pass
         else:
             self.sleep_at = self.clock.now + shown
         return greeting
@@ -283,7 +326,17 @@ class AssistingMirror(SpeakingMirror):
             return self.say(body)
         if route == ("GET", "/api/v1/screenshot"):
             return self.screenshot(parse_qs(urlsplit(path).query))
+        if route == ("GET", "/api/v1/sound"):
+            return Reply(200, dict(self.sound), {})
+        if route == ("PUT", "/api/v1/sound"):
+            self.sound.update(body)
+            if self.sound["volume"] == 0 and self.saying and "speaks-at-volume-0" not in self.faults:
+                self.saying = (self.clock.now, self.saying[1])
+            return Reply(200, dict(self.sound), {})
+        if route == ("POST", "/api/v1/voice/test/clip") and self.saying and "hears-itself" not in self.faults:
+            return Reply(202, {"accepted": True}, {})
         if route == ("POST", "/api/v1/automation/sleep"):
+            self.saying = None
             self.sleeping = True
             return Reply(200, {"sleeping": True}, {})
         if route == ("POST", "/api/v1/voice/test/clip") and options.get("data") == self.request_clip:
@@ -436,6 +489,8 @@ class AssistingMirror(SpeakingMirror):
         while words and words[0] == "mirror":
             words.pop(0)
         rest = " ".join(words)
+        if named and "talks-on" not in self.faults:
+            self.saying = None
         own = rest in SPOKEN and "asks-about-its-own-commands" not in self.faults
         if (named or self.clock.now <= self.window_until) and "sleeps-regardless" not in self.faults:
             # Whoever speaks to the Mirror again has not gone to bed.
@@ -641,6 +696,20 @@ class AssistantVerdictTest(unittest.TestCase):
         self.fails(check, "no-light", "After its name the light says to talk: the light is off, not waiting")
         self.fails(check, "light-stays-on", "Nobody having spoken, the light goes out: the light is waiting, not off")
 
+    def test_an_answer_is_said_before_the_mirror_listens_again(self):
+        mirror, ctx = self.run_check(validate.check_assistant_speaks)
+        self.assertEqual((False, 3), (mirror.sound["speak"], mirror.sound["volume"]))
+        self.assertAlmostEqual(7, ctx.details["spokenSeconds"], delta=1)
+        check = validate.check_assistant_speaks
+        self.fails(check, "speaks-from-the-start", "speaks its answers before anyone asked for that")
+        self.fails(check, "always-asks-for-a-voice", "at once")
+        self.fails(check, "lit-while-it-speaks", "While the Mirror speaks the light says to wait")
+        self.fails(check, "hears-itself", "7 seconds of speech took")
+        self.fails(check, "deaf-after-speaking", "Having spoken, the Mirror listens")
+        self.fails(check, "talks-on", "a new request to stop the Mirror from speaking")
+        self.fails(check, "speaks-at-volume-0", "volume 0 to stop the Mirror from speaking")
+        self.fails(check, "sleeps-while-it-speaks", "went dark before it had said its answer")
+
     def test_talk_after_an_answer_is_not_passed_on(self):
         class Lingering(AssistingMirror):
             def exchange(self, *arguments, **options):
@@ -665,11 +734,12 @@ class AssistantVerdictTest(unittest.TestCase):
     def test_the_assistant_checks_follow_the_voice_checks_and_come_before_the_restarts(self):
         names = [name for name, _, _, _ in validate.EMULATOR_CHECKS]
         self.assertEqual(
-            ["assistant-off", "assistant-asks", "assistant-voice", "assistant-light", "assistant-greets"],
+            ["assistant-off", "assistant-asks", "assistant-voice", "assistant-light", "assistant-greets",
+             "assistant-speaks"],
             [name for name in names if name.startswith("assistant-")],
         )
         self.assertEqual(names.index("voice-permission") + 1, names.index("assistant-off"))
-        self.assertLess(names.index("assistant-greets"), names.index("restart"))
+        self.assertLess(names.index("assistant-speaks"), names.index("restart"))
 
     def test_dishes_do_nothing_to_the_time_to_talk(self):
         check = validate.check_assistant_light

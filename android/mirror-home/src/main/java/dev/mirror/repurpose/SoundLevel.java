@@ -4,7 +4,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * How loud the Mirror may be, and whether it chimes: one volume for
+ * How loud the Mirror may be, whether it chimes, and
+ * whether it says its answers aloud: one volume for
  * everything it plays, from 0 for silence to 10, whether it is muted, and a
  * limit that holds at night. As stored, as the API has it, and as it works
  * out at a moment of the day; it knows nothing of Android.
@@ -16,7 +17,7 @@ import org.json.JSONObject;
 final class SoundLevel {
     static final int LOUDEST = 10;
     /** Quiet: a Mirror's speakers are loud in a room. */
-    static final SoundLevel FIRST = new SoundLevel(3, false, 0L, true, 22 * 60, 7 * 60, 1, false);
+    static final SoundLevel FIRST = new SoundLevel(3, false, 0L, true, 22 * 60, 7 * 60, 1, false, false);
 
     private static final int DAY_MINUTES = 24 * 60;
     /**
@@ -34,10 +35,13 @@ final class SoundLevel {
     final int nightUntil;
     final int nightVolume;
     final boolean chime;
+    /** Whether the assistant's answers are said aloud. */
+    final boolean speak;
 
     private SoundLevel(
             int volume, boolean muted, long setAt,
-            boolean nightOn, int nightFrom, int nightUntil, int nightVolume, boolean chime) {
+            boolean nightOn, int nightFrom, int nightUntil, int nightVolume, boolean chime,
+            boolean speak) {
         this.volume = volume;
         this.muted = muted;
         this.setAt = setAt;
@@ -46,6 +50,7 @@ final class SoundLevel {
         this.nightUntil = nightUntil;
         this.nightVolume = nightVolume;
         this.chime = chime;
+        this.speak = speak;
     }
 
     /** Reads what {@link #stored} wrote; what it usually is at first where that cannot be read. */
@@ -72,6 +77,7 @@ final class SoundLevel {
                 .put("volume", volume)
                 .put("muted", muted)
                 .put("chime", chime)
+                .put("speak", speak)
                 .put("night", new JSONObject()
                         .put("enabled", nightOn)
                         .put("from", time(nightFrom))
@@ -107,7 +113,8 @@ final class SoundLevel {
                 from,
                 until,
                 level(night, "volume", nightVolume),
-                flag(body, "chime", chime));
+                flag(body, "chime", chime),
+                flag(body, "speak", speak));
     }
 
     /** One step up or down from what is heard now. Louder ends a mute, and is then as loud as it was before. */
@@ -117,7 +124,8 @@ final class SoundLevel {
         }
         int next = Math.max(0, Math.min(LOUDEST, unmuted(now, minuteOfDay) + (muted ? 0 : by)));
         return new SoundLevel(
-                muted && next == 0 ? 1 : next, false, now, nightOn, nightFrom, nightUntil, nightVolume, chime);
+                muted && next == 0 ? 1 : next, false, now, nightOn, nightFrom, nightUntil, nightVolume, chime,
+                speak);
     }
 
     /** The volume that holds at a moment. */

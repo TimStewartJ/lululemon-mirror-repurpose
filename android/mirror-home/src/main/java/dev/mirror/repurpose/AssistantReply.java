@@ -29,6 +29,8 @@ final class AssistantReply {
     final java.util.List<GlassCaption.Row> details;
     /** How long the companion wants the answer shown, in milliseconds; 0 for as long as it needs. */
     final long showMillis;
+    /** What the companion has the sound of this answer under; empty for none. */
+    final String speech;
 
     private AssistantReply(
             String heard,
@@ -38,7 +40,8 @@ final class AssistantReply {
             boolean listen,
             String acted,
             java.util.List<GlassCaption.Row> details,
-            long showMillis) {
+            long showMillis,
+            String speech) {
         this.heard = heard;
         this.reply = reply;
         this.ignored = ignored;
@@ -47,6 +50,7 @@ final class AssistantReply {
         this.acted = acted;
         this.details = details;
         this.showMillis = showMillis;
+        this.speech = speech;
     }
 
     static AssistantReply parse(String json) throws JSONException {
@@ -61,6 +65,8 @@ final class AssistantReply {
         java.util.List<GlassCaption.Row> details = ignored || reply.isEmpty()
                 ? java.util.Collections.<GlassCaption.Row>emptyList()
                 : GlassCaption.rows(body.optJSONArray("details"), false);
+        JSONObject sound = reply.isEmpty() ? null : body.optJSONObject("speech");
+        String speech = sound == null ? "" : sound.optString("id", "");
         double seconds = body.optDouble("seconds", 0);
         return new AssistantReply(
                 oneLine(body.optString("heard", "")),
@@ -71,7 +77,8 @@ final class AssistantReply {
                         && (!reply.isEmpty() || (ignored && NOTHING_HEARD.equals(body.optString("reason", "")))),
                 acted.toString(),
                 details,
-                seconds >= 2 && seconds <= 30 ? Math.round(seconds * 1000) : 0L);
+                seconds >= 2 && seconds <= 30 ? Math.round(seconds * 1000) : 0L,
+                speech.matches("[A-Za-z0-9-]{1,64}") ? speech : "");
     }
 
     /** Whether the reply is a question, for whose answer people take longer. */

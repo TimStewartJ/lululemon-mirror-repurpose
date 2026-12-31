@@ -98,7 +98,7 @@ test("init writes a config with a fresh secret and does not overwrite one", asyn
   const written = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.ok(written.secret.length >= 32);
   assert.ok(!first.stdout.includes(written.secret), "init does not print the secret");
-  assert.deepEqual(Object.keys(written), ["listen", "secret", "mirror", "provider", "model", "reasoningEffort", "stt", "proactive", "keepUtterances", "mcp", "stateDir"]);
+  assert.deepEqual(Object.keys(written), ["listen", "secret", "mirror", "provider", "model", "reasoningEffort", "stt", "speech", "proactive", "keepUtterances", "mcp", "stateDir"]);
   assert.deepEqual(written.mcp, { key: "" }, "MCP is off until a key is made");
   assert.deepEqual([written.provider, written.model], ["", ""]);
   assert.match(first.stdout, /And choose a model: "node src\/cli\.js providers" lists where one can come from/);

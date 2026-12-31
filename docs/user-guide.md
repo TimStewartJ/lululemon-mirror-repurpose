@@ -270,7 +270,8 @@ wake up", "Hey Mochi, brighter", "Hey Mochi, dimmer", "Hey Mochi, louder",
 selected character ("Hey Mochi" for the cat, for example), or is "Hey Mirror" with no character. **Settings >
 Voice** lets you choose a custom phrase or restore **Follow character**.
 The Mirror recognises commands by itself: no
-sound is stored or leaves it, and it answers on the glass, not out loud.
+sound is stored or leaves it, and it answers on the glass; only [the assistant's
+answers](#sound) can also be spoken.
 Nothing listens until you switch it on. It also knows greetings: "Hey Mochi,
 good morning", "good afternoon", "good evening", "I'm home" and "good
 night", which wake it or, for the last, send it to sleep.
@@ -335,6 +336,9 @@ A Mirror begins at 3. A cast's own volume works within it.
 
 **Settings > Sound** has the rest:
 
+- **Speak answers**: the Mirror also says the assistant's answers aloud. Off
+  until you switch it on, and it needs a voice on the companion. See [spoken
+  answers](assistant.md#spoken-answers).
 - **Chime**: two soft notes when it is your turn to speak. Off until you
   switch it on; **Play** lets you hear it. See [the chime](voice.md#the-chime).
 - **Quieter at night**: from 22:00 until 07:00 the Mirror plays no louder

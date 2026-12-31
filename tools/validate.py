@@ -2683,8 +2683,10 @@ def check_assistant_off(ctx: Context) -> None:
         f"{describe(state.get('place'))} of {describe(places)}",
     )
     # The status also says where the answers stand: the glass keeps what it places by itself clear of them.
+    brief = ctx.status()["assistant"]
     require(
-        ctx.status()["assistant"] == {"enabled": False, "state": "off", "place": FIRST_PLACE},
+        {key: brief.get(key) for key in ("enabled", "state", "place")}
+        == {"enabled": False, "state": "off", "place": FIRST_PLACE},
         "The status does not say that the assistant is off",
     )
     health = ctx.health()["assistant"]
@@ -3278,6 +3280,118 @@ def check_assistant_greets(ctx: Context) -> None:
         wait_for("good night to darken a Mirror that has no assistant", lambda: asleep(ctx), timeout=4)
     finally:
         ctx.set_automation(enabled=False)
+
+
+def check_assistant_speaks(ctx: Context) -> None:
+    listening_voice(ctx)
+    ctx.lit_peak()
+    ctx.set_automation(enabled=False)
+    first = ctx.api.expect("GET", "/api/v1/sound")
+    require(first.get("speak") is False, f"A Mirror speaks its answers before anyone asked for that: {describe(first)}")
+
+    def asked(companion: fake_companion.FakeCompanion) -> list[dict]:
+        return companion.sent("/v1/ask") + companion.sent("/v1/utterance")
+
+    def fetched(companion: fake_companion.FakeCompanion) -> list[dict]:
+        return [request for request in companion.sent() if request["path"].startswith("/v1/speech/")]
+
+    def speaking() -> bool:
+        return assistant_state(ctx)["speech"]["speaking"]
+
+    def quiet_soon(what: str) -> None:
+        wait_for(what, lambda: not speaking(), timeout=2, interval=0.05)
+
+    with companion_for(ctx) as companion:
+        try:
+            # Switched off, no sound is asked for, and the Mirror listens as soon as it has answered.
+            companion.script({"reply": "This is only shown.", "listen": True, "spokenSeconds": 4})
+            say(ctx, "mirror [unk] [unk] [unk]")
+            on_glass(ctx, "This is only shown.", "an answer that is not said")
+            light_is(ctx, "waiting", "An answer that is not said is listened after at once", timeout=1)
+            require(
+                "x-mirror-speech" not in asked(companion)[-1]["headers"] and not fetched(companion),
+                "Switched off, the Mirror asks for the sound of its answers",
+            )
+            light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
+
+            changed = ctx.api.expect("PUT", "/api/v1/sound", {"speak": True, "volume": 2, "night": {"enabled": False}})
+            require(changed["speak"] is True, f"Speaking the answers was not switched on: {describe(changed)}")
+            companion.script({"reply": "This is said aloud.", "listen": True, "spokenSeconds": 7})
+            say(ctx, "mirror [unk] [unk] [unk]")
+            wait_for("the Mirror to speak", speaking, timeout=5, interval=0.05)
+            began = time.monotonic()
+            on_glass(ctx, "This is said aloud.", "the answer, while it is said", timeout=2)
+            light_is(ctx, "off", "While the Mirror speaks the light says to wait", timeout=0.5)
+            ctx.screenshot("speaks-no-meter-yet")
+            require(asked(companion)[-1]["headers"].get("x-mirror-speech") == "pcm", "The Mirror did not say that it speaks")
+            # What the microphones hear meanwhile is the Mirror, whatever it sounds like.
+            hear(ctx, "mirror-go-to-sleep.wav")
+            while speaking():
+                light = voice_state(ctx)["light"]["state"]
+                require(light == "off" or not speaking(), f"While the Mirror speaks the light is {light}")
+                time.sleep(0.1)
+            lasted = time.monotonic() - began
+            require(5.5 <= lasted <= 9, f"7 seconds of speech took {lasted:.1f} s")
+            light_is(ctx, "waiting", "Having spoken, the Mirror listens", timeout=2)
+            on_glass(ctx, "This is said aloud.", "the answer, while somebody may reply to it", timeout=2)
+            ctx.screenshot("speaks-then-meter")
+            require(not asleep(ctx), "The Mirror obeyed what it heard while it spoke")
+            ctx.note("firstSoundMs", assistant_state(ctx)["speech"]["firstSoundMs"])
+            ctx.note("spokenSeconds", round(lasted, 1))
+            companion.script({"reply": "And so on.", "spokenSeconds": 3})
+            say(ctx, "[unk] [unk]")
+            wait_for("a follow-up to reach the companion", lambda: len(asked(companion)) == 3, timeout=5)
+            wait_for("the answer to the follow-up to be said", speaking, timeout=5, interval=0.05)
+            wait_for("a short answer to end", lambda: not speaking(), timeout=5)
+
+            # A new request ends what is being said, and nothing follows that.
+            companion.script(
+                {"reply": "A long story.", "listen": True, "spokenSeconds": 20},
+                {"reply": "Something else.", "delaySeconds": 2},
+            )
+            say(ctx, "mirror [unk] [unk] [unk]")
+            wait_for("the Mirror to speak", speaking, timeout=5, interval=0.05)
+            say(ctx, "mirror [unk] [unk]")
+            quiet_soon("a new request to stop the Mirror from speaking")
+            time.sleep(1)
+            light_is(ctx, "off", "Nothing follows an answer that was broken off", timeout=0.3)
+            on_glass(ctx, "Something else.", "the answer to the new request")
+
+            # Not to be heard any more, it goes on as if it had finished.
+            companion.script({"reply": "Another long story.", "listen": True, "spokenSeconds": 20})
+            say(ctx, "mirror [unk] [unk] [unk]")
+            wait_for("the Mirror to speak", speaking, timeout=5, interval=0.05)
+            ctx.api.expect("PUT", "/api/v1/sound", {"volume": 0})
+            quiet_soon("volume 0 to stop the Mirror from speaking")
+            light_is(ctx, "waiting", "Silenced, the Mirror listens", timeout=2)
+            light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
+            ctx.api.expect("PUT", "/api/v1/sound", {"volume": 2})
+
+            # A sound that is not there is not waited for.
+            companion.script({"reply": "Nobody says this.", "listen": True, "spokenSeconds": -1})
+            say(ctx, "mirror [unk] [unk] [unk]")
+            on_glass(ctx, "Nobody says this.", "an answer whose sound is missing")
+            light_is(ctx, "waiting", "Without the sound the Mirror listens all the same", timeout=2.5)
+
+            # Good night is said to its end before the Mirror goes dark, and going dark ends what is said.
+            companion.script({"reply": "Good night", "seconds": 2, "spokenSeconds": 6})
+            say(ctx, "mirror good night")
+            wait_for("good night to be said", speaking, timeout=5, interval=0.05)
+            time.sleep(4)
+            require(speaking() and not asleep(ctx), "Told good night, the Mirror went dark before it had said its answer")
+            wait_for("the Mirror to sleep once it had spoken", lambda: asleep(ctx), timeout=8)
+            say(ctx, "mirror wake up")
+            wait_for("the Mirror to wake", lambda: not asleep(ctx), timeout=10)
+            companion.script({"reply": "One more story.", "spokenSeconds": 20})
+            say(ctx, "mirror [unk] [unk] [unk]")
+            wait_for("the Mirror to speak", speaking, timeout=5, interval=0.05)
+            ctx.api.expect("POST", "/api/v1/automation/sleep", {})
+            quiet_soon("sleep to stop the Mirror from speaking")
+        finally:
+            ctx.api.expect("PUT", "/api/v1/sound", {
+                "speak": first["speak"], "volume": first["volume"], "night": first["night"],
+            })
+            ctx.set_automation(enabled=False)
 
 
 def check_voice_returns(ctx: Context) -> None:
@@ -4095,6 +4209,7 @@ EMULATOR_CHECKS: list[tuple[str, str, Callable[[Context], None], bool]] = [
     ("assistant-voice", "Said to the Mirror, what is no command of its own reaches the companion as sound", check_assistant_voice, False),
     ("assistant-light", "The edge shows the time to talk: a voice fills and holds it, dishes do nothing to it", check_assistant_light, False),
     ("assistant-greets", "Greeted, the Mirror shows where things stand; told good night, it answers and then goes dark", check_assistant_greets, False),
+    ("assistant-speaks", "Told to, the Mirror says its answers aloud, hears nothing meanwhile and listens afterwards", check_assistant_speaks, False),
     ("chime", "Switched on, the chime says whose turn it is, and never sounds while somebody speaks", check_chime, False),
     ("returns-to-front", "A screen that covers the dashboard does not stay in front", check_returns_to_front, False),
     ("wakes-display", "A display that Android put to sleep is woken again", check_wakes_display, False),

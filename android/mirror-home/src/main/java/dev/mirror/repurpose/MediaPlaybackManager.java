@@ -82,7 +82,12 @@ public final class MediaPlaybackManager implements Player.Listener, AnalyticsLis
 
     private static volatile MediaPlaybackManager instance;
 
+    /** How loud a cast stays while the Mirror speaks, of what it was. */
+    private static final float GIVEN_WAY = 0.2f;
+
     private final Context context;
+    private float presentationVolume = 1f;
+    private boolean givesWay;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AudioAttributes mediaAudioAttributes =
             new AudioAttributes.Builder()
@@ -243,9 +248,24 @@ public final class MediaPlaybackManager implements Player.Listener, AnalyticsLis
     public void setVolume(double volume) {
         runOnMain(() -> {
             if (mode == Mode.PRESENTATION) {
-                player.setVolume(clamp((float) volume, 0f, 1f));
+                presentationVolume = clamp((float) volume, 0f, 1f);
+                applyPresentationVolume();
             }
         });
+    }
+
+    /** A cast plays on softly while the Mirror speaks. */
+    void giveWay(boolean speaking) {
+        runOnMain(() -> {
+            givesWay = speaking;
+            if (mode == Mode.PRESENTATION) {
+                applyPresentationVolume();
+            }
+        });
+    }
+
+    private void applyPresentationVolume() {
+        player.setVolume(givesWay ? presentationVolume * GIVEN_WAY : presentationVolume);
     }
 
     public void setSpeed(double speed) {
@@ -402,7 +422,8 @@ public final class MediaPlaybackManager implements Player.Listener, AnalyticsLis
         player.setMediaSource(
                 source,
                 Math.max(0L, secondsToMillis(request.startSeconds)));
-        player.setVolume(clamp((float) request.volume, 0f, 1f));
+        presentationVolume = clamp((float) request.volume, 0f, 1f);
+        applyPresentationVolume();
         player.setPlaybackParameters(
                 new PlaybackParameters(clamp((float) request.speed, 0.25f, 4f)));
         player.prepare();
@@ -533,7 +554,7 @@ public final class MediaPlaybackManager implements Player.Listener, AnalyticsLis
             result.put(
                     "durationSeconds",
                     duration == C.TIME_UNSET ? JSONObject.NULL : duration / 1000.0);
-            result.put("volume", mode == Mode.PRESENTATION ? player.getVolume() : 0);
+            result.put("volume", mode == Mode.PRESENTATION ? presentationVolume : 0);
             result.put(
                     "speed",
                     mode == Mode.PRESENTATION ? player.getPlaybackParameters().speed : 1);

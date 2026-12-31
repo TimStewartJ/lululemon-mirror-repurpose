@@ -62,6 +62,17 @@ final class Ear {
         Arrays.fill(loudness, 0f);
     }
 
+    /**
+     * Puts the room's own quiet in the place of a sound that is not to be
+     * heard: neither a word nor the end of one, and no other room than before.
+     */
+    void hush(short[] sound, int count) {
+        double most = quiet(Arrays.copyOf(levels, Math.min(this.count, ROOM))) * Math.sqrt(3);
+        for (int index = 0; index < count; index++) {
+            sound[index] = (short) Math.round((Math.random() * 2 - 1) * most);
+        }
+    }
+
     /** Takes the next tenth of a second or so. */
     void hear(short[] sound, int samples) {
         double level = level(sound, 0, samples);

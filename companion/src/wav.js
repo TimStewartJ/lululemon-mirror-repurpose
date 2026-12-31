@@ -57,9 +57,10 @@ function isSilent(pcm) {
 /**
  * Builds a WAV file from samples; used by tests and scripts.
  *
- * @param {Int16Array} samples 16 kHz mono
+ * @param {Int16Array} samples Mono
+ * @param {number} [rate]
  */
-export function writeWav(samples) {
+export function writeWav(samples, rate = 16000) {
   const data = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
   const header = Buffer.alloc(44);
   header.write("RIFF", 0, "latin1");
@@ -68,8 +69,8 @@ export function writeWav(samples) {
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20);
   header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(16000, 24);
-  header.writeUInt32LE(32000, 28);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
   header.writeUInt16LE(2, 32);
   header.writeUInt16LE(16, 34);
   header.write("data", 36, "latin1");

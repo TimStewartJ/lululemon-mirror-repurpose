@@ -6,7 +6,8 @@ voice commands of its own. Anything else that is said after its wake phrase is s
 to the companion, which works out the words, lets a language model act on
 the mirror through the mirror's own control API, and sends back what the
 glass is to show: one short line, or a card, which is a headline with up to
-five rows under it. The mirror does not speak.
+five rows under it. With [a voice](#the-voice) installed, the mirror can also
+say it.
 
 A greeting such as "good morning" or "good night" is answered with a
 briefing: a card with the weather, what is due, what was missed and what is
@@ -50,7 +51,40 @@ This installs the Node packages, creates a Python environment in
 into it, and fetches the speech model. The first run downloads about 2 GB
 and fills about 3 GB of disk. It is safe to run again. `--no-gpu` leaves out the NVIDIA libraries, `--state
 DIR` uses another state folder, and `--model NAME` fetches another Whisper
-model.
+model. `--voice` also installs [the voice](#the-voice).
+
+### The voice
+
+A mirror can say its answers aloud. The companion makes the sound, with
+[Phonon](https://huggingface.co/gradium/phonon-31m-en), a small English voice
+that runs on the processor. It is optional:
+
+```bash
+bash deploy/install.sh --voice
+systemctl --user restart mirror-companion
+node src/cli.js health
+```
+
+This adds the package `ptts` to the Python environment and fetches the voice
+into `models/voice` in the state folder, about 75 MB. The last command then
+says **Voice Everly: ready**. (Give `--no-gpu` and `--state` as you did the
+first time.) On Intel and AMD processors it needs AVX2, which those since
+about 2015 have. Then switch on **Settings > Sound > Speak answers** in the
+mirror's controls, or ask the mirror to speak its answers.
+
+The voice stays loaded, on two threads. Without the package the companion
+works as before, and `health` says that no voice is installed. An answer is
+turned into words first (`src/spoken.js`), because the voice misreads dates,
+fractions and abbreviations. To hear it on the companion's machine:
+
+```bash
+node scripts/try-voice.mjs FOLDER "Rain is likely on Thu, Dec 31, high 54°."
+```
+
+writes a WAV file and prints the words and how soon the first sound was there.
+
+The package is under the MIT or Apache 2.0 licence and the model under Apache
+2.0, both by Gradium. Neither is part of this repository.
 
 ## Configure and pair
 
@@ -217,6 +251,8 @@ plain requests.
 | `endpoint` | Where a server of your own is; only with a `provider` that is not one of Pi's. |
 | `stt.model`, `stt.device` | The Whisper model, and `auto`, `cuda` or `cpu`. With `auto` the GPU is used if it works. |
 | `stt.python` | The Python that has the speech packages. Leave it empty for the one `install.sh` made. |
+| `speech.voice`, `speech.threads` | The voice, by its name in Gradium's [list of voices](https://huggingface.co/gradium/phonon-voices), and how many processor threads it may use. |
+| `speech.python` | The Python that has the voice package. Leave it empty for the one of speech-to-text. |
 | `proactive.greet`, `.reminders`, `.tend` | Switch each of the three things it does by itself. `greet` is the model's greeting; with `reminders` off there is no card for what was missed either. |
 | `proactive.morningBriefing` | Whether the first person of the morning gets the briefing. Switched off, the model greets in the morning as at any other hour, if `greet` is on. |
 | `proactive.tendMinutes` | How often it looks over the display. |
@@ -276,7 +312,7 @@ access.
 | `look` | Takes a picture of what the glass shows. |
 | `set_power` | Puts the display to sleep or wakes it. |
 | `set_brightness` | Sets how bright the display is when awake. |
-| `set_sound` | Reads or sets how loud the mirror is, mutes it, switches the chime, and limits the volume at night: "mute", "volume five", "be quiet after nine". |
+| `set_sound` | Reads or sets how loud the mirror is, mutes it, switches the chime and the spoken answers, and limits the volume at night: "mute", "volume five", "be quiet after nine", "speak your answers", "stop talking". |
 | `set_background` | Chooses a film, plain black, a colour or a gradient, or a photo of the mirror's library ("the next photo", "the second one"), and darkens what is behind the widgets so that they are easier to read. |
 | `set_character` | Chooses the character the mirror answers as, or none: "be the cat", "next character", "just the words". |
 | `set_answer_place` | Moves where on the glass the answers appear: "put your answers at the top", "further left", "a bit lower". |
@@ -537,7 +573,9 @@ another, the companion keeps:
   `GET /v1/activity` shows them.
 - `memory.txt`: what it was asked to remember, one line each. You can read
   and edit it.
-- `venv/` and `models/`: the Python environment and the speech model.
+- `venv/` and `models/`: the Python environment, the speech model and the voice.
+
+What the voice says is made on this machine too, and no sound of it is kept.
 
 The log goes to standard output, one JSON line per event, and holds what was
 heard and answered. The secret, the MCP key and the mirror's token are never
@@ -551,15 +589,16 @@ node --test
 ```
 
 runs the tests. They need no network, GPU, Python or sign-in: the
-mirror, the model and speech-to-text are replaced by stand-ins in
+mirror, the model, speech-to-text and the voice are replaced by stand-ins in
 `tests/fakes`. The model's stand-in is Pi's scripted provider, so the tests
 run Pi's own agent loop.
 
-Three scripts try the real parts:
+Four scripts try the real parts:
 
 ```bash
 node scripts/try-brain.mjs
 node scripts/try-stt.mjs FOLDER_WITH_WAV_FILES
+node scripts/try-voice.mjs FOLDER_FOR_WAV_FILES
 node scripts/fake-mirror.mjs
 ```
 
@@ -569,7 +608,8 @@ the answers that took one call to the model. It tries the
 model in the companion's config unless `--provider` and `--model` name
 another, and needs that provider's sign-in. `try-stt` runs the
 real speech-to-text worker on recordings and prints the transcripts and
-times. `fake-mirror` runs the fake mirror by itself, so that `pair`, `serve`
+times. `try-voice` has the real voice say some answers into WAV files.
+`fake-mirror` runs the fake mirror by itself, so that `pair`, `serve`
 and `say-wav` can be tried from end to end without a mirror.
 
 ## How it is put together
@@ -593,12 +633,15 @@ and `say-wav` can be tried from end to end without a mirror.
 | `src/mirror.js` | The client for the mirror's API. |
 | `src/name.js` | Finding the mirror's name at the start of what was said, misspelled or not. |
 | `src/stt.js`, `src/stt_worker.py` | Speech-to-text: the Python worker and what keeps it running. |
+| `src/tts.js`, `src/tts_worker.py` | The voice: the Python worker and what keeps it running. |
+| `src/spoken.js` | An answer as the words to say. |
 | `src/queue.js` | One agent run at a time, and one change by an agent on the network at a time with it. |
 | `src/config.js`, `src/log.js`, `src/memory.js`, `src/activity.js`, `src/recordings.js`, `src/health.js`, `src/time.js`, `src/wav.js`, `src/reply.js`, `src/clock.js` | One small job each, named by the file. |
 
 The wire formats between the mirror and the companion are in
 [The assistant](../docs/assistant.md#protocol). The routes are
-`POST /v1/utterance`, `POST /v1/ask`, `POST /v1/event`, `GET /v1/health` and
+`POST /v1/utterance`, `POST /v1/ask`, `GET /v1/speech/ID`, `POST /v1/event`,
+`GET /v1/health` and
 `GET /v1/activity`, which lists the latest exchanges. An answer always has
 `details`, the rows of a card, empty for one line, and may have `seconds`,
 how long the glass should show it. A shortcut is `POST /v1/ask` with

@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Installs what the companion needs on Linux: the Node packages, a Python
 # environment for speech-to-text under the state directory, and the speech
-# model. Safe to run again; it only adds what is missing.
+# model. Safe to run again; it only adds what is missing. With --voice it also
+# installs the voice in which a mirror speaks its answers.
 #
-#   deploy/install.sh [--state DIR] [--model NAME] [--no-gpu]
+#   deploy/install.sh [--state DIR] [--model NAME] [--no-gpu] [--voice]
 
 state="${MIRROR_COMPANION_STATE:-$HOME/.local/state/mirror-companion}"
 model="small.en"
 gpu=1
+voice=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --state) state="$2"; shift 2 ;;
     --model) model="$2"; shift 2 ;;
     --no-gpu) gpu=0; shift ;;
+    --voice) voice=1; shift ;;
     *)
-      echo "Unknown option $1. Usage: install.sh [--state DIR] [--model NAME] [--no-gpu]" >&2
+      echo "Unknown option $1. Usage: install.sh [--state DIR] [--model NAME] [--no-gpu] [--voice]" >&2
       exit 2
       ;;
   esac
@@ -69,5 +72,11 @@ from faster_whisper import download_model
 
 download_model(sys.argv[1], cache_dir=sys.argv[2])
 PY
+
+if [ "$voice" = 1 ]; then
+  echo "Installing the voice and fetching it into $state/models/voice, about 75 MB."
+  "$python" -m pip install --quiet -r "$here/deploy/requirements-voice.txt"
+  HF_HOME="$state/models/voice" "$python" "$here/src/tts_worker.py" Everly 2 </dev/null
+fi
 
 echo "Done. The speech-to-text Python is $python."
