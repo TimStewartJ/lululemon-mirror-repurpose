@@ -65,8 +65,6 @@ final class AssistantReply {
         java.util.List<GlassCaption.Row> details = ignored || reply.isEmpty()
                 ? java.util.Collections.<GlassCaption.Row>emptyList()
                 : GlassCaption.rows(body.optJSONArray("details"), false);
-        JSONObject sound = reply.isEmpty() ? null : body.optJSONObject("speech");
-        String speech = sound == null ? "" : sound.optString("id", "");
         double seconds = body.optDouble("seconds", 0);
         return new AssistantReply(
                 oneLine(body.optString("heard", "")),
@@ -78,7 +76,14 @@ final class AssistantReply {
                 acted.toString(),
                 details,
                 seconds >= 2 && seconds <= 30 ? Math.round(seconds * 1000) : 0L,
-                speech.matches("[A-Za-z0-9-]{1,64}") ? speech : "");
+                reply.isEmpty() ? "" : speech(body));
+    }
+
+    /** What the companion has some sound under; empty for none. */
+    static String speech(JSONObject body) {
+        JSONObject sound = body.optJSONObject("speech");
+        String id = sound == null ? "" : sound.optString("id", "");
+        return id.matches("[A-Za-z0-9-]{1,64}") ? id : "";
     }
 
     /** Whether the reply is a question, for whose answer people take longer. */

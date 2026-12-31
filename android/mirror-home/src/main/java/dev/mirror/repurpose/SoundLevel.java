@@ -5,7 +5,7 @@ import org.json.JSONObject;
 
 /**
  * How loud the Mirror may be, whether it chimes, and
- * whether it says its answers aloud: one volume for
+ * whether it says its answers aloud and in which voice: one volume for
  * everything it plays, from 0 for silence to 10, whether it is muted, and a
  * limit that holds at night. As stored, as the API has it, and as it works
  * out at a moment of the day; it knows nothing of Android.
@@ -17,7 +17,7 @@ import org.json.JSONObject;
 final class SoundLevel {
     static final int LOUDEST = 10;
     /** Quiet: a Mirror's speakers are loud in a room. */
-    static final SoundLevel FIRST = new SoundLevel(3, false, 0L, true, 22 * 60, 7 * 60, 1, false, false);
+    static final SoundLevel FIRST = new SoundLevel(3, false, 0L, true, 22 * 60, 7 * 60, 1, false, false, "");
 
     private static final int DAY_MINUTES = 24 * 60;
     /**
@@ -37,11 +37,13 @@ final class SoundLevel {
     final boolean chime;
     /** Whether the assistant's answers are said aloud. */
     final boolean speak;
+    /** The name of the companion's voice that says them; empty for the companion's own choice. */
+    final String voice;
 
     private SoundLevel(
             int volume, boolean muted, long setAt,
             boolean nightOn, int nightFrom, int nightUntil, int nightVolume, boolean chime,
-            boolean speak) {
+            boolean speak, String voice) {
         this.volume = volume;
         this.muted = muted;
         this.setAt = setAt;
@@ -51,6 +53,7 @@ final class SoundLevel {
         this.nightVolume = nightVolume;
         this.chime = chime;
         this.speak = speak;
+        this.voice = voice;
     }
 
     /** Reads what {@link #stored} wrote; what it usually is at first where that cannot be read. */
@@ -78,6 +81,7 @@ final class SoundLevel {
                 .put("muted", muted)
                 .put("chime", chime)
                 .put("speak", speak)
+                .put("voice", voice)
                 .put("night", new JSONObject()
                         .put("enabled", nightOn)
                         .put("from", time(nightFrom))
@@ -114,7 +118,8 @@ final class SoundLevel {
                 until,
                 level(night, "volume", nightVolume),
                 flag(body, "chime", chime),
-                flag(body, "speak", speak));
+                flag(body, "speak", speak),
+                name(body, "voice", voice));
     }
 
     /** One step up or down from what is heard now. Louder ends a mute, and is then as loud as it was before. */
@@ -125,7 +130,7 @@ final class SoundLevel {
         int next = Math.max(0, Math.min(LOUDEST, unmuted(now, minuteOfDay) + (muted ? 0 : by)));
         return new SoundLevel(
                 muted && next == 0 ? 1 : next, false, now, nightOn, nightFrom, nightUntil, nightVolume, chime,
-                speak);
+                speak, voice);
     }
 
     /** The volume that holds at a moment. */
@@ -174,6 +179,18 @@ final class SoundLevel {
             throw new IllegalArgumentException(name + " must be true or false");
         }
         return (Boolean) value;
+    }
+
+    /** Which voices there are is for the companion to say; here it only has to be a name that fits in a header. */
+    private static String name(JSONObject body, String name, String fallback) {
+        if (!body.has(name)) {
+            return fallback;
+        }
+        Object value = body.opt(name);
+        if (!(value instanceof String) || !((String) value).matches("([A-Za-z][A-Za-z '-]{0,38}[A-Za-z])?")) {
+            throw new IllegalArgumentException(name + " must be the name of a voice, or empty");
+        }
+        return (String) value;
     }
 
     private static int minutes(JSONObject night, String name) {

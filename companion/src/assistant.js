@@ -184,7 +184,7 @@ export function createAssistant({
    */
   function finish({
     id, source, started, ms, heard = "", reply = "", details = [], seconds, ignored = false, reason = "", acted = [], error,
-    addressed, named, closing, again = false, called = false, lastWord = false,
+    addressed, named, closing, voice, again = false, called = false, lastWord = false,
   }) {
     ms.total = clock.now() - started;
     // After an answer to something said aloud the mirror goes on listening.
@@ -198,6 +198,7 @@ export function createAssistant({
       askedAgain = again;
     }
     if (seconds !== undefined) answer.seconds = seconds;
+    if (voice) answer.voice = voice;
     if (error) answer.error = error;
     activity.add({ at: started, source, heard, reply, details, acted, ignored, reason, ms: ms.total, error });
     log("exchange", { id, source, heard, reply, details: details.length > 0 ? details : undefined, ignored, reason, acted, ms, error, addressed, named, closing });
@@ -374,11 +375,11 @@ export function createAssistant({
         // The card a tool made is the answer; whatever the model wrote beside it is not shown.
         const details = fitRows(turn.card.details);
         keepOpen();
-        return finish({ ...common, reply: headline(turn.card.reply, details), details, seconds: turn.card.seconds, acted });
+        return finish({ ...common, reply: headline(turn.card.reply, details), details, seconds: turn.card.seconds, acted, voice: turn.voice });
       }
       const reply = oneLine(withoutRepeat(text)) || (turn.changes > 0 ? "Done." : "I have no answer to that.");
       keepOpen();
-      return finish({ ...common, reply, acted, closing });
+      return finish({ ...common, reply, acted, closing, voice: turn.voice });
     });
   }
 

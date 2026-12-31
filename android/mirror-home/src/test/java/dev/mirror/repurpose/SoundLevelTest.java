@@ -33,6 +33,22 @@ public final class SoundLevelTest {
     }
 
     @Test
+    public void theVoiceIsKeptByItsName() throws Exception {
+        assertEquals("The companion's own at first", "", SoundLevel.FIRST.voice);
+        SoundLevel knight = with(SoundLevel.FIRST, "{\"voice\": \"Sir Bramwell\"}", NOON);
+        assertEquals("Sir Bramwell", SoundLevel.parse(knight.step(1, NOON, minute(NOON)).stored()).voice);
+        assertEquals("", with(knight, "{\"voice\": \"\"}", NOON).voice);
+        for (String refused : new String[]{"7", "null", "\"Eve\\nX-Other: 1\"", "\" \""}) {
+            try {
+                with(knight, "{\"voice\": " + refused + "}", NOON);
+                fail(refused + " passes for the name of a voice");
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage().startsWith("voice"));
+            }
+        }
+    }
+
+    @Test
     public void atNightTheLimitHolds() throws Exception {
         SoundLevel level = with(SoundLevel.FIRST, "{\"volume\": 6}", NOON);
 

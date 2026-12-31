@@ -3,18 +3,19 @@
 Stays running with the voice loaded. Reads one JSON object per line on
 standard input and writes one per line on standard output:
 
-  in:   {"id": "7", "text": "Good morning."}
+  in:   {"id": "7", "text": "Good morning.", "voice": "Everly"}
         {"stop": "7"}    nobody listens to 7 any more
   out:  {"id": "7", "pcm": "<base64 of mono 16-bit samples>"}   as they are made
         {"id": "7", "end": true, "firstMs": 31, "ms": 250}
   or:   {"id": "7", "error": "what went wrong"}
 
-Once at the start it writes {"event": "ready", "rate": 24000, ...}, or
+Once at the start it writes {"event": "ready", "rate": 24000, "voices": [...]}, or
 {"event": "fatal", "detail": ...} before it exits; with "missing": true when
 the package is not installed, which starting again would not change.
 
-Arguments: VOICE THREADS. With its input closed it ends once it is ready, which
-is how install.sh fetches the voice.
+Arguments: VOICE THREADS [OTHERS], the last with commas between the names. A
+voice of those that cannot be had is left out. With its input closed it ends
+once it is ready, which is how install.sh fetches the voices.
 """
 
 import base64
@@ -43,11 +44,11 @@ def samples(chunk):
     return (numpy.clip(sound, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
 
 
-def speak(model, voice, request, stopped):
+def speak(model, request, stopped):
     """Writes the sound of a text piece by piece, for as long as somebody listens."""
     began = time.monotonic()
     first = None
-    with model.stream(request["text"], voice=voice) as stream:
+    with model.stream(request["text"], voice=request["voice"]) as stream:
         for chunk in stream:
             if request["id"] in stopped:
                 break
@@ -69,6 +70,25 @@ def load(voice, threads):
     except Exception:
         del os.environ["HF_HUB_OFFLINE"]
         return warm(ptts, voice)
+
+
+def gather(model, names):
+    """Loads further voices, and fetches those that are not there yet; returns the names of those it has."""
+    had = []
+    for name in names:
+        for offline in (True, False):
+            if offline:
+                os.environ["HF_HUB_OFFLINE"] = "1"
+            else:
+                os.environ.pop("HF_HUB_OFFLINE", None)
+            try:
+                model.synth("Yes.", voice=name)
+                had.append(name)
+                break
+            except Exception as error:
+                if not offline:
+                    print("The voice %s is left out: %s" % (name, one_line(error)), file=sys.stderr, flush=True)
+    return had
 
 
 def warm(ptts, voice):
@@ -95,16 +115,18 @@ def listen(requests, stopped):
 
 def main():
     voice, threads = sys.argv[1], int(sys.argv[2])
+    others = [name for name in (sys.argv[3] if len(sys.argv) > 3 else "").split(",") if name and name != voice]
     started = time.monotonic()
     try:
         model = load(voice, threads)
+        voices = [voice] + gather(model, others)
     except ImportError as error:
         write({"event": "fatal", "missing": True, "detail": "No voice is installed (%s). deploy/install.sh --voice installs it." % one_line(error)})
         return 1
     except Exception as error:
         write({"event": "fatal", "detail": "The voice %s could not be loaded: %s" % (voice, one_line(error))})
         return 1
-    write({"event": "ready", "rate": model.sample_rate, "loadMs": round((time.monotonic() - started) * 1000)})
+    write({"event": "ready", "rate": model.sample_rate, "voices": voices, "loadMs": round((time.monotonic() - started) * 1000)})
 
     requests, stopped = queue.Queue(), set()
     threading.Thread(target=listen, args=(requests, stopped), daemon=True).start()
@@ -113,7 +135,7 @@ def main():
         if request is None:
             return 0
         try:
-            speak(model, voice, request, stopped)
+            speak(model, request, stopped)
         except Exception as error:
             write({"id": request.get("id"), "error": one_line(error)})
         stopped.discard(request.get("id"))

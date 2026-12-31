@@ -74,6 +74,7 @@ POST /api/v1/automation/wake
 GET  /api/v1/sound
 PUT  /api/v1/sound
 POST /api/v1/sound/chime
+POST /api/v1/sound/voice
 GET  /api/v1/voice
 PUT  /api/v1/voice
 PUT  /api/v1/voice/model
@@ -346,15 +347,19 @@ One volume holds for all that the Mirror plays. `GET /api/v1/sound`, and
 | `volume`, `muted` | The volume that was set, 0 to 10, and whether sound is off for now. |
 | `chime`, `chimes` | Whether two notes say that it is somebody's turn to speak, and how often they have sounded since Mirror Home started. |
 | `speak` | Whether the assistant's answers are also said aloud; see [Spoken answers](assistant.md#spoken-answers). |
+| `voice` | The name of the voice that says them, or empty for the companion's own. `assistant.speech` in `status` has its name in `voice` and those to choose from in `voices`. |
 | `night` | `enabled`, `from`, `until` (`HH:MM`, local time) and `volume`: the most that is played in those hours. |
 | `inForce`, `nightLimitHolds` | The volume that holds now, and whether the night's limit is what made it so. A volume set during the night holds until the next one. |
 | `system` | Android's own media volume: its `step` of `steps`. |
 
-`PUT /api/v1/sound` takes `volume`, `muted`, `chime`, `speak`, and any part of
+`PUT /api/v1/sound` takes `volume`, `muted`, `chime`, `speak`, `voice`, and any part of
 `night`, and answers with the same report. Setting a volume ends a mute unless `muted`
 says otherwise. An invalid request answers `400` and changes nothing.
 `POST /api/v1/sound/chime` plays the chime, switched on or not, and answers
 `{"played": true}`, or `false` when the volume in force is 0.
+`POST /api/v1/sound/voice` has the chosen voice say who it is, whether or not
+answers are spoken, and answers the same, with the reason in `detail` if it
+cannot be heard.
 
 `POST /api/v1/media/volume` and an FCast sender's volume are the player's
 own, from 0 to 1, within this one.

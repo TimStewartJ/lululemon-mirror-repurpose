@@ -135,7 +135,7 @@ runs, use it over the network.
 | `set_background` | A film, a photo, a colour or a gradient behind the widgets, and how far it is darkened. |
 | `arrange_widgets` | Shows, hides, moves and resizes widgets. |
 | `set_power`, `set_brightness` | Dark or awake, and how bright. |
-| `set_sound` | How loud everything the Mirror plays is, from 0 to 10, muted or not, the chime, whether the assistant says its answers aloud, and the lower limit at night. Called with nothing, it reads them. |
+| `set_sound` | How loud everything the Mirror plays is, from 0 to 10, muted or not, the chime, whether the assistant says its answers aloud and in which voice, and the lower limit at night. Called with nothing, it reads them. |
 | `set_display_rules` | The hours the display is lit, and whether it goes dark when nobody is there. |
 | `set_clock`, `set_weather`, `set_film_schedule`, `set_text_color`, `set_name` | The settings an owner can also [ask the Mirror for](assistant.md#settings-you-can-ask-for). |
 | `set_character`, `set_answer_place` | Which character the assistant answers as, and where on the glass. |

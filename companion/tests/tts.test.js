@@ -25,7 +25,8 @@ if (behaviour === "missing") {
   process.exit(1);
 }
 if (behaviour === "crash-first" && firstStart) process.exit(3);
-write({ event: "ready", rate: 24000, loadMs: 5 });
+const voices = process.argv[4].split(",").filter((name) => name !== "Hugh");
+write({ event: "ready", rate: 24000, voices, loadMs: 5 });
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   fs.appendFileSync(path.join(folder, "asked"), line + "\\n");
   const { id, text } = JSON.parse(line);
@@ -64,7 +65,8 @@ async function all(heard) {
 
 test("a text is heard in the pieces it is made in, once", async (t) => {
   const { tts } = await startTts(t);
-  assert.deepEqual(tts.health(), { ready: true, voice: "ok", detail: "" });
+  const { voices, ...health } = tts.health();
+  assert.deepEqual(health, { ready: true, voice: "ok", detail: "" });
   const id = tts.say("one two three");
   assert.match(id, /^[A-Za-z0-9-]{1,64}$/);
   assert.equal(tts.listen("another"), null);
@@ -73,6 +75,17 @@ test("a text is heard in the pieces it is made in, once", async (t) => {
   assert.equal(tts.listen(id), null, "it is fetched once");
   assert.deepEqual(await all(heard), ["one", "two", "three"]);
   assert.equal(tts.listen(id), null);
+});
+
+test("a text is said in the voice that is asked for, or else in the companion's own", async (t) => {
+  const { tts, read } = await startTts(t);
+  const names = tts.health().voices.map(({ name }) => name);
+  assert.equal(names[0], "ok", "the config's own comes first, though it is not one of ours");
+  assert.ok(names.includes("Sir Bramwell"));
+  assert.ok(!names.includes("Hugh"), "one that could not be loaded is not offered");
+  for (const wanted of ["Sir Bramwell", "Hugh", "nobody", undefined]) await all(tts.listen(tts.say("one", wanted)));
+  const asked = read("asked").trim().split("\n").map((line) => JSON.parse(line)).filter(({ text }) => text);
+  assert.deepEqual(asked.map(({ voice }) => voice), ["Sir Bramwell", "ok", "ok", "ok"]);
 });
 
 test("the first piece is there before the last is made, and hanging up stops the rest", async (t) => {
@@ -189,5 +202,29 @@ test("nothing is said for a mirror that did not ask, for talk, or without a voic
   assert.deepEqual([status, body.reply, body.speech], [200, "Yes.", undefined]);
   const health = (await call("GET", "/v1/health")).body;
   assert.equal(health.ok, true, "the voice is optional");
-  assert.deepEqual(health.speech, { ready: false, voice: "Everly", detail: "No voice is installed." });
+  assert.deepEqual(health.speech, { ready: false, voice: "Everly", voices: [], detail: "No voice is installed." });
+});
+
+test("an answer is said in the mirror's voice, and one that tells of another voice in that", async (t) => {
+  const { call, tts, mirror } = await startCompanion(t, [
+    { text: "Yes." },
+    { calls: [{ tool: "set_sound", args: { voice: "bramwell" } }], text: "At your service." },
+  ]);
+  mirror.state.sound.speak = true;
+  const headers = { ...WANTED, "X-Mirror-Voice": "Preston" };
+  await call("POST", "/v1/ask", { body: JSON.stringify({ text: "are you there?" }), headers });
+  const { body } = await call("POST", "/v1/ask", { body: JSON.stringify({ text: "sound like a knight" }), headers });
+  assert.equal(mirror.state.sound.voice, "Sir Bramwell");
+  assert.deepEqual(tts.voices, ["Preston", "Sir Bramwell"]);
+  assert.equal(body.voice, undefined, "that is between the companion's own parts");
+});
+
+test("a voice can be heard before it is chosen", async (t) => {
+  const { call, tts } = await startCompanion(t, []);
+  const hear = (voice) => call("POST", "/v1/speech", { body: JSON.stringify({ voice }), headers: { "Content-Type": "application/json" } });
+  assert.deepEqual((await hear("Preston")).body, { voice: "Preston", speech: { id: "speech-1" } });
+  assert.match(tts.said[0], /I'm Preston/);
+  assert.equal((await hear("")).body.voice, "Everly");
+  tts.ready = false;
+  assert.equal((await hear("Preston")).status, 503);
 });

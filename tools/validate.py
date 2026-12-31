@@ -3314,7 +3314,19 @@ def check_assistant_speaks(ctx: Context) -> None:
             )
             light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
 
-            changed = ctx.api.expect("PUT", "/api/v1/sound", {"speak": True, "volume": 2, "night": {"enabled": False}})
+            # A voice can be chosen and heard before answers are spoken.
+            ctx.api.expect("PUT", "/api/v1/sound", {"voice": "Sir Bramwell", "volume": 2, "night": {"enabled": False}})
+            played = ctx.api.expect("POST", "/api/v1/sound/voice", {})
+            require(played["played"] is True, f"The chosen voice is not heard: {describe(played)}")
+            require(
+                json.loads(companion.sent("/v1/speech")[-1]["body"]) == {"voice": "Sir Bramwell"},
+                "The Mirror let another voice be heard than the one chosen",
+            )
+            wait_for("the voice to be heard", speaking, timeout=5, interval=0.05)
+            wait_for("the voice to end", lambda: not speaking(), timeout=5)
+            require(ctx.api.call("PUT", "/api/v1/sound", {"voice": "a\nb"}).status == 400, "What is no name passes for a voice")
+
+            changed = ctx.api.expect("PUT", "/api/v1/sound", {"speak": True})
             require(changed["speak"] is True, f"Speaking the answers was not switched on: {describe(changed)}")
             companion.script({"reply": "This is said aloud.", "listen": True, "spokenSeconds": 7})
             say(ctx, "mirror [unk] [unk] [unk]")
@@ -3323,7 +3335,9 @@ def check_assistant_speaks(ctx: Context) -> None:
             on_glass(ctx, "This is said aloud.", "the answer, while it is said", timeout=2)
             light_is(ctx, "off", "While the Mirror speaks the light says to wait", timeout=0.5)
             ctx.screenshot("speaks-no-meter-yet")
-            require(asked(companion)[-1]["headers"].get("x-mirror-speech") == "pcm", "The Mirror did not say that it speaks")
+            wanted = asked(companion)[-1]["headers"]
+            require(wanted.get("x-mirror-speech") == "pcm", "The Mirror did not say that it speaks")
+            require(wanted.get("x-mirror-voice") == "Sir Bramwell", "The Mirror did not say in which voice it speaks")
             # What the microphones hear meanwhile is the Mirror, whatever it sounds like.
             hear(ctx, "mirror-go-to-sleep.wav")
             while speaking():
@@ -3389,7 +3403,7 @@ def check_assistant_speaks(ctx: Context) -> None:
             quiet_soon("sleep to stop the Mirror from speaking")
         finally:
             ctx.api.expect("PUT", "/api/v1/sound", {
-                "speak": first["speak"], "volume": first["volume"], "night": first["night"],
+                "speak": first["speak"], "voice": first["voice"], "volume": first["volume"], "night": first["night"],
             })
             ctx.set_automation(enabled=False)
 

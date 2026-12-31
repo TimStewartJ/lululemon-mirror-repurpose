@@ -23,6 +23,7 @@ import { serve } from "../src/serve.js";
 import { localIso } from "../src/time.js";
 import { startFakeMirror } from "../tests/fakes/mirror.js";
 import { fakeStt, speech } from "../tests/fakes/stt.js";
+import { fakeTts } from "../tests/fakes/tts.js";
 
 const { values: options } = parseArgs({
   options: {
@@ -78,7 +79,7 @@ const log = createLog({
   secrets: [SECRET, mirror.token],
 });
 const clock = { now: () => Date.now(), setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (handle) => clearTimeout(handle) };
-const running = await serve(config, { log, clock, stt: fakeStt(clock) });
+const running = await serve(config, { log, clock, stt: fakeStt(clock), tts: fakeTts() });
 const base = `http://127.0.0.1:${running.port}`;
 const headers = { Authorization: `Bearer ${SECRET}` };
 
@@ -374,6 +375,16 @@ const steps = [
     words: "Mirror, stop talking.",
     check: () => (!mirror.state.sound.speak && mirror.state.sound.volume > 0 && !mirror.state.sound.muted ? "" : `the sound is ${JSON.stringify(mirror.state.sound)}`),
   },
+  ...[
+    ["use Preston's voice.", ["Preston"]],
+    ["can you use a man's voice?", ["Preston", "Miles", "Hugh"]],
+    ["talk with a British accent.", ["Bryony", "Imogen", "Hugh", "Sir Bramwell"]],
+    ["talk like a knight.", ["Sir Bramwell"]],
+  ].map(([words, fitting]) => ({
+    group: "sound",
+    words: `Mirror, ${words}`,
+    check: () => (fitting.includes(mirror.state.sound.voice) ? "" : `the voice is "${mirror.state.sound.voice}"`),
+  })),
   {
     group: "sound",
     words: "Mirror, be completely silent from nine in the evening.",

@@ -60,7 +60,7 @@ class AssistingMirror(SpeakingMirror):
         self.mascot = "wisp" if "mascot-from-the-start" in self.faults else "none"
         self.place = {"height": "top" if "placed-from-the-start" in self.faults else "bottom", "side": "center"}
         self.sound = {
-            "volume": 3, "muted": False, "chime": False, "speak": "speaks-from-the-start" in self.faults,
+            "volume": 3, "muted": False, "chime": False, "speak": "speaks-from-the-start" in self.faults, "voice": "",
             "night": {"enabled": True, "from": "22:00", "until": "07:00", "volume": 1},
         }
         # Until when an answer is being said, and what follows it: "listen", "sleep" or nothing.
@@ -82,6 +82,7 @@ class AssistingMirror(SpeakingMirror):
             (self.sound["speak"] and self.sound["volume"] > 0) or "always-asks-for-a-voice" in self.faults
         ):
             sent["X-Mirror-Speech"] = "pcm"
+            sent["X-Mirror-Voice"] = "Everly" if "keeps-its-voice" in self.faults else self.sound["voice"]
         if "forgets-its-key" in self.faults:
             del sent["Authorization"]
         connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=10)
@@ -328,6 +329,11 @@ class AssistingMirror(SpeakingMirror):
             return self.screenshot(parse_qs(urlsplit(path).query))
         if route == ("GET", "/api/v1/sound"):
             return Reply(200, dict(self.sound), {})
+        if route == ("POST", "/api/v1/sound/voice"):
+            answer, failure = self.send("POST", "/v1/speech", json.dumps({"voice": self.sound["voice"]}))
+            return Reply(200, {"played": self.say_aloud(answer, None), "detail": failure}, {})
+        if route == ("PUT", "/api/v1/sound") and "\n" in body.get("voice", ""):
+            return Reply(400, {"error": "voice must be the name of a voice, or empty"}, {})
         if route == ("PUT", "/api/v1/sound"):
             self.sound.update(body)
             if self.sound["volume"] == 0 and self.saying and "speaks-at-volume-0" not in self.faults:
@@ -703,6 +709,7 @@ class AssistantVerdictTest(unittest.TestCase):
         check = validate.check_assistant_speaks
         self.fails(check, "speaks-from-the-start", "speaks its answers before anyone asked for that")
         self.fails(check, "always-asks-for-a-voice", "at once")
+        self.fails(check, "keeps-its-voice", "in which voice it speaks")
         self.fails(check, "lit-while-it-speaks", "While the Mirror speaks the light says to wait")
         self.fails(check, "hears-itself", "7 seconds of speech took")
         self.fails(check, "deaf-after-speaking", "Having spoken, the Mirror listens")

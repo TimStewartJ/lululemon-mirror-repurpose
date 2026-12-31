@@ -1772,6 +1772,26 @@
               : speech.ready === false ? 'The companion cannot speak now. ' + (speech.detail || '') : '';
     byId('sound-speak-status').textContent = text;
     byId('sound-speak-status').hidden = !text;
+
+    /* The companion says which voices there are; an older one, or an older Mirror Home, offers no choice. */
+    var voices = speech.voices || [];
+    var named = function (name) { return voices.filter(function (each) { return each.name === name; })[0]; };
+    var chosen = sound && typeof sound.voice === 'string' ? named(sound.voice) || named(speech.voice) : null;
+    var select = byId('sound-voice');
+    if (document.activeElement !== select) {
+      select.textContent = '';
+      voices.forEach(function (each) {
+        var option = document.createElement('option');
+        option.value = each.name;
+        option.textContent = each.name;
+        select.appendChild(option);
+      });
+      select.value = chosen ? chosen.name : '';
+      select.disabled = !chosen;
+    }
+    byId('sound-voice-about').textContent = chosen ? chosen.description
+      : 'The companion has to be connected and have a voice.';
+    byId('sound-voice-play').disabled = !chosen || sound.inForce === 0;
   }
 
   function changeSound(change, message) {
@@ -3350,6 +3370,17 @@
   });
   byId('sound-speak').addEventListener('change', function () {
     changeSound({ speak: byId('sound-speak').checked }, 'sound-message');
+  });
+  byId('sound-voice').addEventListener('change', function () {
+    var select = byId('sound-voice');
+    select.blur();
+    changeSound({ voice: select.value }, 'sound-message');
+  });
+  byId('sound-voice-play').addEventListener('click', function () {
+    setMessage('sound-message', '');
+    request('/api/v1/sound/voice', json('POST', {})).then(function (answer) {
+      if (!answer.played) setMessage('sound-message', answer.detail + '.', true);
+    }).catch(function (error) { setMessage('sound-message', error.message, true); });
   });
   byId('sound-play').addEventListener('click', function () {
     setMessage('sound-message', '');

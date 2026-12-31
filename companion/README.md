@@ -6,7 +6,7 @@ voice commands of its own. Anything else that is said after its wake phrase is s
 to the companion, which works out the words, lets a language model act on
 the mirror through the mirror's own control API, and sends back what the
 glass is to show: one short line, or a card, which is a headline with up to
-five rows under it. With [a voice](#the-voice) installed, the mirror can also
+five rows under it. With [a voice](#the-voices) installed, the mirror can also
 say it.
 
 A greeting such as "good morning" or "good night" is answered with a
@@ -51,13 +51,13 @@ This installs the Node packages, creates a Python environment in
 into it, and fetches the speech model. The first run downloads about 2 GB
 and fills about 3 GB of disk. It is safe to run again. `--no-gpu` leaves out the NVIDIA libraries, `--state
 DIR` uses another state folder, and `--model NAME` fetches another Whisper
-model. `--voice` also installs [the voice](#the-voice).
+model. `--voice` also installs [the voice](#the-voices).
 
-### The voice
+### The voices
 
 A mirror can say its answers aloud. The companion makes the sound, with
-[Phonon](https://huggingface.co/gradium/phonon-31m-en), a small English voice
-that runs on the processor. It is optional:
+[Phonon](https://huggingface.co/gradium/phonon-31m-en), a small English model
+that runs on the processor and has many voices. It is optional:
 
 ```bash
 bash deploy/install.sh --voice
@@ -65,12 +65,18 @@ systemctl --user restart mirror-companion
 node src/cli.js health
 ```
 
-This adds the package `ptts` to the Python environment and fetches the voice
+This adds the package `ptts` to the Python environment and fetches the voices
 into `models/voice` in the state folder, about 75 MB. The last command then
 says **Voice Everly: ready**. (Give `--no-gpu` and `--state` as you did the
 first time.) On Intel and AMD processors it needs AVX2, which those since
 about 2015 have. Then switch on **Settings > Sound > Speak answers** in the
 mirror's controls, or ask the mirror to speak its answers.
+
+The mirror offers eight voices, listed in `src/voices.js`, and its owner
+chooses one under **Settings > Sound > Voice** or by asking. Those that are
+not on the disk yet are fetched when the companion starts. `speech.voice` in
+the config is the one for a mirror whose owner chose none; another of
+Gradium's voices named there is offered as well.
 
 The voice stays loaded, on two threads. Without the package the companion
 works as before, and `health` says that no voice is installed. An answer is
@@ -251,7 +257,7 @@ plain requests.
 | `endpoint` | Where a server of your own is; only with a `provider` that is not one of Pi's. |
 | `stt.model`, `stt.device` | The Whisper model, and `auto`, `cuda` or `cpu`. With `auto` the GPU is used if it works. |
 | `stt.python` | The Python that has the speech packages. Leave it empty for the one `install.sh` made. |
-| `speech.voice`, `speech.threads` | The voice, by its name in Gradium's [list of voices](https://huggingface.co/gradium/phonon-voices), and how many processor threads it may use. |
+| `speech.voice`, `speech.threads` | The voice until somebody chooses one on the mirror, by its name in Gradium's [list of voices](https://huggingface.co/gradium/phonon-voices), and how many processor threads it may use. |
 | `speech.python` | The Python that has the voice package. Leave it empty for the one of speech-to-text. |
 | `proactive.greet`, `.reminders`, `.tend` | Switch each of the three things it does by itself. `greet` is the model's greeting; with `reminders` off there is no card for what was missed either. |
 | `proactive.morningBriefing` | Whether the first person of the morning gets the briefing. Switched off, the model greets in the morning as at any other hour, if `greet` is on. |
@@ -312,7 +318,7 @@ access.
 | `look` | Takes a picture of what the glass shows. |
 | `set_power` | Puts the display to sleep or wakes it. |
 | `set_brightness` | Sets how bright the display is when awake. |
-| `set_sound` | Reads or sets how loud the mirror is, mutes it, switches the chime and the spoken answers, and limits the volume at night: "mute", "volume five", "be quiet after nine", "speak your answers", "stop talking". |
+| `set_sound` | Reads or sets how loud the mirror is, mutes it, switches the chime and the spoken answers, chooses the voice, and limits the volume at night: "mute", "volume five", "be quiet after nine", "speak your answers", "stop talking", "use a man's voice". |
 | `set_background` | Chooses a film, plain black, a colour or a gradient, or a photo of the mirror's library ("the next photo", "the second one"), and darkens what is behind the widgets so that they are easier to read. |
 | `set_character` | Chooses the character the mirror answers as, or none: "be the cat", "next character", "just the words". |
 | `set_answer_place` | Moves where on the glass the answers appear: "put your answers at the top", "further left", "a bit lower". |
@@ -640,7 +646,7 @@ and `say-wav` can be tried from end to end without a mirror.
 
 The wire formats between the mirror and the companion are in
 [The assistant](../docs/assistant.md#protocol). The routes are
-`POST /v1/utterance`, `POST /v1/ask`, `GET /v1/speech/ID`, `POST /v1/event`,
+`POST /v1/utterance`, `POST /v1/ask`, `POST /v1/speech`, `GET /v1/speech/ID`, `POST /v1/event`,
 `GET /v1/health` and
 `GET /v1/activity`, which lists the latest exchanges. An answer always has
 `details`, the rows of a card, empty for one line, and may have `seconds`,

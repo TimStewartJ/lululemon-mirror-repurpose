@@ -398,6 +398,11 @@ public final class ControlServer extends NanoHTTPD {
             if (Method.POST.equals(session.getMethod()) && "/api/v1/sound/chime".equals(uri)) {
                 return response(Response.Status.OK, new JSONObject().put("played", voice.chime()));
             }
+            if (Method.POST.equals(session.getMethod()) && "/api/v1/sound/voice".equals(uri)) {
+                String silent = assistant.hearVoice();
+                return response(Response.Status.OK, new JSONObject()
+                        .put("played", silent.isEmpty()).put("detail", silent));
+            }
             if (Method.GET.equals(session.getMethod()) && "/api/v1/assistant".equals(uri)) {
                 return response(Response.Status.OK, assistant.snapshot());
             }

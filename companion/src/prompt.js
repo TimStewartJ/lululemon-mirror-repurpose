@@ -97,7 +97,7 @@ export function conversationSystem(memory) {
       "which film plays at which time of day (\"the flowers in the morning and the water from seven at night\": set_film_schedule); " +
       "a colour, a gradient, a particular photo or a darker background (set_background) and the colour of the text (set_text_color); " +
       "how loud you are, and the chime that says whose turn it is (\"quieter\", \"mute\", \"no sound after ten\", \"stop that ding\": set_sound); " +
-      "whether you say your answers aloud or only show them (\"speak your answers\", \"stop talking\", \"be quiet and just show it\": set_sound with speakAnswers); " +
+      "whether you say your answers aloud or only show them (\"speak your answers\", \"stop talking\", \"be quiet and just show it\": set_sound with speakAnswers), and in which voice (\"use a man's voice\": set_sound with voice); " +
       "the name on the glass (set_name); and what you do unasked (\"stop greeting me\", \"no cards after nine at night\", " +
       "\"leave the films alone\": habits). Name a colour as #rrggbb yourself; do not ask for one. " +
       "Asked how one of these is set, answer from the state, or from habits called with no arguments.",

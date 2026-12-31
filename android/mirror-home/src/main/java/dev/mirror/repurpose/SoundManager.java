@@ -74,8 +74,13 @@ public final class SoundManager {
      * @throws IllegalArgumentException with the reason, if one of them cannot be
      */
     public synchronized JSONObject update(JSONObject body) throws JSONException {
+        boolean spoke = configStore.getSoundLevel().speak;
         configStore.setSoundLevel(configStore.getSoundLevel().with(body, System.currentTimeMillis()));
         apply();
+        // Only when it is switched off: a voice can be tried although answers are not spoken.
+        if (spoke && !configStore.getSoundLevel().speak) {
+            silence();
+        }
         return snapshot();
     }
 
@@ -101,6 +106,11 @@ public final class SoundManager {
         return configStore.getSoundLevel().speak && inForce() > 0;
     }
 
+    /** The name of the voice that was chosen for them; empty for the companion's own. */
+    synchronized String voice() {
+        return configStore.getSoundLevel().voice;
+    }
+
     public synchronized JSONObject snapshot() throws JSONException {
         long now = System.currentTimeMillis();
         SoundLevel level = configStore.getSoundLevel();
@@ -123,9 +133,13 @@ public final class SoundManager {
         } catch (RuntimeException refused) {
             Log.w(TAG, "Android did not take the volume", refused);
         }
-        if (!speaks()) {
-            handler.post(() -> AssistantManager.getInstance(context).silence());
+        if (inForce() == 0) {
+            silence();
         }
+    }
+
+    private void silence() {
+        handler.post(() -> AssistantManager.getInstance(context).silence());
     }
 
     /**

@@ -34,7 +34,8 @@
   off until switched on under **Settings > Sound** or by asking, "speak your
   answers", and needs `deploy/install.sh --voice` once on the companion. The
   answer is on the glass as soon as before, and the Mirror listens again when
-  it has finished speaking.
+  it has finished speaking. There are eight voices to choose from under
+  **Settings > Sound > Voice** or by asking, "use a man's voice".
 - The assistant and agents that use the Mirror can set the volume, mute it
   and switch the chime with `set_sound`.
 - The speakers are proven on the project's own unit running Silvering.
