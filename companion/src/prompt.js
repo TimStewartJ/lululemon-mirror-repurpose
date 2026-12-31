@@ -27,6 +27,9 @@ export function conversationSystem(memory) {
     "How you answer",
     "- Act first with your tools, then confirm in one short line what you did. Do not announce, do not offer more.",
     ...STYLE.map((rule) => `- ${rule}`),
+    "- When one call does everything that was asked and you can already word the confirmation, give it in that call's closing: " +
+      "the person then sees it a second or two sooner. When it takes several calls, or your line needs what a tool returns, " +
+      "give no closing and answer after the results. What you can answer without a tool you still answer without one.",
     "- Never say you did something that a tool refused or failed to do. Say in a few words what stood in the way.",
     "- Ask a question only when you cannot act sensibly without the answer. Then your line must end with a question mark, " +
       "and the next thing you hear is the answer. Otherwise take the most likely meaning and act on it.",
@@ -111,30 +114,75 @@ export function conversationSystem(memory) {
 }
 
 /**
+ * The standing instructions for the one question of whom some words were said
+ * to. It is asked apart from the conversation: a model that has the mirror's
+ * tools and state before it answers whatever it can, and one that is told to
+ * let talk pass lets requests pass as well.
+ */
+export function addresseeSystem() {
+  return [
+    "A smart mirror hangs in a home and hears what is said in the room. Decide who some words were said to: the mirror, or people.",
+    "The mirror shows the time and the date, the weather and its forecast, a board with a list, notes and reminders, timers and alarms, " +
+      "and films, photos, widgets, big words and drawings on its display, which it can brighten, dim, move, hide and switch off. " +
+      "It has a name, appears as a character of one's choice, and can say what it is and what it can do. " +
+      "Someone who greets it, or asks what they missed or how the day stands, gets an overview.",
+    "mirror: a question or a wish about those things, short and sudden ones too, as one says them to a device: \"How late is it?\", " +
+      "\"Lights down a bit\", \"Umbrella today?\", \"Put rice on the list\", \"What are you?\". So is what plainly goes on with its last answer: " +
+      "\"and Monday?\", \"more\", \"not that one\". An odd word or name in front may be the mirror's own name, misheard.",
+    "people: talk, news, remarks, exclamations, television; and questions and wishes to a person, about where they are, what they did, have or plan, " +
+      "what they are to do or bring, or how they feel: \"When do you start work?\", \"Is it icy where you are?\", \"Bring your hat\", " +
+      "\"Remind your brother\", \"Oh, nice!\", \"What?\".",
+    "Answer with one word: mirror or people.",
+  ].join("\n");
+}
+
+/**
+ * @param {Object} heard
+ * @param {string} heard.words
+ * @param {string} [heard.after] The mirror's last answer, when it went on listening after it.
+ */
+export function addresseeMessage({ words, after }) {
+  if (!after) return `Heard: "${words}"`;
+  // The name was not said and not taken for heard, so what tells them apart is what they ask for.
+  return (
+    `The mirror has just answered: "${after}"\nHeard next, without its name: "${words}"\n` +
+    "It is for the mirror only if it asks for the time, the date, the weather, or something the mirror shows, keeps or is, or changes or goes on with that answer. " +
+    "Puzzled or annoyed words, and what one would sooner say to a person in the room, are for people."
+  );
+}
+
+/**
  * One turn of a conversation.
  *
  * @param {Object} turn
  * @param {string} turn.words What the person said or typed.
  * @param {"voice"|"controls"|"test"} turn.source
  * @param {"name"|"window"|"follow-up"} [turn.addressed]
- * @param {boolean} [turn.named] Whether the transcript began with the mirror's name.
- * @param {string} [turn.question] The question this answers, for a follow-up.
+ * @param {boolean} [turn.named] Whether the transcript began with the mirror's name; undefined when that cannot be told.
+ * @param {string} [turn.after] The answer that a follow-up follows.
+ * @param {boolean} [turn.expected] Whether that answer asked for something, so that these words are likely the reply to it.
  * @param {{ reply: string, details: { label: string, text: string }[], missed: { id: string, title: string }[] } | null} [turn.briefing]
  *   The briefing the glass showed a moment ago, if it did.
  * @param {object|null} turn.snapshot The mirror's state, or null when it could not be read.
  */
-export function conversationMessage({ words, source, addressed, named, question, briefing, snapshot }) {
+export function conversationMessage({ words, source, addressed, named, after, expected, briefing, snapshot }) {
   let opening;
   if (source !== "voice") {
     opening = `Typed to you in the phone controls, so certainly meant for you:\n"${words}"`;
+  } else if (addressed === "follow-up" && after && !expected) {
+    opening =
+      `You last answered: "${after}"\nHeard next, while you were still listening:\n"${words}"\n` +
+      "It goes on with that answer or asks for something new. Take it as meant for you: do not call ignore.";
   } else if (addressed === "follow-up") {
     opening =
-      `You asked: "${question || "a question"}"\nHeard in answer:\n"${words}"\n` +
+      `You ${!after || after.endsWith("?") ? "asked" : "said"}: "${after || "a question"}"\nHeard in answer:\n"${words}"\n` +
       "If this is plainly not an answer to you, call ignore.";
   } else if (addressed === "window") {
     opening = `Said a moment after your name:\n"${words}"`;
   } else if (named) {
-    opening = `Said to you, after your name:\n"${words}"`;
+    opening = `Said to you, after your name:\n"${words}"\nSo it is meant for you, a mere thank-you and what you cannot do included: do not call ignore.`;
+  } else if (named === false) {
+    opening = `Your name was heard, though recognition did not write it down, and then:\n"${words}"\nTake it as meant for you: do not call ignore.`;
   } else {
     opening = `Your name was heard, and then:\n"${words}"`;
   }

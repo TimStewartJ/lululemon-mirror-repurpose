@@ -38,6 +38,8 @@ public final class VoiceManager {
     static final String KIND_LISTENING = "listening";
     static final String KIND_COMMAND = "command";
     static final String KIND_NOT_UNDERSTOOD = "not-understood";
+    /** The Mirror has stopped listening: what says that it listens leaves, an answer stays. */
+    static final String KIND_RESTING = "resting";
 
     private static final String TAG = "VoiceManager";
     private static final long CHECK_INTERVAL_MS = 10_000L;
@@ -51,6 +53,9 @@ public final class VoiceManager {
     private static final int MAX_RECENT = 20;
     /** The recogniser's process answers once whoever spoke has finished: within twelve seconds, or not at all. */
     private static final long CUT_TIMEOUT_MS = 16_000L;
+    /** The panel says that the Mirror listens until it is told otherwise; no longer than this if it never is. */
+    private static final long LISTENING_MILLIS = 30_000L;
+    private static final long LOOK_AGAIN_MS = 250L;
 
     /** Told how many samples were written to the file; none if the sound is gone. */
     interface CutListener {
@@ -77,6 +82,22 @@ public final class VoiceManager {
      * process heard. Its sentences up to there are that request's own words.
      */
     private volatile long requestEnd = -1;
+    /** When the glass says to talk; it and what follows are the main thread's own. */
+    private final TalkLight light = new TalkLight();
+    /** The name that was said alone, for the request that follows it. */
+    private SpokenSpan name;
+    /** Whether the panel says already that the Mirror listens. */
+    private boolean saysListening;
+    private boolean followed;
+    private int session;
+    private long lightOnAt;
+    /** Measured on the last occasion: from the name's first sound to the light, and from the last word to its end. */
+    private volatile long nameToLightMs = -1;
+    private volatile long wordsToDarkMs = -1;
+    private final Runnable lookAgain = () -> {
+        stopIfOver();
+        follow();
+    };
     private final Runnable check = new Runnable() {
         @Override
         public void run() {
@@ -146,6 +167,11 @@ public final class VoiceManager {
             }
         }
         return instance;
+    }
+
+    /** The light that says when to talk, for a glass to show. Main thread only. */
+    TalkLight light() {
+        return light;
     }
 
     /** Begins looking after the recogniser; called once when Mirror Home starts. */
@@ -287,7 +313,8 @@ public final class VoiceManager {
             }
         }
         handler.post(() -> heard(
-                new VoiceSentence(VoiceCommands.normalize(text), confidence, 0, 0), -1, -1, text));
+                new VoiceSentence(VoiceCommands.normalize(text), confidence, 0, 0),
+                new SpokenSpan(-1, -1), 0, text));
     }
 
     /**
@@ -355,6 +382,12 @@ public final class VoiceManager {
                         .put("levelDb", number(levelDb, 10))
                         .put("peakDb", number(peakDb, 10))
                         .put("silent", silent))
+                .put("light", new JSONObject()
+                        .put("state", light.phase().name().toLowerCase(java.util.Locale.ROOT))
+                        .put("afterNameMs", nameToLightMs < 0 ? JSONObject.NULL : nameToLightMs)
+                        .put("afterWordsMs", wordsToDarkMs < 0 ? JSONObject.NULL : wordsToDarkMs)
+                        .put("frames", light.frames())
+                        .put("slowFrames", light.slowFrames()))
                 .put("counts", new JSONObject()
                         .put("sentences", sentences)
                         .put("wakeWords", wakeWords)
@@ -499,6 +532,7 @@ public final class VoiceManager {
         }
         context.unbindService(connection);
         bound = false;
+        stopListening();
     }
 
     private void sendStart() {
@@ -514,6 +548,7 @@ public final class VoiceManager {
             // Listening that starts afresh counts its sound from nothing again.
             requestEnd = -1;
         }
+        stopListening();
         if (target == null) {
             return;
         }
@@ -521,6 +556,7 @@ public final class VoiceManager {
         data.putString(VoiceService.KEY_MODEL, models.directory().getAbsolutePath());
         data.putString(VoiceService.KEY_GRAMMAR, VoiceCommands.grammar(phrase));
         data.putString(VoiceService.KEY_WAKE_PHRASE, phrase);
+        data.putInt(VoiceService.KEY_SESSION, ++session);
         Message message = Message.obtain(null, VoiceService.MSG_START);
         message.setData(data);
         message.replyTo = incoming;
@@ -550,6 +586,7 @@ public final class VoiceManager {
                 stops.clear();
             }
         }
+        stopListening();
         Log.w(TAG, "The recogniser's process stopped" + (giveUp ? "; leaving it for a while" : ""));
         if (giveUp) {
             handler.post(this::evaluate);
@@ -558,6 +595,10 @@ public final class VoiceManager {
 
     private void handleMessage(Message message) {
         Bundle data = message.getData();
+        if (message.what != VoiceService.MSG_CUT_DONE && data.getInt(VoiceService.KEY_SESSION, 0) != session) {
+            // From listening that has been started anew since: its places in the sound mean nothing now.
+            return;
+        }
         switch (message.what) {
             case VoiceService.MSG_STATE:
                 if (!configStore.getWakePhrase().equals(data.getString(VoiceService.KEY_WAKE_PHRASE))) {
@@ -595,21 +636,34 @@ public final class VoiceManager {
                     }
                     VoiceSentence sentence = VoiceSentence.parse(
                             data.getString(VoiceService.KEY_JSON, "{}"), configStore.getWakePhrase());
-                    if (sentence != null) {
+                    if (sentence != null && Double.isNaN(sentence.nameConfidence)
+                            && !data.getBoolean(VoiceService.KEY_SPOKEN, true)) {
+                        // Words made of a quiet room, which would otherwise pass for a request where none needs a name.
+                        light.passOver(SystemClock.elapsedRealtime());
+                    } else if (sentence != null) {
                         heard(
                                 sentence,
-                                data.getLong(VoiceService.KEY_FROM, -1),
-                                data.getLong(VoiceService.KEY_TO, -1),
+                                new SpokenSpan(
+                                        data.getLong(VoiceService.KEY_FROM, -1),
+                                        data.getLong(VoiceService.KEY_TO, -1)),
+                                data.getLong(VoiceService.KEY_AGE_MS, sentence.endMs - sentence.startMs),
                                 null);
                     }
                 } catch (JSONException malformed) {
                     Log.w(TAG, "The recogniser reported something unreadable", malformed);
                 }
                 break;
+            case VoiceService.MSG_EAR:
+                hears(
+                        data.getInt(VoiceService.KEY_HEARING, Ear.NOTHING),
+                        data.getFloat(VoiceService.KEY_LOUDNESS, 0f),
+                        data.getInt(VoiceService.KEY_QUIET_MS, 0));
+                break;
             case VoiceService.MSG_CUT_DONE:
                 String written = data.getString(VoiceService.KEY_PATH, "");
                 if (cuts.containsKey(written)) {
                     requestEnd = Math.max(requestEnd, data.getLong(VoiceService.KEY_TO, -1));
+                    wordsToDarkMs = data.getInt(VoiceService.KEY_QUIET_MS, -1);
                 }
                 cutDone(written, data.getInt(VoiceService.KEY_SAMPLES, 0));
                 break;
@@ -620,25 +674,28 @@ public final class VoiceManager {
 
     /**
      * Has the recogniser's process write a request to a file: what it heard
-     * from {@code from}, past {@code to}, until whoever spoke has finished.
-     * The listener is told on the main thread, also when nothing could be
+     * from its first word, past the last one so far, until whoever spoke has
+     * finished. The listener is told on the main thread, also when nothing could be
      * written. Until then, and up to where the request ended, the
      * recogniser's sentences are taken as the request's own words.
      */
-    void cut(long from, long to, File file, CutListener listener) {
+    void cut(SpokenSpan span, File file, CutListener listener) {
         Messenger target;
         synchronized (this) {
             target = service;
         }
         String path = file.getAbsolutePath();
+        cuts.put(path, listener);
         if (target == null) {
-            handler.post(() -> listener.written(0));
+            handler.post(() -> cutDone(path, 0));
             return;
         }
-        cuts.put(path, listener);
         Bundle data = new Bundle();
-        data.putLong(VoiceService.KEY_FROM, from);
-        data.putLong(VoiceService.KEY_TO, to);
+        data.putLong(VoiceService.KEY_NAME_FROM, span.nameFrom);
+        data.putLong(VoiceService.KEY_NAME_TO, span.nameTo);
+        data.putLong(VoiceService.KEY_FROM, span.from);
+        data.putLong(VoiceService.KEY_TO, span.to);
+        data.putInt(VoiceService.KEY_SESSION, session);
         data.putString(VoiceService.KEY_PATH, path);
         Message message = Message.obtain(null, VoiceService.MSG_CUT);
         message.setData(data);
@@ -656,34 +713,162 @@ public final class VoiceManager {
     private void cutDone(String path, int samples) {
         CutListener listener = cuts.remove(path);
         if (listener != null) {
+            if (cuts.isEmpty()) {
+                // The Mirror has the request: from here on whoever spoke waits.
+                stopListening();
+            }
             listener.written(samples);
         }
     }
 
-    /** The assistant asked a question: what is said next is its answer. */
-    void awaitAnswer() {
+    /**
+     * The assistant has answered: what is said next needs no name. Main thread.
+     *
+     * @param question whether it asked something
+     * @return for how long somebody may begin, in milliseconds; 0 if the Mirror does not listen
+     */
+    long awaitAnswer(boolean question) {
+        long now = SystemClock.elapsedRealtime();
         synchronized (this) {
-            interpreter.awaitAnswer(SystemClock.elapsedRealtime());
+            // Somebody who is speaking to it already is not interrupted by an answer to what was before.
+            if (!VoiceService.STATE_LISTENING.equals(serviceState) || !cuts.isEmpty()) {
+                return 0;
+            }
+            if (interpreter.windowOpen(now)) {
+                // It has just been called again, and waits for that request.
+                saysListening = false;
+                return interpreter.openUntil() - now;
+            }
+            interpreter.awaitAnswer(now, question);
         }
+        // An answer gives way to "Listening" when somebody speaks on; a question stays while it is answered.
+        saysListening = question;
+        light.waitFor(now, interpreter.openUntil(), false);
+        follow();
+        return VoiceInterpreter.awaitedMs(question);
+    }
+
+    /**
+     * The name was said and, as it turned out, nothing after it: the Mirror
+     * listens for what follows, as when it hears the name alone. Main thread.
+     */
+    void called() {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (this) {
+            if (!VoiceService.STATE_LISTENING.equals(serviceState) || !cuts.isEmpty()) {
+                return;
+            }
+            interpreter.called(now);
+        }
+        listenOn(now, KIND_LISTENING);
+    }
+
+    /** Whether the Mirror listens for a request, or takes one down. Main thread. */
+    boolean attends() {
+        return light.on() && light.phase() != TalkLight.Phase.MAYBE;
+    }
+
+    /** What the microphone hears, from moment to moment while it matters. */
+    private void hears(int hearing, float loudness, int quietMs) {
+        long now = SystemClock.elapsedRealtime();
+        boolean dark = !light.on();
+        light.hear(now, hearing, loudness, quietMs);
+        if (dark && light.on()) {
+            lightOnAt = now;
+        }
+        sayListening(now);
+        stopIfOver();
+        follow();
+    }
+
+    /** Has the panel say that the Mirror listens, once somebody is plainly speaking to it. */
+    private void sayListening(long now) {
+        if (!saysListening && light.spokenTo(now)) {
+            saysListening = true;
+            show(KIND_LISTENING, LISTENING_MILLIS);
+        }
+    }
+
+    /** Has the recogniser's process say what it hears for as long as the light is on. */
+    private void follow() {
+        boolean wanted = light.on();
+        handler.removeCallbacks(lookAgain);
+        if (wanted) {
+            // Whatever becomes of that process, the light goes out in time.
+            handler.postDelayed(lookAgain, LOOK_AGAIN_MS);
+        }
+        if (wanted == followed) {
+            return;
+        }
+        followed = wanted;
+        Messenger target;
+        synchronized (this) {
+            target = service;
+        }
+        if (target != null) {
+            try {
+                target.send(Message.obtain(null, VoiceService.MSG_FOLLOW, wanted ? 1 : 0, 0));
+            } catch (RemoteException gone) {
+                // Its end is reported by itself.
+            }
+        }
+    }
+
+    private void stopIfOver() {
+        if (light.over(SystemClock.elapsedRealtime())) {
+            stopListening();
+        }
+    }
+
+    /**
+     * The light goes out, the panel no longer says that the Mirror listens,
+     * and nothing said from here on is for it without its name. Main thread.
+     */
+    private void stopListening() {
+        boolean attended = attends();
+        synchronized (this) {
+            interpreter.reset();
+        }
+        light.end(SystemClock.elapsedRealtime());
+        name = null;
+        saysListening = false;
+        follow();
+        if (attended) {
+            show(KIND_RESTING, 0L);
+        }
+    }
+
+    /** The Mirror was called and listens for what follows. */
+    private void listenOn(long now, String kind) {
+        long until;
+        synchronized (this) {
+            until = interpreter.openUntil();
+        }
+        light.waitFor(now, until, true);
+        saysListening = true;
+        show(kind, KIND_LISTENING.equals(kind) ? LISTENING_MILLIS : until - now);
+        follow();
     }
 
     /**
      * Decides what a sentence means and acts on it. Runs on the main thread.
      *
-     * @param from where the sentence lies in what the recogniser's process heard; -1 if unknown
+     * @param span where the sentence lies in what the recogniser's process heard
+     * @param ageMs how long ago it began
      * @param injected the words as a debug build was handed them, or null
      */
-    private void heard(VoiceSentence sentence, long from, long to, String injected) {
-        if (injected == null && (!cuts.isEmpty() || (to >= 0 && to <= requestEnd))) {
+    private void heard(VoiceSentence sentence, SpokenSpan span, long ageMs, String injected) {
+        if (injected == null && (!cuts.isEmpty() || (span.known() && span.to <= requestEnd))) {
             // More of a request that is being taken down, or has been.
             synchronized (this) {
                 sentences++;
             }
             return;
         }
-        // Timed by when it arrives: the recogniser's own clock starts afresh with each start.
+        // Timed by when it arrives, less how old it is by then: the
+        // recogniser's own clock starts afresh with each start.
         long now = SystemClock.elapsedRealtime();
-        long began = now - Math.max(0, sentence.endMs - sentence.startMs);
+        long began = now - Math.max(0, ageMs);
         AssistantManager assistant = AssistantManager.getInstance(context);
         VoiceInterpreter.Outcome outcome;
         synchronized (this) {
@@ -711,6 +896,7 @@ public final class VoiceManager {
                         lastCommand = null;
                     }
                 }
+                stopListening();
                 GlassCaption.show(KIND_COMMAND, caption, 0L, moodOf(outcome.command));
                 break;
             case WAKE:
@@ -718,28 +904,51 @@ public final class VoiceManager {
                     wakeWords++;
                 }
                 assistant.cancelAfterShown();
-                show(KIND_LISTENING, "");
+                AutomationManager.getInstance(context).wakeForVoice();
+                if (light.phase() == TalkLight.Phase.MAYBE) {
+                    nameToLightMs = Math.max(0, lightOnAt - began);
+                }
+                listenOn(now, KIND_LISTENING);
+                name = span;
                 break;
             case NOT_UNDERSTOOD:
                 synchronized (this) {
                     notUnderstood++;
                 }
                 assistant.cancelAfterShown();
-                show(KIND_NOT_UNDERSTOOD, "");
+                listenOn(now, KIND_NOT_UNDERSTOOD);
                 break;
             case UNSURE:
                 synchronized (this) {
                     unsure++;
                 }
+                light.passOver(now);
+                follow();
                 break;
             case ASK:
                 synchronized (this) {
                     asked++;
                 }
                 assistant.cancelAfterShown();
-                assistant.heardRequest(this, from, to, outcome.addressed, injected);
+                boolean called = VoiceInterpreter.AFTER_NAME.equals(outcome.addressed);
+                SpokenSpan request = called ? span.after(name) : span;
+                name = null;
+                saysListening = called;
+                if (request.known()) {
+                    light.take(now);
+                    follow();
+                } else {
+                    stopListening();
+                }
+                assistant.heardRequest(
+                        this,
+                        request,
+                        request.hasName() ? VoiceInterpreter.BY_NAME : outcome.addressed,
+                        injected);
                 break;
             default:
+                light.passOver(now);
+                follow();
                 break;
         }
         if (outcome.kind != VoiceInterpreter.Kind.OTHER) {
@@ -867,7 +1076,7 @@ public final class VoiceManager {
         }
     }
 
-    private void show(String kind, String caption) {
-        GlassCaption.show(kind, caption, 0L);
+    private static void show(String kind, long millis) {
+        GlassCaption.show(kind, "", millis);
     }
 }

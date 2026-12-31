@@ -90,4 +90,29 @@ public final class VoiceSentenceTest {
                 "{\"text\":\"hey what\", \"result\":[{\"word\":\"hey\",\"conf\":1}]}",
                 "hey mochi").nameConfidence));
     }
+
+    private static VoiceSentence afterName(String word, double seconds) throws Exception {
+        return afterName(word, 1.8, seconds);
+    }
+
+    private static VoiceSentence afterName(String word, double start, double seconds) throws Exception {
+        return VoiceSentence.parse("{\"result\": [{\"word\": \"hey\", \"conf\": 1, \"start\": 1.0, \"end\": 1.3},"
+                + " {\"word\": \"mirror\", \"conf\": 0.9, \"start\": 1.3, \"end\": 1.8},"
+                + " {\"word\": \"" + word + "\", \"conf\": 0.4, \"start\": " + start + ", \"end\": " + (start + seconds) + "}],"
+                + " \"text\": \"hey mirror " + word + "\"}", "hey mirror");
+    }
+
+    @Test
+    public void theEndOfTheNameTakenForAWordIsPartOfTheName() throws Exception {
+        VoiceSentence sentence = afterName("am", 0.21);
+
+        assertEquals("hey mirror", sentence.text);
+        assertEquals(0.9, sentence.lowestConfidence, 0);
+        assertEquals(0.9, sentence.nameConfidence, 0);
+        assertEquals(1_800, sentence.endMs);
+        // A word that takes its time was said, and a command is one however short.
+        assertEquals("hey mirror hello", afterName("hello", 0.45).text);
+        assertEquals("hey mirror yes", afterName("yes", 2.2, 0.25).text);
+        assertEquals("hey mirror dimmer", afterName("dimmer", 0.25).text);
+    }
 }

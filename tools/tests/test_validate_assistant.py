@@ -46,6 +46,10 @@ class AssistingMirror(SpeakingMirror):
         self.asked = {"requests": 0, "ignored": 0, "failures": 0}
         self.exchanges = []
         self.answer_until = 0.0
+        # What the glass shows after what it shows now, and from when.
+        self.next_shown = None
+        # Whether the name was said alone and its request is still to come.
+        self.paused = False
         # When the Mirror goes dark by itself, having answered "good night"; None for never.
         self.sleep_at = None
         self.greeted = None
@@ -157,7 +161,11 @@ class AssistingMirror(SpeakingMirror):
         if "shows-no-answers" not in self.faults:
             self.show(reply, 6)
         if spoken and answer.get("listen") and "deaf-to-answers" not in self.faults:
-            self.answer_until = self.clock.now + 10
+            self.answer_until = self.lit_until = self.clock.now + (10 if reply.endswith("?") else 8)
+            if "hears-only-answers" in self.faults and not reply.endswith("?"):
+                self.answer_until = 0.0
+            if "listens-on-in-the-dark" in self.faults:
+                self.answer_until += 60
         return answer, ""
 
     # ---- greetings
@@ -166,6 +174,9 @@ class AssistingMirror(SpeakingMirror):
         """Time passes between one look at the Mirror and the next."""
         if self.sleep_at is not None and self.clock.now >= self.sleep_at:
             self.sleeping, self.sleep_at = True, None
+        if self.next_shown is not None and self.clock.now >= self.next_shown[0]:
+            self.show(self.next_shown[1], 6)
+            self.next_shown = None
 
     def carry_out(self, command):
         greeting = GREETINGS.get(command)
@@ -239,7 +250,16 @@ class AssistingMirror(SpeakingMirror):
             self.api.calls.append((method, path, body))
             self.hear_request()
             return Reply(202, {"accepted": True}, {})
+        if route == ("POST", "/api/v1/voice/test/clip") and options.get("data") not in self.clips:
+            # The same request with a pause after the name.
+            self.hear("mirror")
+            self.paused = True
+            return Reply(202, {"accepted": True}, {})
         reply = super().call(method, path, body, **options)
+        if route == ("GET", "/api/v1/voice") and self.paused:
+            self.paused = False
+            self.window_until = self.lit_until = 0.0
+            self.hear_request(after_pause=True)
         if route == ("GET", "/api/v1/status"):
             reply.body["assistant"] = {
                 "enabled": self.assistant_on, "state": self.assistant_state(), "place": dict(self.place),
@@ -402,11 +422,16 @@ class AssistingMirror(SpeakingMirror):
             "/v1/ask", json.dumps({"text": text, "source": "test"}).encode("utf-8"), source="voice", spoken=True
         )
 
-    def hear_request(self):
+    def hear_request(self, after_pause=False):
         """The clip of a request: its sound goes to the companion."""
         self.counts["sentences"] += 1
         self.counts["asked"] += 1
         sound = self.request_sound
+        name_end = validate.ASSISTANT_CLIP_NAME_END * 2
+        if after_pause and "sends-no-name" in self.faults:
+            sound = sound[name_end:]
+        if after_pause and "sends-the-pause" in self.faults:
+            sound = sound[:name_end] + bytes(64_000) + sound[name_end:]
         if "cuts-requests-short" in self.faults:
             sound = sound[:-32_000]
         if "sends-the-evening" in self.faults:
@@ -427,6 +452,11 @@ class AssistingMirror(SpeakingMirror):
         if "unlabelled" in self.faults:
             del headers["X-Mirror-Addressed"]
         self.exchange("/v1/utterance", file.getvalue(), headers, source="voice", spoken=True)
+        if "works-in-silence" not in self.faults:
+            self.next_shown = (self.clock.now + 4, self.caption)
+            self.show("One moment", 4)
+        if "lit-while-it-works" in self.faults:
+            self.lit_until = self.clock.now + 4
 
 
 class AssistantVerdictTest(unittest.TestCase):
@@ -549,6 +579,19 @@ class AssistantVerdictTest(unittest.TestCase):
         self.fails(check, "sends-another-sound", "What was sent is not the sound that was heard")
         self.fails(check, "cuts-requests-short", "lacks 0.00 s of the request's beginning and 0.60 s of its end")
         self.fails(check, "sends-the-evening", "s were sent for a request of 2.2 s")
+        self.fails(check, "sends-no-name", "The sound of the name does not come before the request")
+        self.fails(check, "sends-the-pause", "the pause is still in it")
+
+    def test_the_light_must_say_when_to_talk(self):
+        check = validate.check_assistant_voice
+        self.fails(check, "no-light", "After an answer the light says that no name is needed: the light is off, not waiting")
+        self.fails(check, "hears-only-answers", "a follow-up without the name to reach the companion")
+        self.fails(check, "listens-on-in-the-dark", "Talk after the time for a follow-up was passed on")
+        self.fails(check, "lit-while-it-works", "While the companion works the light says to wait")
+        self.fails(check, "works-in-silence", "The glass did not show that the Mirror works on it")
+        check = validate.check_voice_wake_word
+        self.fails(check, "no-light", "After its name the light says to talk: the light is off, not waiting")
+        self.fails(check, "light-stays-on", "Nobody having spoken, the light goes out: the light is waiting, not off")
 
     def test_talk_after_an_answer_is_not_passed_on(self):
         class Lingering(AssistingMirror):
@@ -560,7 +603,7 @@ class AssistantVerdictTest(unittest.TestCase):
 
         mirror = Lingering(self)
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(CheckFailed, "Talk after an answer was passed on"):
+            with self.assertRaisesRegex(CheckFailed, "Talk after an answer that ended the conversation was passed on"):
                 validate.check_assistant_voice(mirror.context(directory))
 
     def test_the_spoken_checks_need_a_model_and_a_build_that_takes_test_speech(self):

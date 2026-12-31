@@ -1221,6 +1221,8 @@ class SpeakingMirror:
         self.recent = []
         self.last_command = None
         self.window_until = 0.0
+        # Until when the light says that the Mirror listens.
+        self.lit_until = 0.0
         self.caption = ""
         self.caption_until = 0.0
         self.rows = []
@@ -1308,6 +1310,7 @@ class SpeakingMirror:
                 "behindMs": 0, "listenedSeconds": 5,
             },
             "microphone": {"levelDb": -120.0, "peakDb": -120.0, "silent": True},
+            "light": {"state": "waiting" if self.lit() else "off", "afterNameMs": None, "afterWordsMs": None},
             "counts": dict(self.counts),
             "lastCommand": self.last_command,
             "recent": list(self.recent),
@@ -1416,13 +1419,14 @@ class SpeakingMirror:
                 self.counts["wakeWords"] += 1
                 self.window_until = now + (600 if "window-never-closes" in self.faults else 6)
                 self.show("Listening", 6)
+                self.lit_until = now + (60 if "light-stays-on" in self.faults else 6)
             else:
                 self.counts["unsure"] += 1
         elif command and addressed:
             if not sure:
                 self.counts["unsure"] += 1
                 return
-            self.window_until = 0.0
+            self.window_until = self.lit_until = 0.0
             self.counts["commands"] += 1
             shown = self.carry_out(command)
             self.last_command = {"id": command, "at": 0, "shown": shown}
@@ -1430,8 +1434,11 @@ class SpeakingMirror:
             self.show(shown, 2.5)
         elif named:
             self.counts["notUnderstood"] += 1
-            self.window_until = now + 6
+            self.window_until = self.lit_until = now + 6
             self.show("Didn\u2019t catch that", 6)
+
+    def lit(self):
+        return self.clock.now <= self.lit_until and "no-light" not in self.faults
 
     def carry_out(self, command):
         if command == "sleep":
@@ -1504,6 +1511,8 @@ class SpeakingMirror:
             nodes = "".join(f'<node text="{text}" content-desc="" bounds="{bounds}" />' for text in shown)
             if self.figure and self.captioned():
                 nodes = f'<node text="" content-desc="{self.figure}" bounds="[0,0][1,1]" />' + nodes
+            if self.lit():
+                nodes += '<node text="" content-desc="Talk now" bounds="[0,0][1,1]" />'
             return nodes
         return ""
 

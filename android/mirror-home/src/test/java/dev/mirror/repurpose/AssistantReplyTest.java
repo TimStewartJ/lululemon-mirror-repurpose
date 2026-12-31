@@ -51,6 +51,15 @@ public final class AssistantReplyTest {
     }
 
     @Test
+    public void theNameWithNothingAfterItKeepsTheMirrorListening() throws Exception {
+        AssistantReply reply = AssistantReply.parse(
+                "{\"reply\":\"\",\"ignored\":true,\"reason\":\"nothing-heard\",\"listen\":true}");
+
+        assertTrue(reply.ignored);
+        assertTrue(reply.listen);
+    }
+
+    @Test
     public void aReplyIsOneLineOfBoundedLength() throws Exception {
         StringBuilder words = new StringBuilder();
         for (int index = 0; index < 80; index++) {

@@ -183,7 +183,7 @@ test("activity lists exchanges newest first, as many as asked for", async (t) =>
     { calls: [{ tool: "set_power", args: { state: "asleep" } }], text: "Good night." },
   ]);
   await ask("what time is it?");
-  await say(speech("so I told her we should go"));
+  await say(speech("so I told her we should go"), { addressed: "window" });
   await ask("go to sleep", "test");
   const { status, body } = await call("GET", "/v1/activity");
   assert.equal(status, 200);

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { BrainError } from "../src/brain.js";
-import { withoutName } from "../src/assistant.js";
+import { asksSeveral, whomOf } from "../src/assistant.js";
+import { hearName, withoutName } from "../src/name.js";
 import { writeWav } from "../src/wav.js";
 import { until } from "./fakes/clock.js";
 import { speech } from "./fakes/stt.js";
@@ -27,7 +28,7 @@ test("an utterance is heard, shown as heard, acted on and answered", async (t) =
     details: [],
     ignored: false,
     reason: "",
-    listen: false,
+    listen: true,
     acted: ["set_power"],
     ms: { stt: 1400, agent: 0, total: 1400 },
   });
@@ -44,7 +45,7 @@ test("the model is told what was said and how the mirror stands, in the mirror's
   const { say, brain } = await startCompanion(t, [{ text: "Noted." }]);
   await say(speech("Hey Mirror, remind me to take out the trash at seven tomorrow"));
   const { prompt, system, tools } = brain.runs[0];
-  assert.match(prompt, /^Said to you, after your name:\n"remind me to take out the trash at seven tomorrow"\n\nThe mirror now:\n\{/);
+  assert.match(prompt, /^Said to you, after your name:\n"remind me to take out the trash at seven tomorrow"\n.*do not call ignore\.\n\nThe mirror now:\n\{/);
   const snapshot = JSON.parse(prompt.slice(prompt.indexOf("{")));
   assert.equal(snapshot.now.local, "2026-10-03T07:12:00-07:00");
   assert.equal(snapshot.now.weekday, "Saturday");
@@ -127,13 +128,229 @@ test("a mascot wake phrase addresses the assistant and can change itself through
   assert.equal(follow.body.heard, "hello");
 });
 
-test("with the name heard by the mirror, a transcript without it goes ahead all the same", async (t) => {
-  const { say, brain } = await startCompanion(t, [{ text: "Brighter." }]);
-  const { body } = await say(speech("Miro, make it brighter"));
-  assert.equal(body.heard, "Miro, make it brighter");
-  assert.equal(body.ignored, false);
-  assert.equal(brain.runs.length, 1);
-  assert.match(brain.runs[0].prompt, /^Your name was heard, and then:\n"Miro, make it brighter"/);
+test("a misspelled name is still the name, whatever the wake phrase is", () => {
+  const cases = [
+    // What Whisper made of the phrases in recordings and synthetic speech.
+    ["hey mirror", "Hey Mira, what time is it?", "what time is it?"],
+    ["hey mirror", "Pay mirror, make it brighter.", "make it brighter."],
+    ["hey mirror", "Hay mirror. What's on my list?", "What's on my list?"],
+    ["hey mirror", "Hey Mirik, who are you?", "who are you?"],
+    ["mirror", "Miro, make it brighter", "make it brighter"],
+    ["hey mochi", "Hey, Machai, thank you.", "thank you."],
+    ["hey mochi", "Hey Moshi, add milk to my list.", "add milk to my list."],
+    ["hey blink", "Heblink, remind me to call mom", "remind me to call mom"],
+    ["hello friend", "Below friend, what time is it?", "what time is it?"],
+    ["hello my friend", "Aloha my friend, make it brighter.", "make it brighter."],
+    ["good old looking glass", "Good old-looking glass, add milk.", "add milk."],
+    ["hey mirror", "Hey mirror.", ""],
+  ];
+  for (const [phrase, said, words] of cases) assert.deepEqual(hearName(said, phrase), { found: true, words }, `"${said}" for "${phrase}"`);
+});
+
+test("talk that begins somewhat like the name is not taken for it", () => {
+  const cases = [
+    ["hey mirror", "Hey, hey, you got a few more?"],
+    ["hey mirror", "Hey man, how was work today?"],
+    ["hey mirror", "Hey, more coffee?"],
+    ["hey mirror", "Hey Maria, did you call the plumber?"],
+    ["hey mirror", "What's your name?"],
+    ["hey mirror", "He might be in the garage."],
+    ["hey mirror", "The mirror in the hall needs cleaning."],
+    ["hey mirror", "Mirrors are expensive these days."],
+    ["hey mirror", "Hey mirrors are expensive these days."],
+    ["hey mirror", "Hey, mirrors cost a lot now"],
+    ["hey mirror", "A mirror in the hall needs cleaning."],
+    ["mirror", "a mirror in the hall needs cleaning"],
+    ["hello friend", "Hello friends are here"],
+    ["hello my friend", "Hello my friends, come in."],
+    ["mirror", "The mirror is broken."],
+    ["mirror", "Mirrors are expensive these days."],
+    ["mirror", "near him. How did that"],
+    ["hey mochi", "Hey mom, where are my shoes?"],
+    ["hey mochi", "Hey, move over a little."],
+    ["hello friend", "My friend said the same thing yesterday."],
+    ["hello friend", "Hello, is anyone home?"],
+    ["hey mirror", ""],
+  ];
+  for (const [phrase, said] of cases) assert.deepEqual(hearName(said, phrase), { found: false, words: said }, `"${said}" for "${phrase}"`);
+});
+
+test("whom words were for is read from the answer however it is put", () => {
+  for (const text of ["people", "People.", "These words were for people", "Answer: people", "**people**"]) assert.equal(whomOf(text), "people", text);
+  for (const text of ["mirror", "Mirror.", "It was said to the mirror"]) assert.equal(whomOf(text), "mirror", text);
+  for (const text of ["", "I cannot tell", "people, not the mirror", "mirrors", "mirror or people"]) assert.equal(whomOf(text), "unknown", text);
+});
+
+test("a request that may be several is told from a polite one", () => {
+  for (const words of ["brighter, add milk", "brighter and add milk", "Hide the date; show the weather", "Brighter. Add milk.", "brighter, then dimmer", "No, brighter, add milk"]) {
+    assert.equal(asksSeveral(words), true, words);
+  }
+  for (const words of ["brighter", "brighter, please", "Please, brighter.", "No, a bit more.", "Okay, thank you.", "Brighter, please, mirror!", "remind me at 9 p.m. to call", "Wake me at 6:30, thanks", "Show 1,000 stars"]) {
+    assert.equal(asksSeveral(words), false, words);
+  }
+});
+
+test("words that lack the name are answered aside, and somebody else decides whom they were for", async (t) => {
+  const { say, brain, mirror, events } = await startCompanion(t, [{ text: "It is 7:12." }, { text: "Moved it." }, { text: "Brighter." }]);
+  brain.talk = ["I told him the meeting was moved"];
+  const answered = (await say(speech("What time is it?"))).body;
+  assert.deepEqual([answered.heard, answered.reply, answered.listen], ["What time is it?", "It is 7:12.", true]);
+  assert.match(brain.runs[0].prompt, /^Your name was heard, though recognition did not write it down, and then:\n"What time is it\?"\n.*do not call ignore/);
+  assert.equal(brain.kept, 1, "it is part of the conversation from here on");
+  const dropped = (await say(speech("I told him the meeting was moved"), { id: "utt-2" })).body;
+  assert.deepEqual([dropped.ignored, dropped.reason, dropped.reply, dropped.listen, dropped.error], [true, "not-addressed", "", false, undefined], "the answer is held back");
+  await say(speech("Miro, make it brighter"), { id: "utt-3" });
+  assert.deepEqual(brain.judged, ['Heard: "What time is it?"', 'Heard: "I told him the meeting was moved"'], "with the name there is nothing to decide");
+  assert.deepEqual(brain.runs.map((run) => [run.fresh, run.aside]), [[true, true], [false, true], [false, false]]);
+  assert.equal(brain.kept, 1);
+  await until(() => mirror.state.said.some((caption) => caption.text === "make it brighter"), "the caption of the words that had the name");
+  assert.ok(!mirror.state.said.some((caption) => /meeting/.test(caption.text)));
+  const exchanges = events().filter((entry) => entry.event === "exchange");
+  assert.deepEqual(exchanges.map((entry) => [entry.addressed, entry.named, entry.closing]), [["name", false, false], ["name", false, undefined], ["name", true, false]]);
+  assert.ok(!("addressed" in answered) && !("named" in answered) && !("closing" in answered), "that is for the log alone");
+});
+
+test("doubtful words are shown as heard once they are known to be for the mirror, and not before", async (t) => {
+  for (const [first, addressed, words] of [[null, "name", "What time is it?"], ["Milk is on your list.", "follow-up", "and eggs"]]) {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    const { say, brain, mirror } = await startCompanion(t, [...(first ? [{ text: first }] : []), { before: () => held, text: "There." }]);
+    if (first) await say(speech("Mirror, add milk"));
+    await until(() => !first || mirror.state.said.length === 1);
+    let decide;
+    const decided = new Promise((resolve) => (decide = resolve));
+    brain.judging = () => decided;
+    const pending = say(speech(words), { addressed, id: "utt-2" });
+    await until(() => brain.judged.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.ok(!mirror.state.said.some((caption) => caption.text === words), "not before");
+    decide();
+    await until(() => mirror.state.said.some((caption) => caption.text === words && caption.kind === "heard"), "the caption, while the answer is still being written");
+    release();
+    assert.equal((await pending).body.reply, "There.");
+  }
+});
+
+test("talk ends the run that answers it at once and leaves the open conversation and its time as they were", async (t) => {
+  const { say, brain, clock } = await startCompanion(t, [{ text: "Rain on Thursday." }, { hangs: true }, { fail: new Error("500") }, { hangs: true }, { text: "Dry on Friday." }]);
+  await say(speech("Mirror, will it rain on Thursday?"));
+  await clock.advance(50_000);
+  brain.talk = ["he told me so"];
+  // No time passes on the clock here, so nothing but the decision ends the run that hangs.
+  const talk = (await say(speech("he told me so"), { addressed: "follow-up" })).body;
+  assert.deepEqual([talk.ignored, talk.ms.agent], [true, 0]);
+  assert.equal(brain.runs[1].signal.aborted, true);
+  // One that was for the mirror and failed, and one that took too long, do no harm either.
+  assert.equal((await say(speech("and on Saturday?"), { addressed: "follow-up" })).body.reply, "Something went wrong on my side.");
+  const slow = say(speech("how warm"), { addressed: "follow-up" });
+  await until(() => brain.runs.length === 4);
+  await clock.advance(30_000);
+  assert.match((await slow).body.reply, /^That took too long/);
+  await clock.advance(39_000);
+  assert.equal(brain.ended, 0);
+  await say(speech("and Friday?"), { addressed: "follow-up" });
+  assert.equal(brain.runs[4].fresh, false, "119 seconds after the first answer the conversation is still open");
+});
+
+test("a decision that does not come is given up after six seconds", async (t) => {
+  const { say, brain, clock, events } = await startCompanion(t, [{ text: "It is 7:12." }]);
+  brain.judging = () => new Promise(() => {});
+  const pending = say(speech("What time is it?"));
+  await until(() => brain.judged.length === 1 && brain.runs.length === 1);
+  await clock.advance(6000);
+  assert.equal((await pending).body.reply, "It is 7:12.");
+  assert.ok(events().some((entry) => entry.event === "request.not_judged"));
+});
+
+test("no tool acts on doubtful words before it is known whom they were for", async (t) => {
+  const act = { calls: [{ tool: "set_power", args: { state: "asleep", closing: "Good night." } }] };
+  const { say, brain, mirror } = await startCompanion(t, [act, act, { fail: new Error("the model service answered 500") }]);
+  brain.talk = ["Go to sleep, my little one", "Good boy"];
+  let decide;
+  const decided = new Promise((resolve) => (decide = resolve));
+  brain.judging = () => decided;
+  const pending = say(speech("Go to sleep, my little one"));
+  await until(() => brain.runs.length === 1, "the run beside the decision");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(mirror.state.automation.sleeping, false);
+  decide();
+  const talk = (await pending).body;
+  assert.deepEqual([talk.ignored, talk.acted, mirror.state.automation.sleeping], [true, [], false]);
+  assert.deepEqual((await say(speech("Turn off the display"))).body.reply, "Good night.");
+  assert.equal(mirror.state.automation.sleeping, true);
+  const failed = (await say(speech("Good boy"))).body;
+  assert.deepEqual([failed.ignored, failed.reply], [true, ""], "people who talk to each other are not told of trouble");
+});
+
+test("when nobody can tell whom doubtful words were for, they are answered", async (t) => {
+  const { say, brain, events } = await startCompanion(t, [{ text: "It is 7:12." }, { fail: new Error("the model service answered 500") }]);
+  brain.judging = async () => {
+    throw new Error("no answer");
+  };
+  assert.equal((await say(speech("What time is it?"))).body.reply, "It is 7:12.");
+  assert.ok(events().some((entry) => entry.event === "request.not_judged"));
+  // With the whole service down, talk must not bring up an apology.
+  const failed = (await say(speech("What time is it?"), { id: "utt-2" })).body;
+  assert.deepEqual([failed.ignored, failed.reply], [true, ""]);
+});
+
+test("the name alone makes the mirror listen, and what follows gets its second look", async (t) => {
+  const { say, brain, mirror } = await startCompanion(t, [
+    { calls: [{ tool: "ignore", args: { reason: "unsure" } }] },
+    { text: "It is 7:12." },
+  ]);
+  mirror.state.customWakePhrase = "hey mirror";
+  for (const words of ["Hey mirror.", "Hey, Mira!", "Hey mirror. [BLANK_AUDIO]", "Hey mirror, you"]) {
+    const { body } = await say(speech(words));
+    assert.deepEqual([body.ignored, body.reason, body.reply, body.listen], [true, "nothing-heard", "", true], words);
+  }
+  for (const [words, addressed] of [["you", "name"], ["", "name"], ["...", "window"], ["you", "follow-up"]]) {
+    const { body } = await say(speech(words), { addressed });
+    assert.deepEqual([body.ignored, body.reason, body.listen], [true, "nothing-heard", false], `${words} (${addressed})`);
+  }
+  assert.equal(brain.runs.length, 0);
+  assert.equal((await say(speech("What time is it?"), { addressed: "window" })).body.reply, "It is 7:12.");
+  assert.equal(brain.runs.length, 2);
+});
+
+test("after a statement a follow-up may be talk; after a question or a plea to repeat it is expected", async (t) => {
+  const ignore = { calls: [{ tool: "ignore", args: { reason: "talk" } }] };
+  const { say, brain, stt } = await startCompanion(t, [
+    { text: "Milk is on your list." }, { text: "And eggs." }, { text: "Did he?" }, { text: "Which film?" }, ignore, ignore, { text: "Good night." },
+  ]);
+  brain.talk = ["I told him so"];
+  await say(speech("Mirror, add milk"));
+  const more = (await say(speech("and eggs"), { addressed: "follow-up" })).body;
+  assert.deepEqual([more.reply, more.listen], ["And eggs.", true]);
+  assert.match(brain.runs[1].prompt, /^You last answered: "Milk is on your list\."\nHeard next, while you were still listening:\n"and eggs"\n/);
+  const talk = (await say(speech("I told him so"), { addressed: "follow-up" })).body;
+  assert.deepEqual([talk.ignored, talk.listen], [true, false]);
+  assert.equal(brain.judged.length, 2);
+  assert.match(brain.judged[0], /^The mirror has just answered: "Milk is on your list\."\nHeard next, without its name: "and eggs"\n/);
+  assert.match(brain.judged[1], /^The mirror has just answered: "And eggs\."\nHeard next, without its name: "I told him so"\n/);
+  await say(speech("Mirror, change the film"));
+  await say(speech("I told him so"), { addressed: "follow-up" });
+  assert.match(brain.runs[4].prompt, /^You asked: "Which film\?"\nHeard in answer:\n/);
+  assert.match(brain.runs[5].prompt, /^Weigh those words once more/, "expected words are left to the model, twice");
+  stt.fail = new Error("The speech-to-text worker stopped.");
+  assert.equal((await say(speech("Mirror, go to sleep"))).body.listen, true);
+  await say(speech("go to sleep"), { addressed: "follow-up" });
+  assert.match(brain.runs[6].prompt, /^You said: "I could not hear that properly\. Please say it again\."\nHeard in answer:\n"go to sleep"/);
+  assert.equal(brain.judged.length, 2);
+});
+
+test("a confirmation that comes with the call is the answer; when the call fails it is dropped", async (t) => {
+  const { say, ask, events } = await startCompanion(t, [
+    { calls: [{ tool: "board_add", args: { kind: "todo", title: "Milk", closing: "**Milk** is on\nyour list." } }], text: "must not be used" },
+    { calls: [{ tool: "set_background", args: { video: "no-such-film", closing: "The film is on." } }], text: "I don't have that film." },
+    { calls: [{ tool: "set_power", args: { state: "awake", closing: "I'm awake." } }, { tool: "present", args: { headline: "Two things", rows: [{ text: "Milk" }] } }] },
+  ]);
+  const added = (await say(speech("Mirror, add milk"))).body;
+  assert.deepEqual([added.reply, added.acted, added.listen], ["Milk is on your list.", ["board_add"], true]);
+  assert.equal((await ask("put the no such film on")).body.reply, "I don't have that film.");
+  const card = (await ask("wake up and show my list")).body;
+  assert.deepEqual([card.reply, card.details.length], ["Two things", 1], "a card still wins");
+  assert.deepEqual(events().filter((entry) => entry.event === "exchange").map((entry) => entry.closing), [true, false, undefined]);
 });
 
 test("after a pause or in answer to a question the words are taken as they are", async (t) => {
@@ -150,7 +367,7 @@ test("nothing intelligible is ignored without asking the model", async (t) => {
   for (const words of ["Mirror.", "Mirror, a", "", "[BLANK_AUDIO]", "Mirror (music)", "..."]) {
     const { status, body } = await say(speech(words));
     assert.equal(status, 200);
-    assert.deepEqual([body.ignored, body.reason, body.reply, body.listen], [true, "nothing-heard", "", false], `for "${words}"`);
+    assert.deepEqual([body.ignored, body.reason, body.reply, body.listen], [true, "nothing-heard", "", words.startsWith("Mirror")], `for "${words}"`);
   }
   assert.equal(stt.heard, 6);
   // Digital silence and a recording too short to hold a word do not even reach speech-to-text.
@@ -167,7 +384,7 @@ test("words not meant for the mirror are ignored by the model's decision", async
     { calls: [{ tool: "ignore", args: { reason: "a remark about a mirror, not a request" } }, { tool: "set_power", args: { state: "asleep" } }] },
     { calls: [{ tool: "ignore", args: { reason: "still a remark about a mirror" } }] },
   ]);
-  const { status, body } = await say(speech("The mirror in the hall needs cleaning before the guests arrive."));
+  const { status, body } = await say(speech("The mirror in the hall needs cleaning before the guests arrive."), { addressed: "window" });
   assert.equal(status, 200);
   assert.deepEqual(body, {
     id: "utt-1",
@@ -181,12 +398,11 @@ test("words not meant for the mirror are ignored by the model's decision", async
     ms: body.ms,
   });
   assert.equal(mirror.state.automation.sleeping, false, "ignore ends the turn");
-  assert.match(brain.runs[1].prompt, /^Weigh those words once more/, "it is only dropped at a second look");
-  assert.equal(brain.runs[1].fresh, false);
+  assert.equal(brain.runs.length, 2);
   assert.equal(brain.ended, 1, "overheard talk does not leave a conversation open");
 });
 
-test("a question sets listen, and only a question", async (t) => {
+test("for someone who types, a question sets listen, and only a question", async (t) => {
   const { ask } = await startCompanion(t, [{ text: "Which film: the flowers or the seasons?" }, { text: "The flowers are on." }]);
   const first = (await ask("change the film")).body;
   assert.deepEqual([first.reply, first.listen], ["Which film: the flowers or the seasons?", true]);
@@ -214,7 +430,7 @@ test("words that were surely for the mirror cannot be passed over as talk: the m
   const { ask, say, brain } = await startCompanion(t, [
     passedOver, { text: "Two are due tomorrow." },
     passedOver, { text: "The alarm at 6:30 and the trash at 7." },
-    passedOver, passedOver,
+    { text: "Two." },
     passedOver, passedOver,
     passedOver, { calls: [{ tool: "set_brightness", args: { change: "brighter" } }], text: "A step brighter." },
   ]);
@@ -229,12 +445,15 @@ test("words that were surely for the mirror cannot be passed over as talk: the m
   const named = (await say(speech("Mirror, which reminders are due tomorrow?"))).body;
   assert.deepEqual([named.ignored, named.reply], [false, "The alarm at 6:30 and the trash at 7."]);
   assert.equal(brain.runs.length, 4);
-  // Without the name in the transcript it may have been talk, as may what followed the name after a pause.
+  // Without the name in the transcript it may be talk, and that is asked apart; what followed the name after a pause is weighed twice.
+  brain.talk = ["Which reminders are due tomorrow?"];
   const unnamed = (await say(speech("Which reminders are due tomorrow?"))).body;
   assert.deepEqual([unnamed.ignored, unnamed.reason, unnamed.reply], [true, "not-addressed", ""]);
   const later = (await say(speech("Which reminders are due tomorrow?"), { addressed: "window" })).body;
   assert.equal(later.ignored, true);
-  assert.equal(brain.runs.length, 8, "each was looked at twice before it was dropped");
+  assert.equal(brain.runs.length, 7);
+  assert.match(brain.runs[6].prompt, /^Weigh those words once more/, "it is only dropped at a second look");
+  assert.equal(brain.runs[6].fresh, false);
   // Passed over at first and taken up at the second look.
   const rescued = (await say(speech("Make it a bit brighter."), { addressed: "window" })).body;
   assert.deepEqual([rescued.ignored, rescued.reason, rescued.reply], [false, "", "A step brighter."]);

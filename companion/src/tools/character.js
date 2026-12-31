@@ -71,6 +71,7 @@ export function characterTools({ mirror }) {
         "Blink is two eyes, Wisp a ghost, Mochi a cat, Lune a moon.",
       schema: z.object({ character: z.string().min(1) }),
       changes: true,
+      settled: ["character", "was", "changed"],
       async handler({ character }) {
         const before = await mirror.get("/api/v1/assistant");
         const known = Array.isArray(before.mascots) ? before.mascots : [];
@@ -117,6 +118,7 @@ export function characterTools({ mirror }) {
         side: z.enum(SIDES).optional(),
       }),
       changes: true,
+      settled: ["answersAt", "was", "changed"],
       async handler({ height, side }) {
         if (height === undefined && side === undefined) return { error: "Give height, side or both." };
         const before = await mirror.get("/api/v1/assistant");

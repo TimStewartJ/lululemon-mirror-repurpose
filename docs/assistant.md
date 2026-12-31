@@ -36,10 +36,10 @@ which fades in when there is something to say and out again afterwards:
 
 | The glass shows | Meaning |
 |---|---|
-| Three dots breathing, and **Listening** | The Mirror heard its name and waits for what follows. |
-| Three dots running one after the other | The Mirror heard a request, and is taking it down or waiting for the answer. |
+| **Listening** | The Mirror heard its name, or somebody speaking on after an answer, and takes down what is said. |
+| **One moment**, over a bar that goes to and fro | The Mirror has the request and waits for the answer. |
 | Your words, small and in quotation marks | What the companion understood you to say. They stay above the answer, so that a mishearing can be seen for what it is. |
-| A sentence | The answer. It stays for about as long as it takes to read, at most fourteen seconds. |
+| A sentence | The answer. It stays for about as long as it takes to read, and for as long as you can go on without the name; it makes room when you do. A question stays while you answer it. |
 | A heading with rows under it | An answer in several parts, such as where the day stands: each row has a label (**WEATHER**, **MISSED**, **TODAY**) and a line or two of words. It stays longer, up to thirty seconds. |
 | A sentence that ends in a question mark | The assistant needs to know more. Answer within ten seconds, without the name. |
 | **The assistant isn't answering** | The companion could not be reached or failed. The controls say why. |
@@ -48,6 +48,22 @@ The Mirror's own commands never go to the companion: "Mirror, go to sleep"
 works at once, and without a network. Everything else that follows the name
 does. You can also pause after "Mirror", wait for **Listening**, and then
 ask.
+
+### A conversation
+
+The name is needed once. After an answer the Mirror goes on listening for
+eight seconds, or ten if it asked you something, so you can simply carry on:
+"Hey Mochi, will it rain tomorrow?", "And on Friday?", "Then remind me to
+take an umbrella." When nobody speaks in that time, the next request needs
+the name again.
+
+A [line of light](voice.md#when-to-talk) around the edge of the glass says
+when to talk: on means talk, off means wait. It slowly runs out while the
+Mirror waits for you to go on.
+
+Whatever is said in the room in those seconds goes to the companion too. It
+is told that no name was heard, and drops what does not carry on the
+conversation or ask it for something.
 
 ### Greetings
 
@@ -79,7 +95,7 @@ greeting, "Mirror, dismiss those" marks the ones it has just listed as done.
 The Mirror can answer as a small character that stands above its words.
 Choose one under **Settings > Assistant > Character** in the controls; it
 says hello on the glass when you do. With **None**, which is how a Mirror
-starts, the panel shows its dots as before.
+starts, the panel shows three breathing dots beside **Listening** instead.
 
 With the assistant on you can also ask for one: "Mirror, be the cat",
 "Mirror, can you be a ghost?", "Mirror, next character", "Mirror, no
@@ -100,7 +116,7 @@ All four act the same things out, each with the body it has:
 | The Mirror heard its name | comes up, all eyes, and sound reaches it in small arcs. |
 | It works on a request | looks up and about, and three dots rise from it. |
 | The companion understood the words | nods. |
-| The answer arrives | says it, and then stays beside it, blinking now and then. |
+| The answer arrives | says it, and then listens for what you say to it. |
 | The answer is a question | tilts its head and waits. |
 | A command was carried out | smiles, with a small hop. |
 | You greeted it | waves. |
@@ -218,22 +234,30 @@ to play need an address, which nobody dictates.
 1. The recogniser on the Mirror hears its name, followed by something that
    is not one of its commands. It must be sure of the name; what follows it
    may be anything.
-2. The glass shows the dots. The Mirror waits until you have stopped
+2. The Mirror waits until you have stopped
    talking: until the room is as quiet as before and the recogniser has no
-   more words under way, for at most twelve seconds.
+   more words under way, for at most twelve seconds. Then the light goes out
+   and the glass shows **One moment**.
 3. That stretch of sound, from a second before the name, is cut out of
    the half minute that the recogniser's process keeps in memory, and sent
-   to the companion.
-4. The companion transcribes it, shows the words on the glass, and gives
-   them to the model together with tools for the Mirror. The model may use
-   several of them, and may look at a picture of the glass.
-5. The companion's answer comes back and is shown. If it is a question, the
-   next thing said within ten seconds goes to the companion as well, name
-   or no name.
+   to the companion. If you paused after the name, the sound of the name is
+   put in front of the request and the pause is left out, so that the
+   companion can check for itself that the Mirror was called.
+4. The companion transcribes it and looks for the name in the words. If the
+   name is there, the words are shown on the glass and always answered. If
+   it is not, the model is asked separately whether they were said to the
+   Mirror or to people. The words are shown once it is known that they were
+   for the Mirror, and nothing is changed before that. Talk between people
+   is let pass, and an open conversation goes on as if it had not been said.
+   The model that answers has tools for the Mirror, may use several of them,
+   and may look at a picture of the glass.
+5. The companion's answer comes back and is shown. What is said next, within
+   eight seconds or ten after a question, goes to the companion as well, name
+   or no name. It is checked in the same way unless it answers a question.
 
-From the last word to the answer takes about five seconds with the
+From the last word to the answer takes about three to four seconds with the
 companion in this repository: one for the Mirror to be sure that you have
-finished, one or two to transcribe, and three or more for the model.
+finished, less than one to transcribe, and one and a half to two for the model.
 
 ## What leaves the Mirror
 
@@ -245,7 +269,7 @@ With it switched on:
 - **The sound of each request** goes to the companion, over your own
   network and nowhere else: from a second before the name to half a
   second after you stop. Talk that does not begin with the Mirror's name is
-  not sent. The recogniser can take other talk for its name, about as often
+  not sent, except in the seconds after an answer in which the light is on. The recogniser can take other talk for its name, about as often
   as it would otherwise have shown **Didn't catch that**; that stretch is
   then sent too, and the companion is told to drop what was not meant for
   the Mirror.
@@ -342,10 +366,11 @@ address in its settings. Anything that answers these four routes can be a
 companion.
 
 `POST /v1/utterance` carries a spoken request: a WAV file (`audio/wav`,
-16 kHz, one channel, 16 bits) of twelve seconds at most, with two headers.
-`X-Mirror-Addressed` is `name` (the request began with the name, which is
-in the sound), `window` (it followed the name after a pause; the name is
-not in the sound) or `follow-up` (it answers the companion's question).
+16 kHz, one channel, 16 bits) of sixteen seconds at most, with two headers.
+`X-Mirror-Addressed` is `name` (the sound begins with the name, whether or
+not there was a pause after it), `window` (it followed the name, whose sound
+is no longer there) or `follow-up` (it was said without the name while the
+Mirror went on listening after an answer).
 `X-Mirror-Utterance` is an id for the request. `POST /v1/ask` carries a
 typed one: `{"text": "...", "source": "controls"}`. A greeting that the
 Mirror recognised itself arrives the same way, as
@@ -371,8 +396,8 @@ also is. All are answered with:
 |---|---|
 | `heard` | What was understood, for **Asked lately**. |
 | `reply` | The line to show, at most 200 characters; longer is cut. Empty shows nothing. |
-| `ignored` | True if the request was not meant for the Mirror or held nothing. The dots go away and nothing is shown. |
-| `listen` | True if `reply` is a question: what is said next, within ten seconds, is sent as a `follow-up`. |
+| `ignored` | True if the request was not meant for the Mirror or held nothing. **One moment** goes away and nothing is shown. |
+| `listen` | True if the Mirror should go on listening after `reply`: what is said within the next eight seconds, or ten if `reply` ends in a question mark, is sent as a `follow-up`. With `ignored` and the `reason` `nothing-heard` it means that the name was said and nothing after it: the Mirror then shows **Listening** and waits for the request. |
 | `acted` | The names of what the companion did. If `set_power` is among them, a dark Mirror is not woken for the answer. |
 | `details` | Optional: up to five rows to show under `reply`, which is then their heading. Each is `{"label": "Weather", "text": "Clear, 31° later"}`: a label of at most 14 characters, which may be empty or left out, and a text of 1 to 90. More rows are dropped and longer ones cut. |
 | `seconds` | Optional: how long to show the answer, 2 to 30. Without it the Mirror goes by the length of what there is to read. |

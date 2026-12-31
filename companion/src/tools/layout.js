@@ -61,6 +61,7 @@ export function layoutTools({ mirror }) {
         overlapOk: z.boolean().optional().describe("True only when the person wants widgets to lie over one another."),
       }),
       changes: true,
+      settled: ["changed", "widgets"],
       async handler({ changes, overlapOk }, turn) {
         const layout = await mirror.get("/api/v1/dashboard/layout");
         const result = applyChanges(layout, changes, { overlapOk });

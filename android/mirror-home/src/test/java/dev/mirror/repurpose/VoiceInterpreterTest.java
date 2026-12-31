@@ -26,7 +26,7 @@ public final class VoiceInterpreterTest {
     @Test
     public void changingThePhraseClearsTheOldWakeAndAnswerWindows() {
         heard("mirror", 0);
-        interpreter.awaitAnswer(0);
+        interpreter.awaitAnswer(0, true);
         interpreter.setWakePhrase("hello friend");
         assertFalse(interpreter.windowOpen(1000));
         assertEquals(VoiceInterpreter.Kind.OTHER,

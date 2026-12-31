@@ -123,7 +123,11 @@ class FirmwareTest(unittest.TestCase):
             REPO / "android" / "ota-updater" / "src" / "main" / "java" / "dev" / "mirror" / "repurpose"
             / "updater" / "SupportedFirmware.java"
         ).read_text(encoding="utf-8")
-        declaration = java.split("SILVERING_PATTERN =", 1)[1].split(";", 1)[0]
+        def declared(name):
+            return java.split(f"{name} =", 1)[1].split(";", 1)[0]
+
+        # The build's part of the pattern is shared with another firmware's.
+        declaration = declared("SILVERING_PATTERN").replace("MMB29M_MSM8916_PATTERN", declared("MMB29M_MSM8916_PATTERN"))
         literals = re.findall(r'"((?:[^"\\]|\\.)*)"', declaration)
         self.assertEqual(mirrorctl.SILVERING_FINGERPRINT, "".join(literals).replace("\\\\", "\\"))
 

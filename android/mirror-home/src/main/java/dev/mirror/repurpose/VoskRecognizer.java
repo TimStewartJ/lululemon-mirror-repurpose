@@ -85,12 +85,12 @@ final class VoskRecognizer implements Closeable {
         return samplesHeard;
     }
 
-    /** Whether the recogniser holds words of a sentence that it has not ended yet. */
-    boolean wordsUnderWay() {
+    /** What the recogniser takes the words to be of a sentence that it has not ended yet; empty for none. */
+    String wordsUnderWay() {
         try {
-            return !new org.json.JSONObject(recognizer.getPartialResult()).optString("partial", "").isEmpty();
+            return new org.json.JSONObject(recognizer.getPartialResult()).optString("partial", "");
         } catch (org.json.JSONException unreadable) {
-            return false;
+            return "";
         }
     }
 

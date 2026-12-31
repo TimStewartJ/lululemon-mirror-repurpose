@@ -163,23 +163,19 @@ public final class AssistantManager {
     /**
      * Someone said something to the Mirror that is for the assistant.
      *
-     * @param from where the words lie in what the recogniser's process heard; -1 if unknown
+     * @param span where the words lie in what the recogniser's process heard
+     * @param addressed how they were addressed to the Mirror; see {@link VoiceInterpreter}
      * @param injected the words themselves when a debug build was handed them in place of sound
      */
-    void heardRequest(VoiceManager voice, long from, long to, String addressed, String injected) {
-        AutomationManager automation = AutomationManager.getInstance(context);
-        if (automation.isSleeping() && "inactivity".equals(automation.sleepReason())) {
-            // Dark because nobody was there: whoever speaks is there now. A Mirror
-            // that was told to sleep, or sleeps by its schedule, waits for the answer.
-            automation.wakeForPresence();
-        }
-        show(KIND_THINKING, "", THINKING_MILLIS);
+    void heardRequest(VoiceManager voice, SpokenSpan span, String addressed, String injected) {
+        AutomationManager.getInstance(context).wakeForVoice();
         synchronized (this) {
             waiting++;
         }
-        if (from < 0 || to <= from) {
+        if (!span.known()) {
             if (BuildConfig.DEBUG && injected != null) {
                 String text = injected;
+                show(KIND_THINKING, "", THINKING_MILLIS);
                 exchanges.execute(() -> finish("voice", voice, "", exchange(() -> postAsk(text, "test"))));
             } else {
                 finish("voice", voice, "", Result.failed("Nothing was recorded of what was said"));
@@ -188,12 +184,14 @@ public final class AssistantManager {
         }
         String id = UUID.randomUUID().toString();
         File file = new File(context.getCacheDir(), "utterance-" + id + ".wav");
-        voice.cut(from, to, file, samples -> {
+        voice.cut(span, file, samples -> {
             if (samples <= 0) {
                 file.delete();
                 finish("voice", voice, "", Result.failed("Nothing was recorded of what was said"));
                 return;
             }
+            // Only now: until the request is written down, whoever spoke may still be speaking.
+            show(KIND_THINKING, "", THINKING_MILLIS);
             exchanges.execute(() -> {
                 Result result = exchange(() -> postUtterance(file, addressed, id));
                 file.delete();
@@ -229,10 +227,12 @@ public final class AssistantManager {
                 AssistantReply reply = result.reply;
                 long shown = 1_200L;
                 if (reply != null && !reply.ignored && !reply.reply.isEmpty()) {
-                    shown = reply.millis();
+                    boolean leaves = then != null;
+                    long open = leaves ? 0 : listenOn(VoiceManager.getInstance(context), reply);
+                    shown = Math.max(reply.millis(), open);
                     GlassCaption.show(new GlassCaption.Caption(
                             KIND_NOTICE, reply.reply, "", reply.details, shown,
-                            "good-night".equals(id) ? GlassCaption.MOOD_SLEEP : GlassCaption.MOOD_GREET));
+                            leaves ? GlassCaption.MOOD_SLEEP : GlassCaption.MOOD_GREET));
                 }
                 if (then != null) {
                     afterShown = then;
@@ -499,7 +499,11 @@ public final class AssistantManager {
                 return;
             }
             if (reply.ignored || reply.reply.isEmpty()) {
-                show(KIND_CLEAR, "", 0);
+                if (reply.listen && voice != null) {
+                    voice.called();
+                } else if (!busy() && (voice == null || !voice.attends())) {
+                    show(KIND_CLEAR, "", 0);
+                }
                 return;
             }
             AutomationManager automation = AutomationManager.getInstance(context);
@@ -507,18 +511,37 @@ public final class AssistantManager {
                 // Someone asked and was answered: the answer has to be seen.
                 automation.wakeForPresence();
             }
+            // It stays for as long as the next request needs no name, so that there is something to reply to.
+            long open = listenOn(voice, reply);
+            String mood = open == 0 ? "" : reply.asks() ? GlassCaption.MOOD_CURIOUS : GlassCaption.MOOD_ATTENTIVE;
             // With what was understood above it, so that a mishearing can be seen for what it is.
             GlassCaption.show(new GlassCaption.Caption(
                     KIND_REPLY,
                     reply.reply,
                     reply.heard.isEmpty() ? typed : reply.heard,
                     reply.details,
-                    reply.millis(),
-                    reply.listen ? GlassCaption.MOOD_CURIOUS : ""));
-            if (reply.listen && voice != null) {
-                voice.awaitAnswer();
-            }
+                    Math.max(reply.millis(), open),
+                    mood));
         });
+    }
+
+    /** Whether something else that was asked is still being worked on. */
+    private synchronized boolean busy() {
+        return waiting > 0;
+    }
+
+    /**
+     * After an answer the Mirror goes on listening, if its companion says so
+     * and the glass can show it.
+     *
+     * @param voice what listens; null for a request that was not spoken
+     * @return for how long somebody may begin to speak, in milliseconds; 0 for not at all
+     */
+    private long listenOn(VoiceManager voice, AssistantReply reply) {
+        // While the answer to something asked meanwhile is still to come, whoever spoke waits.
+        return !busy() && voice != null && reply.listen && !AutomationManager.getInstance(context).isSleeping()
+                ? voice.awaitAnswer(reply.asks())
+                : 0L;
     }
 
     /** Counts a request and keeps what came of it for the controls. Any thread. */

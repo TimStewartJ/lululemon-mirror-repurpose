@@ -106,6 +106,11 @@ final class RequestEnd {
         return threshold;
     }
 
+    /** For how long nothing has been loud enough to be speech, in milliseconds. */
+    int quietMs(long heard) {
+        return (int) ((heard - loudAt) * 1000 / VoiceService.SAMPLE_RATE);
+    }
+
     /** How loud some sound is: the root of its mean square. */
     static double level(short[] samples, int offset, int count) {
         if (count <= 0) {
@@ -133,9 +138,14 @@ final class RequestEnd {
      * between words.
      */
     static double threshold(double[] room, double[] speech) {
-        double floor = Math.max(1.0, percentile(room, 10));
+        double floor = quiet(room);
         double spoken = percentile(speech, 75);
         return Math.max(LEAST_THRESHOLD, Math.max(floor * 2, Math.sqrt(floor * spoken)));
+    }
+
+    /** How loud a room is at its quietest. */
+    static double quiet(double[] room) {
+        return Math.max(1.0, percentile(room, 10));
     }
 
     private static double percentile(double[] values, int percent) {

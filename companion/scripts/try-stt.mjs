@@ -11,8 +11,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { withoutName } from "../src/assistant.js";
 import { defaultPython, expandHome, loadConfig } from "../src/config.js";
+import { withoutName } from "../src/name.js";
 import { createStt } from "../src/stt.js";
 import { readWav } from "../src/wav.js";
 

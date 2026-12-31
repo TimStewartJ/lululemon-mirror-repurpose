@@ -28,6 +28,7 @@ export function talkTools({ mirror, memory, clock }) {
         "Keeps one line about this household for later conversations: a preference, a name, a routine. " +
         "Use it when someone asks you to remember something, or states a lasting preference.",
       schema: z.object({ note: z.string().min(1).max(200) }),
+      settled: ["remembered"],
       async handler({ note }) {
         return memory.remember(note);
       },
@@ -36,6 +37,7 @@ export function talkTools({ mirror, memory, clock }) {
       name: "forget",
       description: "Removes every remembered line that contains the given words.",
       schema: z.object({ containing: z.string().min(3) }),
+      settled: ["forgotten"],
       async handler({ containing }) {
         return memory.forget(containing);
       },

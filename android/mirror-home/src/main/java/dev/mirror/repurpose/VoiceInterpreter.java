@@ -27,6 +27,13 @@ final class VoiceInterpreter {
     static final double MIN_CONFIDENCE = 0.8;
     /** How long an answer may take to begin after the assistant asked a question. */
     static final long ANSWER_MS = 10_000L;
+    /** How long after any other answer the next request needs no name. */
+    static final long FOLLOW_UP_MS = 8_000L;
+    /**
+     * Speech that began longer than this before the assistant's answer was
+     * shown is no reply to it.
+     */
+    private static final long EARLY_MS = 300L;
 
     /** How a request for the assistant was addressed to the Mirror. */
     static final String BY_NAME = "name";
@@ -68,7 +75,10 @@ final class VoiceInterpreter {
     private static final Outcome OTHER = new Outcome(Kind.OTHER, null);
 
     private long windowUntilMs = -1;
+    private long answerFromMs = -1;
     private long answerUntilMs = -1;
+    /** Whether what the assistant said was a question, so that what follows is its answer and no command. */
+    private boolean asked;
     private String wakePhrase;
 
     VoiceInterpreter(String wakePhrase) {
@@ -119,16 +129,18 @@ final class VoiceInterpreter {
                 ? sure
                 : nameConfidence >= MIN_CONFIDENCE;
         boolean windowOpen = windowOpen(startMs);
-        boolean answerAwaited = assistant && answerUntilMs >= 0 && startMs <= answerUntilMs;
+        boolean answerAwaited = assistant && answerUntilMs >= 0
+                && startMs <= answerUntilMs && startMs >= answerFromMs - EARLY_MS;
+        boolean commandOpen = windowOpen || (answerAwaited && !asked);
         if (wakeWords > 0 && rest.isEmpty()) {
             if (!sure || !nameSure) {
                 return new Outcome(Kind.UNSURE, null);
             }
-            windowUntilMs = endMs + WINDOW_MS;
+            called(endMs);
             return new Outcome(Kind.WAKE, null);
         }
         VoiceCommands.Command command = VoiceCommands.forWording(rest);
-        if (command != null && (wakeWords > 0 || windowOpen) && sure && (wakeWords == 0 || nameSure)) {
+        if (command != null && (wakeWords > 0 || commandOpen) && sure && (wakeWords == 0 || nameSure)) {
             windowUntilMs = -1;
             answerUntilMs = -1;
             return new Outcome(Kind.COMMAND, command);
@@ -154,9 +166,30 @@ final class VoiceInterpreter {
         return OTHER;
     }
 
-    /** The assistant asked something: what is said next is its answer, name or no name. */
-    void awaitAnswer(long nowMs) {
-        answerUntilMs = nowMs + ANSWER_MS;
+    /** The Mirror was called by its name alone: a request may follow. */
+    void called(long nowMs) {
+        windowUntilMs = nowMs + WINDOW_MS;
+        answerUntilMs = -1;
+    }
+
+    /**
+     * The assistant has answered: what is said next is for it, name or no name.
+     *
+     * @param question whether it asked something, for which people take longer
+     */
+    void awaitAnswer(long nowMs, boolean question) {
+        answerFromMs = nowMs;
+        answerUntilMs = nowMs + awaitedMs(question);
+        asked = question;
+    }
+
+    static long awaitedMs(boolean question) {
+        return question ? ANSWER_MS : FOLLOW_UP_MS;
+    }
+
+    /** Until when speech may begin that needs no name; -1 if none may. */
+    long openUntil() {
+        return Math.max(windowUntilMs, answerUntilMs);
     }
 
     /** Whether a command without the wake word would count at this time. */

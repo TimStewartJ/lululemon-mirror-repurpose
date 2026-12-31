@@ -111,6 +111,9 @@ export function momentTools({ mirror, clock }) {
         motion: z.enum(["none", "pulse", "float", "spin"]).optional(),
       }),
       changes: true,
+      settled: ["showing", "kind", "leavesIn", "runsOutIn", "replaced"],
+      // A timer is also a reminder on the board: nobody is told when a countdown alone runs out.
+      halfOf: ({ kind }) => kind === "countdown",
       async handler(args, turn) {
         const { kind } = args;
         const moment = { kind };

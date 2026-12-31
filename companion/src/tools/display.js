@@ -53,6 +53,15 @@ export function displayTools({ mirror, clock }) {
     return named.length === 1 ? named[0] : -1;
   }
 
+  /** What is told of a darkening that nobody spoke of and that stays. */
+  function stillDarkened(background) {
+    if (!(background?.dim > 0)) return {};
+    return {
+      darkenedBy: `${background.dim}%`,
+      note: `It is still darkened by ${background.dim}%, as before. If it was to be brighter, call again with dim: 0.`,
+    };
+  }
+
   /** Changes what the layout says of the background: its kind, its colours, its photo, how far it is darkened. */
   async function restyle({ mode, photo, color, secondColor, dim }) {
     const layout = await mirror.get("/api/v1/dashboard/layout");
@@ -110,7 +119,8 @@ export function displayTools({ mirror, clock }) {
     }
     if (dim !== undefined) background.dim = dim;
     // A darkening that is left in force is told as well: it is easily taken to have gone with the old background.
-    if (dim !== undefined || background.dim > 0) answer.darkenedBy = `${background.dim ?? 0}%`;
+    if (dim !== undefined) answer.darkenedBy = `${dim}%`;
+    else Object.assign(answer, stillDarkened(background));
     layout.background = background;
     await saveLayout(mirror, layout);
     return answer;
@@ -162,6 +172,7 @@ export function displayTools({ mirror, clock }) {
         "while asleep this way, walking past does not wake it.",
       schema: z.object({ state: z.enum(["asleep", "awake"]) }),
       changes: true,
+      settled: ["power"],
       async handler({ state }) {
         const after = await mirror.call("POST", `/api/v1/automation/${state === "asleep" ? "sleep" : "wake"}`);
         return { power: after.sleeping ? "asleep" : "awake" };
@@ -177,6 +188,7 @@ export function displayTools({ mirror, clock }) {
         change: z.enum(["brighter", "dimmer"]).optional(),
       }),
       changes: true,
+      settled: ["wakeBrightness", "was", "changed"],
       async handler({ level, change }) {
         if ((level === undefined) === (change === undefined)) {
           return { error: "Give either level or change, not both and not neither." };
@@ -228,6 +240,7 @@ export function displayTools({ mirror, clock }) {
         dim: z.number().int().min(0).max(90).optional(),
       }),
       changes: true,
+      settled: ["showing", "background", "photo"],
       async handler({ video, mode, photo, color, secondColor, dim }) {
         if (secondColor !== undefined && color === undefined) return { error: "secondColor needs color: the two ends of a gradient." };
         const said = { video, photo, color };
@@ -243,7 +256,12 @@ export function displayTools({ mirror, clock }) {
         if (kind === "color" && color === undefined) return { error: "mode color needs color: the colour as #rrggbb." };
         if (video === undefined) return restyle({ mode: kind, photo, color, secondColor, dim });
         const answer = await showFilm(video);
-        if (answer.error || dim === undefined) return answer;
+        if (answer.error) return answer;
+        if (dim === undefined) {
+          const { background } = await mirror.get("/api/v1/dashboard/layout");
+          const dark = stillDarkened(background);
+          return { ...answer, ...dark, ...(answer.note && dark.note ? { note: `${answer.note} ${dark.note}` } : {}) };
+        }
         return { ...answer, ...(await restyle({ dim })) };
       },
     },

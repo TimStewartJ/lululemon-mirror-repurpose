@@ -296,8 +296,23 @@ access.
 | `remember`, `forget` | Keeps or drops a line about the household. |
 | `ignore` | Decides that the words were not meant for the mirror. |
 
+In a conversation, every tool that changes something also takes `closing`:
+the line that confirms it, written together with the call. If the call
+succeeds, that line is the answer, and the model is not asked again to write
+one, which saves about half a second. The line is written before anything has
+happened, so it is used only for one simple act whose result has nothing to
+tell. Each tool names the fields its result holds in that case (`settled`);
+with any other field in it, such as a note or a darkening that stays, the
+model reads the result first and then answers. It also does so when it makes
+more than one call, when the request may be several ("brighter, add milk"),
+and for a countdown, since a timer is a reminder as well. Programs on the network and what the companion does by
+itself do not have this argument.
+
 A request within two minutes of the last one continues the same
-conversation, so "make it bigger" works after "show the clock".
+conversation, so "make it bigger" works after "show the clock". After an
+answer to something said aloud, the mirror goes on listening for a few
+seconds and needs no name for what is said next; the companion asks for that
+with `listen` in its answer.
 
 Four things the model cannot change, and says so when asked: the Wi-Fi,
 which phones are paired, whether the assistant and the listening are
@@ -424,11 +439,46 @@ one thing, and nothing in the quiet hours:
 ### What it listens to
 
 The mirror sends whatever follows its name, and now and then it takes other
-talk for its name. Words that begin with the name, and words typed in the
-controls, are always answered. Others, which followed the name after a pause
-or lost it in transcription, are left to the model, which may drop them as
-talk between people; before it does, it is asked to weigh them a second
-time, because asked once it dropped about one real request in four.
+talk for its name. The companion therefore looks for the name a second time,
+in the words that Whisper wrote. Whisper does not know the name and misspells
+it ("Hey Mira", "Hey Machai"), so the first words are compared with the wake
+phrase by their sounds (`src/name.js`). This works for any phrase and needs no
+list. How the words came decides what happens to them:
+
+| The words | What happens |
+|---|---|
+| Typed in the controls, or beginning with the name | They are always answered. |
+| The name alone | Nothing is answered, and the mirror goes on listening for the request. |
+| Sent for the name, but the name is not in them | A separate question to the model decides whether they were said to the mirror or to people. They are not shown on the glass before that. |
+| Said after an ordinary answer, while the mirror still listens | The same question decides, with the mirror's last answer told. |
+| Said after a question of the mirror's, or after it asked to repeat something | Taken as the answer, unless they plainly are not. |
+| Said after the name and a pause, with the name not in the sound (`window`) | Meant for the mirror, unless they plainly are not. |
+
+The separate question is asked beside the run that answers the words, so a
+request does not wait for it. That run has a copy of the open conversation,
+and the copy takes its place only if the words were for the mirror. No tool
+acts before the decision is there. If the words were for people, the run is
+stopped at once, and the conversation and its time stay as they were. If they
+were for the mirror, they are shown on the glass as heard. The model that has
+the tools and the mirror's state is not the one to ask: it either answers
+what people ask each other or lets requests pass. The question has six
+seconds. If it brings no decision, the words are answered; if the answer
+fails as well, nothing is shown. The log line `request.judged` has each
+decision.
+
+In the last two rows the model itself decides, and is asked to weigh the
+words a second time before it drops them, because asked once it dropped about
+one real request in four.
+
+The log line `exchange` has what is needed to judge this without the
+recordings: `addressed` is how the words came, `named` whether the name was
+found in them (only for words sent for the name), and `closing` whether the
+answer came along with a tool call.
+
+Whisper looks at 15 seconds of sound when the recording has at most 14, and
+otherwise at 30 as it was made to. The short look takes about half the time.
+When the short look finds nothing, fails, repeats itself or is unsure, the
+sound is done again the long way.
 
 ## For other agents: MCP
 
@@ -513,7 +563,8 @@ node scripts/fake-mirror.mjs
 ```
 
 `try-brain` says a set of requests to the real model against a fake mirror
-and checks what came of each, cards and briefings among them. It tries the
+and checks what came of each, cards and briefings among them. It also counts
+the answers that took one call to the model. It tries the
 model in the companion's config unless `--provider` and `--model` name
 another, and needs that provider's sign-in. `try-stt` runs the
 real speech-to-text worker on recordings and prints the transcripts and
@@ -539,6 +590,7 @@ and `say-wav` can be tried from end to end without a mirror.
 | `src/layout.js` | The rules of the mirror's layout, and where a widget can go without covering another. |
 | `src/state.js` | The summary of the mirror that the model reads. |
 | `src/mirror.js` | The client for the mirror's API. |
+| `src/name.js` | Finding the mirror's name at the start of what was said, misspelled or not. |
 | `src/stt.js`, `src/stt_worker.py` | Speech-to-text: the Python worker and what keeps it running. |
 | `src/queue.js` | One agent run at a time, and one change by an agent on the network at a time with it. |
 | `src/config.js`, `src/log.js`, `src/memory.js`, `src/activity.js`, `src/recordings.js`, `src/health.js`, `src/time.js`, `src/wav.js`, `src/reply.js`, `src/clock.js` | One small job each, named by the file. |

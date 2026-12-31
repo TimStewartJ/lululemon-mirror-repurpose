@@ -102,6 +102,7 @@ export function boardTools({ mirror, clock }) {
         ttlSeconds: z.number().int().min(60).max(31_622_400).optional().describe("How long the item stays, counted from now."),
       }),
       changes: true,
+      settled: ["added", "boardNowShown"],
       async handler(args, turn) {
         const item = { kind: args.kind, title: args.title.replace(/\s+/g, " ").trim() };
         if (args.body) item.body = args.body;
@@ -154,6 +155,7 @@ export function boardTools({ mirror, clock }) {
         priority: z.enum(["low", "normal", "high"]).optional(),
       }),
       changes: true,
+      settled: ["updated"],
       async handler({ id, due, ...fields }, turn) {
         if (due !== undefined) {
           const parsed = readDue(due, turn, clock);
@@ -174,6 +176,7 @@ export function boardTools({ mirror, clock }) {
         all: z.enum(["done", "everything"]).optional(),
       }),
       changes: true,
+      settled: ["removed"],
       async handler({ id, all }) {
         if ((id === undefined) === (all === undefined)) {
           return { error: "Give either the id of one item, or all: \"done\" or \"everything\"." };
@@ -182,7 +185,8 @@ export function boardTools({ mirror, clock }) {
           ? `/api/v1/board/items/${encodeURIComponent(id)}`
           : `/api/v1/board/items?${all === "done" ? "done=true" : "all=true"}`;
         const answer = await mirror.call("DELETE", path);
-        return { removed: answer.deleted ?? 0 };
+        const removed = answer.deleted ?? 0;
+        return removed > 0 ? { removed } : { removed, note: "There was nothing of the kind on the board." };
       },
     },
   ];

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A line of light around the edge of the glass says when to talk to the
+  Mirror: on means talk, off means wait ([When to talk](docs/voice.md#when-to-talk)).
+  It comes on while the name is still being said, moves with the voice, runs
+  out when the speaker pauses and goes off when the request is really taken.
+  The panel says **Listening** and **One moment** at the right times too: the
+  sign for working used to come on while the Mirror was still recording.
+- After an answer the Mirror goes on listening for eight seconds, or ten
+  after a question, so a conversation needs the name only once.
+- A request said after a pause brings the sound of the name along, so that
+  the companion can check that the Mirror was called. A name with a short
+  stray word after it counts as the name alone, and words that the recogniser
+  makes of a silent room are no request.
+- A Mirror that is dark because nobody was there lights up when it is called.
+- The companion answers sooner and speaks up less often when it was not
+  meant:
+  - It looks for the wake phrase in the transcript, also when it is
+    misspelled. For words without it, the model is asked separately whether
+    they were meant for the Mirror, and talk between people is let pass.
+  - Transcribing a typical request takes about half as long, and Whisper no
+    longer returns a sentence that nobody said.
+  - A simple action is confirmed without a second call to the model.
+
 - Two messages that anyone on the network could send no longer end a program
   (both found by [@repairman29](https://github.com/repairman29)):
   - The companion answers a request line that names no address, such as
