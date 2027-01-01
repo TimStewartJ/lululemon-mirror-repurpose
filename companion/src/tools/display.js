@@ -223,13 +223,13 @@ export function displayTools({ mirror, clock }) {
         "Changes what is behind the widgets. mode says which kind: \"film\" (back to the film as it was showing; with a film schedule on, the schedule's film), " +
         "\"black\" (plain black, the most mirror-like), \"photo\" (a photo from the mirror's library) or \"color\". " +
         "video: only to change which film plays: a film's id or name from the state, or \"next\" for the one after the film showing. " +
-        "Leave it out to return to the film. " +
+        "Leave it out to return to the film. Asked for something else without a kind (\"something calmer\"), choose a film that fits. " +
         "photo: which photo fills the glass behind the widgets: \"next\", \"previous\", or its number in the library counted from 1. " +
         "Left out, the photo last shown. This is not the photo widget, a small frame among the widgets: " +
         "asked for a photo, change the background and leave the widgets as they are. " +
         "color: a plain colour as #rrggbb; with secondColor, a gradient from the first, top left, to the second, bottom right. " +
         "On this glass dark colours look like mirror and bright ones glow. " +
-        "dim darkens whatever is behind the widgets so that they are easier to read: 0 (not at all) to 90 percent. It may come alone. " +
+        "dim darkens whatever is behind the widgets so that they are easier to read: 0 (not at all) to 90 percent. It may come alone, and it stays when the background is changed, so \"without the darkening\" is dim: 0 in the same call. " +
         "video, photo and color each say their kind, so mode may be left out with them.",
       schema: z.object({
         mode: z.enum(["film", "black", "photo", "color", "gradient"]).optional(),

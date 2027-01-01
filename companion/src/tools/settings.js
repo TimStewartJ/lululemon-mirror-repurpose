@@ -66,7 +66,7 @@ export function settingsTools({ mirror, clock, habits, voice }) {
     {
       name: "set_clock",
       description:
-        "Sets how the mirror's clock reads. format: \"12-hour\" (3:00 PM) or \"24-hour\" (15:00). " +
+        "Sets how the mirror's clock reads (\"use military time\", \"we moved to Denver\"). format: \"12-hour\" (3:00 PM) or \"24-hour\" (15:00). " +
         "timeZone: where the mirror hangs, as an IANA name such as America/New_York or Europe/Berlin; " +
         "work it out from the city or the zone the person names (\"Eastern time\" is America/New_York). " +
         "The mirror follows that zone's daylight saving by itself. Give format, timeZone or both.",
@@ -111,7 +111,7 @@ export function settingsTools({ mirror, clock, habits, voice }) {
     {
       name: "set_display_rules",
       description:
-        "Sets when the display is dark by itself; display in the state shows the rules now. " +
+        "Sets when the display is dark by itself, every day (\"stay on at night\", \"stop going dark when I sit still\"); display in the state shows the rules now. " +
         "awakeFrom and awakeUntil: the hours it is lit each day, as 24-hour HH:MM (\"wake at seven, off at eleven\" is 07:00 and 23:00); " +
         "either alone keeps the other. alwaysAwake: true for no such hours at all. " +
         "sleepWhenNobodyIsThere: whether it goes dark when it has seen nobody for a while and lights up when someone comes; " +
@@ -349,9 +349,8 @@ export function settingsTools({ mirror, clock, habits, voice }) {
         "volume: 0 (silent) to 10; its speakers are loud, 3 is usual and 6 fills a room. Or change: \"louder\" or \"quieter\", one step. " +
         "muted: true for no sound at all until it is false again. " +
         "chime: whether two soft notes say when it is someone's turn to speak, after the name and after an answer. " +
-        "speakAnswers: whether it also says its answers aloud (\"talk to me\", \"say it out loud\"), or only shows them " +
-        "(\"stop talking\", \"just show it\"); that leaves the volume alone. It holds for all answers from then on, so change it only for someone " +
-        "who wants that, and say that you did; not for how one answer is to come (\"give me that in text\", \"read it to me\"). " +
+        "speakAnswers: whether it says all its answers aloud from now on (\"always talk to me\"), or only shows them " +
+        "(\"stop talking\"); that leaves the volume alone. It is not for how one answer is to come (\"say that out loud\", \"just show it\"). " +
         `voice: the name of the voice it says them in, one of ${VOICES.map(({ name, description }) => `${name} (${description})`).join("; ")}. ` +
         "Asked for a kind of voice (\"a man's voice\", \"sound British\"), choose the one that fits best, and another than the present one. " +
         "nightLimit: the most it may be at night, 0 to 10, or \"none\"; nightFrom and nightUntil: that night, as 24-hour HH:MM. " +
@@ -479,7 +478,8 @@ export function settingsTools({ mirror, clock, habits, voice }) {
       name: "set_name",
       description:
         "Gives the mirror the name it shows on the glass (in the name widget) and in the phone controls: name in the state. " +
-        "It does not change the wake phrase. Use set_wake_phrase for what people say to be heard.",
+        "It does not change the wake phrase, which the result tells: say that people still call you with it. " +
+        "For what people say to call you, use set_wake_phrase.",
       outside:
         "Gives the mirror the name it shows on the glass (in the name widget) and in the phone controls: name in the state. " +
         "It does not change the wake phrase. Use set_wake_phrase for what the mirror listens for.",
@@ -488,7 +488,8 @@ export function settingsTools({ mirror, clock, habits, voice }) {
       async handler({ name }) {
         const wanted = name.trim().replace(/\s+/g, " ");
         if (!wanted) return { error: "A name needs at least one letter." };
-        const was = (await mirror.get("/api/v1/status")).displayName ?? "";
+        const status = await mirror.get("/api/v1/status");
+        const was = status.displayName ?? "";
         if (wanted === was) return { name: was, changed: false, note: "That is the name already." };
         try {
           await mirror.call("POST", "/api/v1/control/name", { body: { name: wanted } });
@@ -496,7 +497,8 @@ export function settingsTools({ mirror, clock, habits, voice }) {
           if (!(error instanceof MirrorRefused) || error.status !== 503) throw error;
           return { error: "The mirror's own system did not take the new name. Nothing was changed." };
         }
-        return { name: wanted, was, changed: true };
+        const wakePhrase = status.voice?.wakePhrase;
+        return { name: wanted, was, changed: true, ...(wakePhrase ? { stillCalledWith: wakePhrase } : {}) };
       },
     },
     {
@@ -504,7 +506,7 @@ export function settingsTools({ mirror, clock, habits, voice }) {
       description:
         "Reads or changes what you do without being asked. greet: a line for someone who walks up after the display was dark a while. " +
         "morningBriefing: the day's card for the first person of the morning. reminders: a card the minute a reminder falls due. " +
-        "tidy: now and then one small improvement of the display, such as a film that suits the time of day; tidyEveryMinutes: how often (5 to 1440). " +
+        "tidy: now and then one small improvement of the display: finished items taken off the board, a film that suits the time of day (\"leave the films alone\"); tidyEveryMinutes: how often (5 to 1440). " +
         "quietHours: the hours in which you do none of this, as \"22:30-06:30\", or \"none\". " +
         "Give only what is to change. With no arguments it changes nothing and tells how they are set.",
       schema: z.object({

@@ -357,7 +357,7 @@ test("set_text_color colours the writing on the glass and can give it back its o
 test("set_name gives the mirror the name it shows", async (t) => {
   const tools = await startTools(t);
   const { use, fake, mirror, clock } = tools;
-  assert.deepEqual(await use("set_name", { name: "  Hallway   mirror " }), { name: "Hallway mirror", was: "Mirror", changed: true });
+  assert.deepEqual(await use("set_name", { name: "  Hallway   mirror " }), { name: "Hallway mirror", was: "Mirror", changed: true, stillCalledWith: "hey mirror" });
   assert.deepEqual(written(fake), [["POST", "/api/v1/control/name", { name: "Hallway mirror" }]]);
   assert.equal((await fetchState(mirror, clock)).snapshot.name, "Hallway mirror");
   assert.deepEqual(await use("set_name", { name: "Hallway mirror" }), { name: "Hallway mirror", changed: false, note: "That is the name already." });

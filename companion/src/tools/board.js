@@ -89,7 +89,7 @@ export function boardTools({ mirror, clock }) {
       name: "board_add",
       description:
         "Puts a note, to-do or reminder on the mirror's board, and shows the board if it was hidden. " +
-        "A reminder needs due; a to-do may have one; a note has none. A timer (\"ten minutes\") is a reminder due then. " +
+        "A reminder needs due; a to-do may have one; a note has none. A note also keeps a message for someone to find later. A timer (\"ten minutes\") is a reminder due then, beside a countdown made with show_moment. " +
         "due is ISO 8601 with the mirror's UTC offset, worked out from now.local in the state, " +
         "for example 2026-10-04T07:00:00-07:00. Keep the title to a few words that read well from across a room; " +
         "put detail in body. Without ttlSeconds a to-do with no due time stays a week, and anything else leaves a day after it was written or was due.",
@@ -170,7 +170,7 @@ export function boardTools({ mirror, clock }) {
     {
       name: "board_remove",
       description:
-        "Takes items off the board: one by its id, every finished one with all \"done\", or the whole board with all \"everything\".",
+        "Takes items off the board: one by its id, every finished one with all \"done\", or the whole board, its notes too, with all \"everything\".",
       schema: z.object({
         id: z.string().min(1).optional(),
         all: z.enum(["done", "everything"]).optional(),

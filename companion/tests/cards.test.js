@@ -186,7 +186,7 @@ test("after a briefing that named missed items, \"dismiss those\" is told which 
       /\n\nA moment ago the glass showed this briefing: Good morning \/ Weather: Overcast, 12° now\. High 16°, rain likely by 11 AM\. \/ Missed: Take the "blue" pills, 1 hour ago · Stretch, yesterday 9:12 PM \/ To do: Buy milk\nThe missed items were: "Take the "blue" pills" \(id pill0001\), "Stretch" \(id ab12cd34\)\. If the person now dismisses or clears "those", "them" or "that", or says they did it or got it, mark these done with board_update\.\n\nThe mirror now:\n\{/,
     );
   }
-  assert.match(brain.runs[0].system, /To dismiss, clear or tick off a reminder or a to-do means the same: mark it done with board_update\./);
+  assert.match(brain.runs[0].system, /To dismiss, clear or tick off one of them is to mark it done with board_update\./);
   assert.deepEqual(mirror.state.board.items.map((item) => [item.id, item.done]), [["ab12cd34", true], ["pill0001", true], ["milk0001", false]]);
   // Once they were dealt with, the briefing is out of date and is not told again.
   await ask("anything else?");
@@ -240,7 +240,7 @@ test("the model answers a greeting in other words with the briefing tool, and th
   assert.deepEqual(brain.runs[0].results, [
     { shown: { headline: "Here's where things stand", rows: body.details } },
   ]);
-  assert.match(brain.runs[0].system, /call briefing and nothing else/);
+  assert.match(brain.runs[0].system, /call briefing, and nothing else/);
   assert.deepEqual((await call("GET", "/v1/activity")).body.entries[0].details, body.details);
   // It is the last briefing, as one from a shortcut is.
   await ask("got it");
@@ -289,7 +289,7 @@ test("a list is answered as a card with the present tool", async (t) => {
   assert.equal(companion.brain.runs.length, 1);
   assert.deepEqual(companion.brain.runs[0].results, [{ shown: true }]);
   assert.equal(companion.mirror.state.said.length, 0, "the card travels in the answer, not through say");
-  assert.match(companion.brain.runs[0].system, /you show as a card with present/);
+  assert.match(companion.brain.runs[0].system, /is a card, made with present/);
   assert.deepEqual((await companion.call("GET", "/v1/activity")).body.entries[0].details, body.details);
 });
 

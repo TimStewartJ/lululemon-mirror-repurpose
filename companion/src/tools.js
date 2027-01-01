@@ -102,9 +102,7 @@ export function createTools(context) {
 }
 
 const CLOSING =
-  "Your answer to the person, given together with the call: the one line that confirms it. It is shown if the call succeeds, " +
-  "and saves them the wait for you to write it afterwards. Give it when this one call is all there is to do and the line " +
-  "needs nothing from the result. Leave it out otherwise, and answer after the result as usual.";
+  "Your line to the person, shown when the call succeeds. Give it only when this one call is all there is to do and the line needs nothing from the result.";
 
 /**
  * Lets a tool take the line that ends the turn along with the call. Writing

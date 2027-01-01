@@ -27,7 +27,7 @@ export function cardTools({ mirror, clock, log = () => {} }) {
       description:
         "Answers a greeting at a time of day, or a wish to be caught up, with the mirror's briefing: a card with the weather, " +
         "what is due, what was missed and what is still to do, built from the mirror's state as it is now. " +
-        "Call this, and nothing else, when someone greets you at a time of day or asks how things stand: " +
+        "Call this, and nothing else, when someone greets you at a time of day or asks how things stand, and asks for nothing besides: " +
         "\"morning, mirror\", \"good evening\", \"good night\", \"hey, I'm back\", \"I'm home\", \"what did I miss?\", " +
         "\"catch me up\", \"what's my day like?\", \"anything I should know?\". " +
         "kind is the greeting that was given (morning, afternoon, evening, night, home), whatever the clock says, " +
