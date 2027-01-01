@@ -4077,7 +4077,7 @@ def check_chime(ctx: Context) -> None:
             wait_for("the timer to ring twice", lambda: rings() == rung + 2, timeout=12)
             light_is(ctx, "off", "The ring is not taken for somebody speaking", timeout=1)
             say(ctx, "mirror")
-            light_is(ctx, "on", "Called while a timer rings, the Mirror listens", timeout=2)
+            light_is(ctx, "waiting", "Called while a timer rings, the Mirror listens", timeout=2)
             light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 4)
             time.sleep(5)
             require(rings() == rung + 2, "The timer rang on though somebody had called the Mirror")
