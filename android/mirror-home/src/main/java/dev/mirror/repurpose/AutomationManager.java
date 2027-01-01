@@ -56,6 +56,8 @@ public final class AutomationManager implements SensorEventListener {
     private Boolean sleeping;
     private Boolean manualState;
     private long manualOverrideUntilElapsed;
+    /** Until when a timer that has run out keeps the display lit. */
+    private long lightUntilElapsed;
     private String sleepReason = "none";
     private float lastLux = Float.NaN;
     private long lastAmbientUpdate;
@@ -240,6 +242,11 @@ public final class AutomationManager implements SensorEventListener {
     }
 
     public synchronized void setManualSleeping(boolean shouldSleep) {
+        lightUntilElapsed = 0;
+        if (shouldSleep) {
+            // Whoever wants it dark wants no timer ringing either.
+            handler.post(() -> TimerBell.getInstance(context).answer());
+        }
         manualState = shouldSleep;
         manualOverrideUntilElapsed = SystemClock.elapsedRealtime() + MANUAL_OVERRIDE_MS;
         applyState(shouldSleep, shouldSleep ? "manual" : "none", true);
@@ -253,6 +260,7 @@ public final class AutomationManager implements SensorEventListener {
      */
     public synchronized void wakeForPresence() {
         long now = SystemClock.elapsedRealtime();
+        lightUntilElapsed = 0;
         lastMotionElapsed = now;
         boolean keptAwake = Boolean.FALSE.equals(manualState) && now < manualOverrideUntilElapsed;
         if (!keptAwake) {
@@ -263,6 +271,15 @@ public final class AutomationManager implements SensorEventListener {
         if (isSleeping()) {
             setManualSleeping(false);
         }
+    }
+
+    /**
+     * Lights the display for a while, whatever keeps it dark: at night, in an
+     * empty room, or because it was told to sleep. Afterwards that holds again.
+     */
+    synchronized void lightFor(long millis) {
+        lightUntilElapsed = SystemClock.elapsedRealtime() + millis;
+        evaluate();
     }
 
     /**
@@ -353,6 +370,10 @@ public final class AutomationManager implements SensorEventListener {
 
     private synchronized void evaluate() {
         long nowElapsed = SystemClock.elapsedRealtime();
+        if (nowElapsed < lightUntilElapsed) {
+            applyState(false, "none", false);
+            return;
+        }
         if (manualState != null && nowElapsed < manualOverrideUntilElapsed) {
             applyState(manualState, manualState ? "manual" : "none", false);
             return;

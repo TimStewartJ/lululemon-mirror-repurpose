@@ -275,7 +275,14 @@ the glass can fetch it; `POST /api/v1/moments` puts one there, or replaces
 the one with its `id`; `DELETE /api/v1/moments/{id}` takes one down and
 `DELETE /api/v1/moments` all of them. `status` and `dashboard/runtime` carry
 `momentsVersion`, which changes with every moment that comes, goes or runs
-out. Moments are held in memory only.
+out. Moments are held in memory only, but for timers.
+
+A timer is a `countdown` with `rings`. When it runs out the Mirror rings every
+four seconds for a minute, and lights a dark display for as long, at any hour
+and by itself: no companion is needed, and a restart of Mirror Home does not
+lose it. It is silent, and then carries `answered`, as soon as somebody speaks
+to the Mirror or the display is told to sleep, and when it is taken down. It
+rings whether or not the chime is on, at the [volume](#sound) in force.
 
 | Field | Meaning |
 |---|---|
@@ -286,6 +293,7 @@ out. Moments are held in memory only.
 | `title`, `color`, `motion` | A heading of up to 40 characters; `#rrggbb`; `none`, `pulse`, `float` or `spin`. |
 | `text` | For `text`: 1 to 280 characters on up to six lines. |
 | `endsAt` | For `countdown`: the instant it runs to, in epoch milliseconds, within six hours. Without `seconds` it stays until 20 seconds after that. |
+| `rings` | For `countdown`: `true` for a timer. It stays until a minute after its end and takes no `seconds`. |
 | `rows` | For `list`: 1 to 8 of `{label, text}`, a label of up to 14 characters and a text of up to 60. |
 | `values`, `chart` | For `chart`: 2 to 12 of `{label, value}`, and `bars` (default) or `line`. |
 | `shapes` | For `drawing`: 1 to 40 shapes on a square 100 units wide and high: `line` `{x1, y1, x2, y2}`, `circle` `{x, y, r}`, `rect` `{x, y, w, h, round}`, `path` `{d}` (SVG path commands and numbers only, up to 800 characters), `text` `{x, y, text, size}`. Each may have `stroke` and `fill` (`#rrggbb` or `none`) and `width`. |
@@ -293,8 +301,9 @@ out. Moments are held in memory only.
 The answer to `POST` is `{moment, replaced, shown}`, 201 for a new moment
 and 200 for one that took another's place; `shown` is false while the
 display is dark. A moment that is refused answers 400 with `{error, field}`.
-A seventh moment takes the place of the oldest. When the glass has no room
-for all of them even at their smallest, the oldest ones leave, and the glass
+A seventh moment takes the place of the oldest that is no timer, and is
+refused if all six are timers. When the glass has no room
+for all of them even at their smallest, the oldest ones but timers leave, and the glass
 tells the Mirror with `DELETE /api/v1/moments/{id}`, which loopback may call
 without a credential, so that the list is what shows. `status.assistant` now
 also carries `place`, which is how the glass knows where the answer appears.
@@ -346,6 +355,7 @@ One volume holds for all that the Mirror plays. `GET /api/v1/sound`, and
 |---|---|
 | `volume`, `muted` | The volume that was set, 0 to 10, and whether sound is off for now. |
 | `chime`, `chimes` | Whether two notes say that it is somebody's turn to speak, and how often they have sounded since Mirror Home started. |
+| `rings` | How often a timer has rung since Mirror Home started. |
 | `speak` | Whether the assistant's answers are also said aloud; see [Spoken answers](assistant.md#spoken-answers). |
 | `voice` | The name of the voice that says them, or empty for the companion's own. `assistant.speech` in `status` has its name in `voice` and those to choose from in `voices`. |
 | `night` | `enabled`, `from`, `until` (`HH:MM`, local time) and `volume`: the most that is played in those hours. |

@@ -137,6 +137,16 @@ const describeMoment = (moment) =>
   (moment.endsAt ? ` running out in ${Math.round((moment.endsAt - Date.now()) / 1000)} s` : "") +
   `, ${moment.size}${moment.height ? ` ${moment.height}` : ""}${moment.side ? ` ${moment.side}` : ""}, for ${Math.round((moment.until - moment.createdAt) / 1000)} s` +
   (moment.color ? `, ${moment.color}` : "") + (moment.motion !== "none" ? `, ${moment.motion}` : "");
+/** What is wrong with the timers: each of these, by its title and its minutes, rings, and none is on the board too. */
+const timers = (...wanted) => {
+  const running = moments("countdown");
+  for (const [title, minutes] of wanted) {
+    const timer = running.find((moment) => title.test(`${moment.id} ${moment.title ?? ""}`) && Math.abs((moment.endsAt - Date.now()) / 60_000 - minutes) < 0.4);
+    if (!timer) return `no timer of ${minutes} minutes called ${title} is running`;
+    if (!timer.rings) return `the timer of ${minutes} minutes does not ring`;
+  }
+  return item(/timer|pasta|cake/i) ? "a timer is on the board as well" : "";
+};
 const momentsNote = () => moments().map(describeMoment).join("; ") || "no moment";
 
 /** A complaint when a tool had to be called more than once: every further call is seconds the person waits. */
@@ -214,12 +224,8 @@ const steps = [
   },
   {
     words: "Mirror, set a timer for ten minutes.",
-    check: () => {
-      const timer = mirror.state.board.items.find((candidate) => candidate.kind === "reminder" && !/trash/i.test(candidate.title));
-      if (!timer) return "no timer is on the board";
-      const minutes = (timer.due - Date.now()) / 60_000;
-      return minutes > 8.5 && minutes < 10.5 ? "" : `it is due in ${minutes.toFixed(1)} minutes`;
-    },
+    check: () => timers([/./, 10]),
+    note: momentsNote,
   },
   {
     words: "Mirror, add milk and eggs to my to do list.",
@@ -591,17 +597,7 @@ const steps = [
     before: () => {
       mirror.state.moments = [];
     },
-    // Both: the reminder that is announced when due, and a countdown that can be watched.
-    check: (answer) => {
-      const [running] = moments("countdown");
-      if (!running) return "no countdown is on the glass";
-      const minutes = (running.endsAt - Date.now()) / 60_000;
-      if (minutes < 4.6 || minutes > 5.1) return `the countdown runs out in ${minutes.toFixed(1)} minutes`;
-      const reminder = mirror.state.board.items.find((candidate) => candidate.kind === "reminder" && Math.abs(candidate.due - running.endsAt) < 20_000);
-      if (!reminder) return "no reminder on the board falls due when the countdown ends";
-      const more = answer.acted.filter((name) => !["show_moment", "board_add"].includes(name));
-      return more.length > 0 ? `it also called ${more.join(", ")}` : "";
-    },
+    check: (answer) => timers([/./, 5]) || (answer.acted.join() === "show_moment" ? "" : `it called ${answer.acted.join(", ")}`),
     note: momentsNote,
   },
   {
@@ -614,12 +610,33 @@ const steps = [
   {
     group: "moments",
     words: "Mirror, stop the timer.",
-    before: () => ({ ends: moments("countdown")[0]?.endsAt }),
-    check: (answer, before) => {
-      if (moments("countdown").length > 0) return "the countdown is still on the glass";
-      const reminder = mirror.state.board.items.find((candidate) => candidate.kind === "reminder" && !candidate.done && Math.abs(candidate.due - before.ends) < 20_000);
-      return reminder ? "its reminder is still on the board" : "";
+    check: () => (moments("countdown").length > 0 ? "the countdown is still on the glass" : ""),
+  },
+  {
+    group: "moments",
+    words: "Mirror, stop.",
+    before: () => {
+      mirror.state.moments = [{ id: "eggs", kind: "countdown", title: "Eggs", createdAt: Date.now() - 300_000, endsAt: Date.now() - 6_000, until: Date.now() + 54_000, rings: true, answered: true, size: "medium", motion: "none" }];
     },
+    check: () => (moments("countdown").length > 0 ? "the timer that rang is still on the glass" : ""),
+  },
+  {
+    group: "moments",
+    words: "Mirror, show me how long it is until the next full hour.",
+    check: () => {
+      const [running] = moments("countdown");
+      return running?.rings ? "a countdown to look at rings" : "";
+    },
+    note: momentsNote,
+  },
+  {
+    group: "moments",
+    words: "Mirror, remind me in twenty minutes to take the trash out.",
+    before: () => {
+      mirror.state.moments = [];
+    },
+    check: () => (mirror.state.board.items.some((entry) => /trash/i.test(entry.title) && Math.abs((entry.due - Date.now()) / 60_000 - 20) < 1) ? "" : "no reminder falls due in twenty minutes"),
+    note: momentsNote,
   },
   {
     group: "moments",
@@ -807,17 +824,21 @@ const steps = [
   {
     group: "mixed",
     words: "Mirror, set a pasta timer for nine minutes and a cake timer for forty minutes.",
-    check: () => (item(/pasta/i) && item(/cake/i) && moments("countdown").length >= 2 ? "" : "two reminders and two countdowns are not there"),
+    check: () => timers([/pasta/i, 9], [/cake/i, 40]),
     note: momentsNote,
   },
   {
     group: "mixed",
     words: "Stop the pasta timer.",
     addressed: "follow-up",
-    check: () => {
-      const left = mirror.state.board.items.filter(({ title, done }) => /pasta/i.test(title) && !done).length;
-      return left === 0 && item(/cake/i) && !item(/cake/i).done ? "" : "the reminder for the pasta is still there, or the one for the cake is gone";
-    },
+    check: () => timers([/cake/i, 40]) || (moments("countdown").some((moment) => /pasta/i.test(`${moment.id} ${moment.title}`)) ? "the pasta's timer is still running" : ""),
+    note: momentsNote,
+  },
+  {
+    group: "mixed",
+    words: "Mirror, clear the screen.",
+    before: () => void mirror.state.moments.push({ id: "words", kind: "text", text: "Happy birthday", createdAt: Date.now(), until: Date.now() + 60_000, size: "large", motion: "none" }),
+    check: () => timers([/cake/i, 40]) || (moments("text").length > 0 ? "the words are still on the glass" : ""),
     note: momentsNote,
   },
   {

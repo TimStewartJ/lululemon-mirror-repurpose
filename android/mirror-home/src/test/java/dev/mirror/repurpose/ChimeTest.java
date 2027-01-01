@@ -25,12 +25,16 @@ public final class ChimeTest {
 
     @Test
     public void theMirrorKnowsItsOwnChimeAndNoVoiceIsTakenForIt() {
-        short[] chime = Chime.samples(RATE);
-        int own = 0;
-        for (int from = 0; from + TENTH <= chime.length; from += TENTH) {
-            own += Chime.heardIn(java.util.Arrays.copyOfRange(chime, from, from + TENTH), TENTH, RATE) ? 1 : 0;
+        for (short[] sound : new short[][] {Chime.samples(RATE), Chime.ring(RATE)}) {
+            int own = 0;
+            // The microphone's tenths of a second begin anywhere in it.
+            int looks = 0;
+            for (int from = 0; from + TENTH <= sound.length; from += TENTH / 8) {
+                own += Chime.heardIn(java.util.Arrays.copyOfRange(sound, from, from + TENTH), TENTH, RATE) ? 1 : 0;
+                looks++;
+            }
+            assertEquals("All of it", looks, own);
         }
-        assertEquals("All of it", chime.length / TENTH, own);
         assertFalse(Chime.heardIn(voice(5_000), TENTH, RATE));
         assertFalse("Silence is nothing", Chime.heardIn(new short[TENTH], TENTH, RATE));
     }

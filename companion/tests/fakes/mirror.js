@@ -373,6 +373,11 @@ export async function startFakeMirror({
       if (!(body.endsAt > now() && body.endsAt <= now() + 21_600_000)) return refuse("endsAt", "endsAt must be a moment in the next six hours, in epoch milliseconds");
       moment.endsAt = body.endsAt;
       until = body.endsAt + 20_000;
+      if (body.rings) {
+        if (body.seconds !== undefined) return refuse("seconds", "A countdown that rings stays until it has rung, and takes no seconds");
+        moment.rings = true;
+        until = body.endsAt + 60_000;
+      }
     } else if (body.kind === "list") {
       if (!Array.isArray(body.rows) || body.rows.length < 1 || body.rows.length > 8) return refuse("rows", "rows is a list of 1 to 8");
       moment.rows = body.rows;

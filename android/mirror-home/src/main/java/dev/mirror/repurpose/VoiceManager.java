@@ -824,6 +824,22 @@ public final class VoiceManager {
         return true;
     }
 
+    /**
+     * Rings once for a timer, if nobody is being listened to.
+     *
+     * @param anyway whether it is the first ring, which waits for nobody
+     * @return whether it rang, or would have with the sound on
+     */
+    boolean ring(boolean anyway) {
+        if (!anyway && light.on()) {
+            return false;
+        }
+        if (SoundManager.getInstance(context).ring()) {
+            tell(Message.obtain(null, VoiceService.MSG_CHIME, (int) SoundManager.RING_HEARD_MS, 0));
+        }
+        return true;
+    }
+
     /** The Mirror speaks for as long as this from now, and what the microphones hear is nobody. Any thread. */
     void speaking(long millis) {
         tell(Message.obtain(null, VoiceService.MSG_SPEAKING, (int) millis, 0));
@@ -936,6 +952,10 @@ public final class VoiceManager {
                     now,
                     assistant.available());
             sentences++;
+        }
+        if (outcome.kind != VoiceInterpreter.Kind.OTHER && outcome.kind != VoiceInterpreter.Kind.UNSURE) {
+            // Whoever speaks to the Mirror has heard its timer, whatever they say.
+            TimerBell.getInstance(context).answer();
         }
         String caption = null;
         switch (outcome.kind) {

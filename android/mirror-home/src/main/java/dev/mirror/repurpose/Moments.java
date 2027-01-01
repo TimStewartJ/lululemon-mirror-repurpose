@@ -14,8 +14,12 @@ import java.util.regex.Pattern;
  * What is on the glass for a while and then leaves by itself: a countdown,
  * a few large words, a list, a small chart, a drawing. A moment is put
  * there by whoever answers a person, lies over the widgets where it was
- * found room, and is gone when its time is up. Nothing of it is kept: a
- * Mirror Home that restarts has none.
+ * found room, and is gone when its time is up. A Mirror Home that restarts
+ * has none, but for its timers.
+ *
+ * <p>A timer is a countdown that rings. Somebody relies on it, so nothing
+ * but its end, a wish to take it down or another of its id makes it leave.
+ * {@link TimerBell} rings it.
  *
  * <p>Whoever sends a moment says how large it is and, if they care, at
  * which height and side it goes. Where exactly is for the glass, which
@@ -33,6 +37,8 @@ final class Moments {
     static final int USUAL_SECONDS = 45;
     /** How long a countdown that has run out stays, unless told otherwise. */
     static final int LINGER_SECONDS = 20;
+    /** How long a timer that has run out rings, and stays. */
+    static final int RING_SECONDS = 60;
     static final int MOST_ROWS = 8;
     static final int MOST_VALUES = 12;
     static final int MOST_SHAPES = 40;
@@ -60,11 +66,85 @@ final class Moments {
     private static final Moments INSTANCE = new Moments();
 
     private final List<JSONObject> moments = new ArrayList<>();
+    private Runnable changed = () -> { };
     private long version;
     private long made;
 
     static Moments getInstance() {
         return INSTANCE;
+    }
+
+    /** Has it told of everything that may concern a timer. Called on any thread, and is to return at once. */
+    synchronized void onChange(Runnable changed) {
+        this.changed = changed;
+    }
+
+    /** The timers that have not left yet, to be kept across a restart. */
+    synchronized JSONArray timers(long now) {
+        prune(now);
+        JSONArray timers = new JSONArray();
+        for (JSONObject moment : moments) {
+            if (rings(moment)) {
+                timers.put(moment);
+            }
+        }
+        return timers;
+    }
+
+    /** Puts back the timers of before a restart. */
+    synchronized void restore(JSONArray timers, long now) {
+        for (int index = 0; index < timers.length(); index++) {
+            JSONObject timer = timers.optJSONObject(index);
+            if (timer != null && rings(timer) && indexOf(timer.optString("id")) < 0 && moments.size() < LIMIT) {
+                moments.add(timer);
+                version++;
+            }
+        }
+        prune(now);
+    }
+
+    /** When the next timer runs out; 0 if none is running. */
+    synchronized long nextEnd(long now) {
+        long next = 0;
+        for (JSONObject moment : moments) {
+            long endsAt = moment.optLong("endsAt");
+            if (rings(moment) && endsAt > now && (next == 0 || endsAt < next)) {
+                next = endsAt;
+            }
+        }
+        return next;
+    }
+
+    /** Until when a timer rings that has run out and that nobody has answered; 0 if none does. */
+    synchronized long ringsUntil(long now) {
+        long last = 0;
+        for (JSONObject moment : moments) {
+            if (rings(moment) && moment.optLong("endsAt") <= now && moment.optLong("until") > now
+                    && !moment.optBoolean("answered")) {
+                last = Math.max(last, moment.optLong("until"));
+            }
+        }
+        return last;
+    }
+
+    /** Somebody has heard the timers that ring now: they show on, and are silent. */
+    synchronized void answer(long now) {
+        for (int index = 0; index < moments.size(); index++) {
+            JSONObject moment = moments.get(index);
+            if (rings(moment) && moment.optLong("endsAt") <= now) {
+                try {
+                    // A copy: the one before may be on its way out to a client at this very moment.
+                    moments.set(index, new JSONObject(moment.toString()).put("answered", true));
+                } catch (JSONException impossible) {
+                    // It was written by the same hand.
+                }
+            }
+        }
+        changed.run();
+    }
+
+    private static boolean rings(JSONObject moment) {
+        return moment.optBoolean("rings");
     }
 
     /** Changes with every moment that comes, goes or runs out. */
@@ -93,11 +173,12 @@ final class Moments {
             moments.set(at, moment);
         } else {
             if (moments.size() >= LIMIT) {
-                moments.remove(0);
+                moments.remove(oldestButTimers());
             }
             moments.add(moment);
         }
         version++;
+        changed.run();
         return moment;
     }
 
@@ -115,6 +196,7 @@ final class Moments {
         }
         moments.remove(at);
         version++;
+        changed.run();
         return true;
     }
 
@@ -123,8 +205,18 @@ final class Moments {
         if (count > 0) {
             moments.clear();
             version++;
+            changed.run();
         }
         return count;
+    }
+
+    private int oldestButTimers() throws Refusal {
+        for (int index = 0; index < moments.size(); index++) {
+            if (!rings(moments.get(index))) {
+                return index;
+            }
+        }
+        throw new Refusal("kind", LIMIT + " timers are running, and the glass holds no more than that");
     }
 
     private int indexOf(String id) {
@@ -184,6 +276,16 @@ final class Moments {
                 }
                 moment.put("endsAt", endsAt);
                 until = endsAt + LINGER_SECONDS * 1000L;
+                if (!(body.opt("rings") == null || body.opt("rings") instanceof Boolean)) {
+                    throw new Refusal("rings", "rings is true or false");
+                }
+                if (body.optBoolean("rings")) {
+                    if (body.has("seconds")) {
+                        throw new Refusal("seconds", "A countdown that rings stays until it has rung, and takes no seconds");
+                    }
+                    moment.put("rings", true);
+                    until = endsAt + RING_SECONDS * 1000L;
+                }
                 break;
             case "list":
                 moment.put("rows", rows(body));

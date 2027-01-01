@@ -1144,7 +1144,8 @@
        asked for should not be the thing that is made small. When the column
        is too tall, the older ones are drawn smaller, oldest first, and when
        that is not enough the oldest leave; the Mirror is told, so that what
-       it lists is what shows. */
+       it lists is what shows. A timer never leaves for another: somebody
+       relies on it. */
     function arrangeMoments() {
       var shown = Object.keys(momentNodes).map(function (id) { return momentNodes[id]; })
         .filter(function (node) { return !node.leaving; })
@@ -1184,7 +1185,12 @@
         /* Of two that were told the same place, the newer has it. */
         told = told.filter(function (other) {
           if (!touches(box, other.box, 0)) return true;
-          leave(other);
+          if (other.moment.rings) {
+            other.fits = other.moment.size;
+            column.push(other);
+          } else {
+            leave(other);
+          }
           return false;
         });
         setBox(node, box, moment.size);
@@ -1224,7 +1230,9 @@
           older.fits = MOMENT_SIZES[MOMENT_SIZES.indexOf(older.fits) + 1];
         } else {
           /* With the oldest gone, the others are tried at the sizes asked for again. */
-          leave(column.shift());
+          var oldest = column.filter(function (node) { return !node.moment.rings; })[0] || column[0];
+          leave(oldest);
+          column.splice(column.indexOf(oldest), 1);
           column.forEach(function (node) { node.fits = node.moment.size; });
         }
       }

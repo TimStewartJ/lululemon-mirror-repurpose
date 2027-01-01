@@ -89,7 +89,8 @@ export function boardTools({ mirror, clock }) {
       name: "board_add",
       description:
         "Puts a note, to-do or reminder on the mirror's board, and shows the board if it was hidden. " +
-        "A reminder needs due; a to-do may have one; a note has none. A note also keeps a message for someone to find later. A timer (\"ten minutes\") is a reminder due then, beside a countdown made with show_moment. " +
+        "A reminder needs due; a to-do may have one; a note has none. A note also keeps a message for someone to find later. " +
+        "A reminder is shown when it is due, without a sound, and not at night. A timer is not one: that is a countdown made with show_moment. " +
         "due is ISO 8601 with the mirror's UTC offset, worked out from now.local in the state, " +
         "for example 2026-10-04T07:00:00-07:00. Keep the title to a few words that read well from across a room; " +
         "put detail in body. Without ttlSeconds a to-do with no due time stays a week, and anything else leaves a day after it was written or was due.",

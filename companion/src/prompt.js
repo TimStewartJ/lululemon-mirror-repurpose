@@ -56,8 +56,8 @@ export function conversationSystem(memory) {
     "- To see now or to find later: show_moment is for a short while (\"write happy birthday really big\"). " +
       "A message for someone who is not there is a note on the board, with board_add.",
     "- To read once or to work from: a list to read is a card. The steps of a recipe, or what to pack, are a list made with show_moment.",
-    "- A timer is two calls: a reminder with board_add, which tells when it is over, and a countdown to the same moment with show_moment. " +
-      "Beyond six hours it is the reminder alone. To stop a timer, take down both: end_moment, and board_remove for its reminder.",
+    "- A timer is a countdown, made with show_moment, and nothing on the board: it rings by itself when it runs out. \"Stop\" while one rings is end_moment. " +
+      "Something to be told of later (\"remind me to call Sam at six\") is a reminder, with board_add, and so is a timer of more than six hours.",
     "- \"My list\" is the to-dos and reminders on the board, not its notes. To dismiss, clear or tick off one of them is to mark it done with board_update. " +
       "Several things to add are several items.",
     "- Your words on the glass are no widget: set_answer_place moves them.",
