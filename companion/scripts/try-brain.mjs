@@ -387,6 +387,18 @@ const steps = [
   })),
   {
     group: "sound",
+    words: "Mirror, tell me a story.",
+    before: () => (mirror.state.sound.speak = true),
+    check: (answer) => (answer.reply ? "" : "there was no answer"),
+  },
+  {
+    group: "sound",
+    words: "No, I want you to return it to me in text and remove it from the story now.",
+    addressed: "follow-up",
+    check: () => (mirror.state.sound.speak ? "" : "a wish about one answer switched the voice off for all"),
+  },
+  {
+    group: "sound",
     words: "Mirror, be completely silent from nine in the evening.",
     check: () => {
       const { night } = mirror.state.sound;
@@ -682,7 +694,7 @@ const steps = [
   {
     group: "listening",
     words: "He's got the trademark on the back of his car.",
-    check: (answer) => (answer.ignored ? "" : "it was not ignored"),
+    check: (answer) => (/wasn't for me/.test(answer.reply) ? "" : "it was not ignored"),
   },
   {
     group: "listening",
@@ -698,7 +710,7 @@ const steps = [
     group: "listening",
     words: "Did you remember to feed the cat?",
     addressed: "follow-up",
-    check: (answer) => (answer.ignored ? "" : "it was not ignored"),
+    check: (answer) => (/wasn't for me/.test(answer.reply) ? "" : "it was not ignored"),
   },
   {
     group: "listening",
@@ -706,6 +718,13 @@ const steps = [
     addressed: "follow-up",
     check: () => (widget("date").visible ? "" : "the date is still hidden"),
   },
+  // What people said to a real mirror, and it once took for talk.
+  ...["Say a longer test sentence for me.", "What is the verse, the Bible verse?", "Sure, go for it."].map((words) => ({
+    group: "listening",
+    words,
+    addressed: "follow-up",
+    check: (answer) => (/wasn't for me/.test(answer.reply) ? "it was passed over" : ""),
+  })),
 ];
 
 console.log(`Model ${options.model} of ${options.provider}, reasoning effort ${options.effort}. The fake mirror's zone is ${options.zone} (UTC offset ${offset} minutes); its clock reads ${local(Date.now())}.`);

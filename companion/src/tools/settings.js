@@ -16,6 +16,10 @@ import { saveLayout } from "./layout.js";
 const TEXT_COLOR = "#f5f2ec";
 const ACCENT_COLOR = "#c2ced3";
 const LOUDEST = 10;
+// Words of someone who wants the spoken answers to end. "Return it to me in text" has none of them: that is about one
+// answer, and the model took it for this all the same, which left the mirror silent from then on.
+const ABOUT_SPEAKING =
+  /\b(?:talk|speak|say|read|voice|aloud|loud|quiet|silen|hush|shh|shut|mute|sound|audio|hear|only|just|stop|always|never|any ?more|from now|off)/i;
 const SHORTEST_STAY_SECONDS = 30;
 const LONGEST_STAY_SECONDS = 3600;
 // The mirror asks a service on the internet where a place lies, once for each way of reading what was said.
@@ -346,7 +350,8 @@ export function settingsTools({ mirror, clock, habits, voice }) {
         "muted: true for no sound at all until it is false again. " +
         "chime: whether two soft notes say when it is someone's turn to speak, after the name and after an answer. " +
         "speakAnswers: whether it also says its answers aloud (\"talk to me\", \"say it out loud\"), or only shows them " +
-        "(\"stop talking\", \"just show it\"); that leaves the volume alone. " +
+        "(\"stop talking\", \"just show it\"); that leaves the volume alone. It holds for all answers from then on, so change it only for someone " +
+        "who wants that, and say that you did; not for how one answer is to come (\"give me that in text\", \"read it to me\"). " +
         `voice: the name of the voice it says them in, one of ${VOICES.map(({ name, description }) => `${name} (${description})`).join("; ")}. ` +
         "Asked for a kind of voice (\"a man's voice\", \"sound British\"), choose the one that fits best, and another than the present one. " +
         "nightLimit: the most it may be at night, 0 to 10, or \"none\"; nightFrom and nightUntil: that night, as 24-hour HH:MM. " +
@@ -372,6 +377,9 @@ export function settingsTools({ mirror, clock, habits, voice }) {
         if ([volume, change, muted, chime, speakAnswers, named, nightLimit, nightFrom, nightUntil].every((value) => value === undefined)) return describe(before);
         if (speakAnswers !== undefined && typeof before.speak !== "boolean") {
           return { error: "This Mirror Home cannot speak its answers yet. Update Mirror Home first. Nothing was changed." };
+        }
+        if (speakAnswers === false && before.speak && turn?.words && !ABOUT_SPEAKING.test(turn.words)) {
+          return { error: "Nobody asked for that: how this one answer is to come is no wish about all of them. Nothing was changed. Give the answer." };
         }
         const body = {};
         if (named !== undefined) {

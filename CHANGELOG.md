@@ -15,7 +15,9 @@
   of bars in the panel shows what is heard: dots in a quiet room, small and
   grey for a noise, a tall green wave and **Hearing you** for a voice.
 - After an answer the Mirror goes on listening for eight seconds, or ten
-  after a question, so a conversation needs the name only once.
+  after a question, so a conversation needs the name only once. What is said
+  then may be about anything. When the companion takes it for talk between
+  people all the same, the glass says so instead of going dark.
 - A request said after a pause brings the sound of the name along, so that
   the companion can check that the Mirror was called. A name with a short
   stray word after it counts as the name alone, and words that the recogniser

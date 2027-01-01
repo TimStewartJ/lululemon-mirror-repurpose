@@ -65,6 +65,7 @@ function saysNothing(words) {
  * @property {string} reply The line to show, or the headline of a card.
  * @property {{ label: string, text: string }[]} details The rows of a card; empty when the answer is one line.
  * @property {number} [seconds] How long the glass should show it, when that is not left to the mirror.
+ * @property {boolean} [quiet] True for a line that is only shown, also by a mirror that speaks.
  * @property {boolean} ignored
  * @property {string} reason
  * @property {boolean} listen Whether the mirror goes on listening, so that what is said next needs no name.
@@ -184,7 +185,7 @@ export function createAssistant({
    */
   function finish({
     id, source, started, ms, heard = "", reply = "", details = [], seconds, ignored = false, reason = "", acted = [], error,
-    addressed, named, closing, voice, again = false, called = false, lastWord = false,
+    addressed, named, closing, voice, passedOver = "", again = false, called = false, lastWord = false,
   }) {
     ms.total = clock.now() - started;
     // After an answer to something said aloud the mirror goes on listening.
@@ -202,7 +203,8 @@ export function createAssistant({
     if (error) answer.error = error;
     activity.add({ at: started, source, heard, reply, details, acted, ignored, reason, ms: ms.total, error });
     log("exchange", { id, source, heard, reply, details: details.length > 0 ? details : undefined, ignored, reason, acted, ms, error, addressed, named, closing });
-    return answer;
+    // Whoever did speak to the mirror must not be left before a glass that goes dark without a word.
+    return passedOver ? { ...answer, ignored: false, reply: passedOver, seconds: 4, quiet: true } : answer;
   }
 
   /** Whether the last answer asked for something, so that what is said next is most likely the reply to it. */
@@ -260,6 +262,7 @@ export function createAssistant({
       // that "dismiss those" has something to refer to.
       const shown = briefings.recall();
       const turn = newTurn("conversation", seen.state, seen.at);
+      turn.words = words;
       turn.severalAsked = asksSeveral(words);
       // The answer that a follow-up follows. One that asked for something expects these words.
       const after = addressed === "follow-up" ? lastReply : "";
@@ -365,8 +368,12 @@ export function createAssistant({
       if (turn.ignored !== null) {
         // Overheard talk does not open a conversation, and does not prolong one.
         if (fresh) closeNow();
+        const wakePhrase = seen.state?.snapshot.wakePhrase;
         const trouble = failure && !(failure instanceof BrainError && failure.kind === "aborted");
-        return finish({ ...common, ignored: true, reason: "not-addressed", acted, error: trouble ? describeError(failure) : undefined });
+        return finish({
+          ...common, ignored: true, reason: "not-addressed", acted, error: trouble ? describeError(failure) : undefined,
+          passedOver: trouble ? "" : `I thought that wasn't for me. Say ${wakePhrase ? `"${wakePhrase}"` : "my name"} if it was.`,
+        });
       }
       if (turn.briefing) briefings.note(turn.briefing.briefing, turn.briefing.state);
       // Once the items of a briefing were dealt with, what it said of them is out of date.

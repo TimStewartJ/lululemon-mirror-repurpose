@@ -45,6 +45,7 @@ import { talkTools } from "./tools/talk.js";
  * @property {Promise<boolean>} [meant] Settles when it is known whether the words were for the mirror; no tool runs before
  *   that, and none if they were not.
  * @property {boolean} [certain] True when the words were surely meant for the mirror: typed, or begun with its name.
+ * @property {string} [words] What the person said or typed.
  * @property {boolean} [severalAsked] Whether the request seems to ask for more than one thing.
  * @property {string} closing The line that came with the call that ended the turn, or "".
  * @property {boolean} closed Set when the run is over; a tool call that comes later is refused.

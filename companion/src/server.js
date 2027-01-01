@@ -85,8 +85,8 @@ export function createServer({ secret, assistant, tts, proactive, activity, queu
    * Has an answer spoken for a mirror that said it wants to say it aloud, and
    * names the sound in the answer. The answer does not wait for it.
    */
-  function voiced(request, { voice, ...answer }) {
-    if (request.headers["x-mirror-speech"] !== "pcm" || answer.ignored || !answer.reply) return answer;
+  function voiced(request, { voice, quiet, ...answer }) {
+    if (request.headers["x-mirror-speech"] !== "pcm" || quiet || answer.ignored || !answer.reply) return answer;
     try {
       // Whoever has just chosen another voice is told so in that one.
       const id = tts.say(spokenAnswer(answer), voice ?? request.headers["x-mirror-voice"]);
