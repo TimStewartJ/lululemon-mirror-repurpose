@@ -16,8 +16,9 @@
   grey for a noise, a tall green wave and **Hearing you** for a voice.
 - After an answer the Mirror goes on listening for eight seconds, or ten
   after a question, so a conversation needs the name only once. What is said
-  then may be about anything. When the companion takes it for talk between
-  people all the same, the glass says so instead of going dark.
+  then may be about anything, and is always answered: while the light is on,
+  the Mirror does not ask itself whether it was meant. "Stop", "never mind" or
+  "thank you" ends the conversation ([How a request travels](docs/assistant.md#how-a-request-travels)).
 - A request said after a pause brings the sound of the name along, so that
   the companion can check that the Mirror was called. A name with a short
   stray word after it counts as the name alone, and words that the recogniser
@@ -41,11 +42,11 @@
 - The assistant and agents that use the Mirror can set the volume, mute it
   and switch the chime with `set_sound`.
 - The speakers are proven on the project's own unit running Silvering.
-- The companion answers sooner and speaks up less often when it was not
-  meant:
+- The companion answers sooner:
   - It looks for the wake phrase in the transcript, also when it is
-    misspelled. For words without it, the model is asked separately whether
-    they were meant for the Mirror, and talk between people is let pass.
+    misspelled, and no longer decides whether words were meant for the Mirror.
+    The `ignore` tool is gone. When the Mirror wakes by mistake, it answers
+    once and does not go on listening.
   - Transcribing a typical request takes about half as long, and Whisper no
     longer returns a sentence that nobody said.
   - A simple action is confirmed without a second call to the model.

@@ -86,14 +86,11 @@ const tools = [
     handler: async () => ({ image: { data: "anVzdCBhIHRlc3Q=", mimeType: "image/jpeg" }, text: "This is the glass as it is now." }),
   },
   {
-    name: "ignore",
-    description: "The words were not meant for the mirror.",
-    schema: z.object({ reason: z.string() }),
+    name: "briefing",
+    description: "Answers with a card.",
+    schema: z.object({}),
     endsTurn: true,
-    handler: async (args, turn) => {
-      turn.ignored = args.reason;
-      return { ignored: true };
-    },
+    handler: async () => ({ shown: true }),
   },
 ];
 
@@ -224,7 +221,7 @@ test("a session gets only the mirror's tools, the standing instructions and the 
   const { context, options } = asked()[0];
   assert.equal(getCurrentSystemPrompt(context.messages), "You are the mirror.");
   const declared = getCurrentTools(context.messages);
-  assert.deepEqual(declared.map((tool) => tool.name), ["set_power", "look", "ignore"]);
+  assert.deepEqual(declared.map((tool) => tool.name), ["set_power", "look", "briefing"]);
   assert.equal(declared[0].description, "Puts the display to sleep or wakes it.");
   assert.deepEqual(declared[0].parameters, tools[0].schema.toJSONSchema());
   assert.deepEqual(prompts(context), ["go to sleep"]);
@@ -484,60 +481,8 @@ test("a tool that ends the turn ends it without another call to the model, but n
 
   // Beside a call that goes on, a call that ends the turn does not end it.
   source.answers.length = 0;
-  source.answers.push(asks(["ignore", { reason: "talk" }], ["set_power", { state: "awake" }]), "Awake.");
+  source.answers.push(asks(["briefing", {}], ["set_power", { state: "awake" }]), "Awake.");
   assert.deepEqual(await run(newTurn("conversation")), { text: "Awake." });
-});
-
-test("a turn had aside has the conversation before it, and becomes part of it only when it is kept", async (t) => {
-  const { ask, asked, brain } = await startBrain(t);
-  await ask("show the clock");
-  await ask("he said it was late", { aside: true });
-  assert.deepEqual(prompts(asked()[1].context), ["show the clock", "he said it was late"]);
-  await ask("make it bigger");
-  assert.deepEqual(prompts(asked()[2].context), ["show the clock", "make it bigger"], "as if nothing had been said");
-  const answer = await ask("and red", { aside: true });
-  answer.keep();
-  await ask("smaller again");
-  assert.deepEqual(prompts(asked()[4].context), ["show the clock", "make it bigger", "and red", "smaller again"]);
-  const anew = await ask("something else", { aside: true, fresh: true });
-  anew.keep();
-  await ask("more of it");
-  assert.deepEqual(prompts(asked()[6].context), ["something else", "more of it"]);
-  await brain.endConversation();
-  assert.deepEqual(Object.keys(await ask("hello")), ["text"], "a turn of the conversation itself has nothing to keep");
-});
-
-test("a turn had aside that fails, takes too long or is stopped leaves the conversation as it was", async (t) => {
-  const { source, ask, asked, clock } = await startBrain(t);
-  await ask("show the clock");
-  source.answers.push(failed("500"), failed("500"));
-  await assert.rejects(ask("one", { aside: true }), (error) => error.kind === "failed");
-  assert.deepEqual(prompts(asked()[2].context), ["show the clock", "one"], "the second try has the conversation as well");
-  let called = 0;
-  const hang = () => new Promise(() => (called += 1));
-  source.answers.push(hang);
-  const slow = assert.rejects(ask("two", { aside: true, timeoutMs: 6000 }), (error) => error.kind === "timeout");
-  await until(() => called === 1);
-  await clock.advance(6000);
-  await slow;
-  source.answers.push(hang);
-  const stop = new AbortController();
-  const stopped = assert.rejects(ask("three", { aside: true, signal: stop.signal }), (error) => error.kind === "aborted");
-  await until(() => called === 2);
-  stop.abort();
-  await stopped;
-  assert.equal(asked().at(-1).options.signal.aborted, true, "the model's work is stopped");
-  await ask("make it bigger");
-  assert.deepEqual(prompts(asked().at(-1).context), ["show the clock", "make it bigger"]);
-});
-
-test("a run aside does not set about reaching the model again when the sign-in is gone", async (t) => {
-  const { source, ask, brain } = await startBrain(t);
-  await ask("hello");
-  source.signedIn = false;
-  await assert.rejects(ask("he said so", { aside: true }), (error) => error.kind === "failed");
-  assert.equal(source.opened.length, 1);
-  assert.equal(brain.health().ready, true, "the minute's check finds it");
 });
 
 test("a call that brings the closing line ends the turn with it, and the conversation goes on from there", async (t) => {
@@ -616,7 +561,7 @@ test("only tools of a conversation that say what a settled result holds take a c
   const takes = (list) => list.filter((tool) => "closing" in tool.schema.toJSONSchema().properties).map((tool) => tool.name);
   const conversation = takes(toolsFor("conversation", all));
   assert.ok(["set_brightness", "board_add", "arrange_widgets", "remember"].every((name) => conversation.includes(name)), conversation.join());
-  assert.ok(!["get_state", "look", "present", "briefing", "ignore", "set_wake_phrase", "set_name", "end_moment"].some((name) => conversation.includes(name)), conversation.join());
+  assert.ok(!["get_state", "look", "present", "briefing", "set_wake_phrase", "set_name", "end_moment"].some((name) => conversation.includes(name)), conversation.join());
   assert.deepEqual([takes(all), takes(toolsFor("greeting", all)), takes(toolsFor("tend", all))], [[], [], []]);
 });
 

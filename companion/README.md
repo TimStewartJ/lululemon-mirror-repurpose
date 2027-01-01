@@ -337,7 +337,6 @@ access.
 | `briefing` | Answers a greeting or "what did I miss?" with the briefing. |
 | `say` | Shows a line when it greets. In a conversation its answer is the line or the card, and it has no other. |
 | `remember`, `forget` | Keeps or drops a line about the household. |
-| `ignore` | Decides that the words were not meant for the mirror. |
 
 In a conversation, every tool that changes something also takes `closing`:
 the line that confirms it, written together with the call. If the call
@@ -481,39 +480,25 @@ one thing, and nothing in the quiet hours:
 
 ### What it listens to
 
-The mirror sends whatever follows its name, and now and then it takes other
-talk for its name. The companion therefore looks for the name a second time,
-in the words that Whisper wrote. Whisper does not know the name and misspells
-it ("Hey Mira", "Hey Machai"), so the first words are compared with the wake
-phrase by their sounds (`src/name.js`). This works for any phrase and needs no
-list. How the words came decides what happens to them:
+Everything it is sent. Whatever was said while the mirror listened is
+answered, with the name or without, and nothing decides whether it was meant
+for the mirror. There was such a decision once, and however it was worded it
+kept dropping real requests.
 
-| The words | What happens |
-|---|---|
-| Typed in the controls, or beginning with the name | They are always answered. |
-| The name alone | Nothing is answered, and the mirror goes on listening for the request. |
-| Sent for the name, but the name is not in them | A separate question to the model decides whether they were said to the mirror or to people. They are not shown on the glass before that. |
-| Said after an ordinary answer, while the mirror still listens | The same question decides, with the mirror's last answer told. |
-| Said after a question of the mirror's, or after it asked to repeat something | Taken as the answer, unless they plainly are not. |
-| Said after the name and a pause, with the name not in the sound (`window`) | Meant for the mirror, unless they plainly are not. |
+What it costs is that talk in the room is answered too while the light is on.
+Three fixed rules in `src/assistant.js` keep that short:
 
-The separate question is asked beside the run that answers the words, so a
-request does not wait for it. That run has a copy of the open conversation,
-and the copy takes its place only if the words were for the mirror. No tool
-acts before the decision is there. If the words were for people, the run is
-stopped at once, the conversation and its time stay as they were, and the
-glass says for four seconds that the words were not taken for the mirror. If they
-were for the mirror, they are shown on the glass as heard. The model that has
-the tools and the mirror's state is not the one to ask: it either answers
-what people ask each other or lets requests pass. In doubt the words are for
-the mirror, whatever they are about: an assistant is asked for anything. The question has six
-seconds. If it brings no decision, the words are answered; if the answer
-fails as well, nothing is shown. The log line `request.judged` has each
-decision.
+- **A word of goodbye ends the conversation.** "Stop", "never mind", "that's
+  all", "thank you" or "bye", said alone, is answered, and then the mirror no
+  longer listens.
+- **A wake by mistake gets one answer.** Whisper does not know the name and
+  misspells it ("Hey Mira", "Hey Machai"), so the first words are compared with
+  the wake phrase by their sounds (`src/name.js`). When neither the name nor a
+  "hey" is there, the mirror answers and stops listening.
+- **Ten requests in a row without the name are the most.** A television cannot
+  keep the mirror talking.
 
-In the last two rows the model itself decides, and is asked to weigh the
-words a second time before it drops them, because asked once it dropped about
-one real request in four.
+The name alone is not answered: the mirror goes on listening for the request.
 
 The log line `exchange` has what is needed to judge this without the
 recordings: `addressed` is how the words came, `named` whether the name was

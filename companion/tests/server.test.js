@@ -164,7 +164,7 @@ test("an utterance without the optional headers is taken as addressed by name", 
   assert.equal(status, 200);
   assert.match(body.id, /^u-/);
   assert.equal(body.heard, "good morning");
-  assert.match(brain.runs[0].prompt, /Said to you, after your name:\n"good morning"/);
+  assert.match(brain.runs[0].prompt, /Said to you:\n"good morning"/);
 });
 
 test("events are accepted at once, unknown ones too", async (t) => {
@@ -181,12 +181,10 @@ test("events are accepted at once, unknown ones too", async (t) => {
 test("activity lists exchanges newest first, as many as asked for", async (t) => {
   const { call, ask, say } = await startCompanion(t, [
     { text: "It is 7:12." },
-    { calls: [{ tool: "ignore", args: { reason: "talk" } }] },
-    { calls: [{ tool: "ignore", args: { reason: "talk" } }] },
     { calls: [{ tool: "set_power", args: { state: "asleep" } }], text: "Good night." },
   ]);
   await ask("what time is it?");
-  await say(speech("so I told her we should go"), { addressed: "window" });
+  await say(speech("[BLANK_AUDIO]"));
   await ask("go to sleep", "test");
   const { status, body } = await call("GET", "/v1/activity");
   assert.equal(status, 200);
@@ -194,7 +192,7 @@ test("activity lists exchanges newest first, as many as asked for", async (t) =>
     body.entries.map((entry) => [entry.source, entry.heard, entry.reply, entry.acted, entry.ignored, entry.reason]),
     [
       ["test", "go to sleep", "Good night.", ["set_power"], false, ""],
-      ["voice", "so I told her we should go", "", ["ignore", "ignore"], true, "not-addressed"],
+      ["voice", "", "", [], true, "nothing-heard"],
       ["controls", "what time is it?", "It is 7:12.", [], false, ""],
     ],
   );

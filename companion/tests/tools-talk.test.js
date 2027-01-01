@@ -42,22 +42,12 @@ test("remember and forget work on the memory", async (t) => {
   assert.match((await use("remember", { note: "" })).error, /arguments are not right/);
 });
 
-test("ignore marks the turn and touches nothing", async (t) => {
-  const { use, fake, tools } = await startTools(t);
-  const turn = newTurn("conversation");
-  assert.deepEqual(await use("ignore", { reason: "two people talking about a mirror" }, turn), { ignored: true });
-  assert.equal(turn.ignored, "two people talking about a mirror");
-  assert.deepEqual(turn.acted, ["ignore"]);
-  assert.equal(fake.state.requests.length, 0);
-  assert.equal(tools.find((tool) => tool.name === "ignore").endsTurn, true);
-});
-
 test("every tool has a description and a schema the harness can pass on", async (t) => {
   const { tools } = await startTools(t);
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
     [
-      "arrange_widgets", "board_add", "board_remove", "board_update", "briefing", "end_moment", "forget", "get_state", "habits", "ignore",
+      "arrange_widgets", "board_add", "board_remove", "board_update", "briefing", "end_moment", "forget", "get_state", "habits",
       "look", "present", "remember", "say", "set_answer_place", "set_background", "set_brightness", "set_character",
       "set_clock", "set_display_rules", "set_film_schedule", "set_name", "set_power", "set_sound", "set_text_color", "set_wake_phrase", "set_weather",
       "show_moment",

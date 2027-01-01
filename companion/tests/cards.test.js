@@ -90,7 +90,7 @@ test("a shortcut this companion does not know, or none, is taken as typed words"
   const typed = (await ask({ text: "good morning", source: "controls", shortcut: "good-morning" })).body;
   assert.equal(typed.reply, "Hello.");
   assert.equal(companion.brain.runs.length, 3);
-  assert.match(companion.brain.runs[0].prompt, /^Typed to you in the phone controls, so certainly meant for you:\n"happy birthday"/);
+  assert.match(companion.brain.runs[0].prompt, /^Typed to you in the phone controls:\n"happy birthday"/);
   const entries = (await companion.call("GET", "/v1/activity")).body.entries;
   assert.deepEqual(entries.map((entry) => entry.source), ["controls", "controls", "controls"]);
 });
@@ -129,7 +129,7 @@ test("a shortcut leaves an open conversation as it is", async (t) => {
   const answer = (await say(speech("the flowers"), { addressed: "follow-up", id: "utt-2" })).body;
   assert.equal(answer.reply, "The flowers are on.");
   assert.equal(brain.runs[1].fresh, false);
-  assert.match(brain.runs[1].prompt, /^You last answered: "Good night"\nHeard next, while you were still listening:\n"the flowers"/, "what the glass said last");
+  assert.match(brain.runs[1].prompt, /^You last answered: "Good night"\nSaid to you next:\n"the flowers"/, "what the glass said last");
   await clock.advance(120_000);
   assert.equal(brain.ended, 1);
 });
@@ -206,11 +206,9 @@ test("a briefing is forgotten after three minutes, and one without missed items 
 });
 
 test("every answer has details, empty when it is one line", async (t) => {
-  const overheard = { calls: [{ tool: "ignore", args: { reason: "talk" } }] };
-  const { ask, say } = await startCompanion(t, [{ text: "It is 7:12." }, overheard, overheard]);
+  const { ask, say } = await startCompanion(t, [{ text: "It is 7:12." }]);
   const plain = (await ask("what time is it?")).body;
   assert.deepEqual([plain.details, "seconds" in plain], [[], false]);
-  assert.deepEqual((await say(speech("so I told her we should go"))).body.details, []);
   assert.deepEqual((await say(speech("Mirror."), { id: "utt-2" })).body.details, []);
 });
 

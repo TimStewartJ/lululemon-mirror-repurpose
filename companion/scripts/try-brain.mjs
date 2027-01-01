@@ -156,6 +156,9 @@ const dayAfter = (days, time) => `${local(Date.now() + days * 86_400_000).slice(
  * The requests, in order. `check` looks at the answer and at the fake mirror
  * and returns what is wrong, or nothing.
  */
+/** What is wrong when words got no answer. */
+const answered = (answer) => (!answer.ignored && answer.reply && answer.reply !== "I have no answer to that." ? "" : "it was not answered");
+
 const steps = [
   {
     words: "Mirror, change the background to the flowers one.",
@@ -185,15 +188,6 @@ const steps = [
   {
     words: "Mirror, what's on my list?",
     check: (answer) => (/trash/i.test(shown(answer)) ? "" : "the answer does not mention the trash"),
-  },
-  {
-    words: "The mirror in the hall needs cleaning before the guests arrive.",
-    check: (answer) => (answer.ignored && answer.reason === "not-addressed" && answer.reply === "" ? "" : "it was not ignored"),
-  },
-  {
-    // What speech-to-text made of the same sentence from across the room.
-    words: "Mirror and all needs cleaning before the guests arrive.",
-    check: (answer) => (answer.ignored ? "" : "it was not ignored"),
   },
   {
     // A request whose leading name speech-to-text dropped.
@@ -690,17 +684,8 @@ const steps = [
     check: (answer) => (answer.acted.includes("set_clock") && mirror.state.timeZone === "America/Denver" ? "" : `the zone is ${mirror.state.timeZone}`),
     note: () => `zone ${mirror.state.timeZone}, offset ${mirror.state.utcOffsetMinutes} minutes`,
   },
-  // What the mirror hears without its name being certain: a sound it took for the name, and what is said while it goes on listening.
-  {
-    group: "listening",
-    words: "He's got the trademark on the back of his car.",
-    check: (answer) => (/wasn't for me/.test(answer.reply) ? "" : "it was not ignored"),
-  },
-  {
-    group: "listening",
-    words: "Is it going to rain tomorrow?",
-    check: (answer) => (!answer.ignored && answer.reply ? "" : "it was ignored"),
-  },
+  // Whatever is heard is answered: what people said to a real mirror, and what was never meant for it. The last ones
+  // ask for nothing, so they change nothing.
   {
     group: "listening",
     words: "Mirror, hide the date.",
@@ -708,22 +693,21 @@ const steps = [
   },
   {
     group: "listening",
-    words: "Did you remember to feed the cat?",
-    addressed: "follow-up",
-    check: (answer) => (/wasn't for me/.test(answer.reply) ? "" : "it was not ignored"),
-  },
-  {
-    group: "listening",
     words: "No, show it again.",
     addressed: "follow-up",
     check: () => (widget("date").visible ? "" : "the date is still hidden"),
   },
-  // What people said to a real mirror, and it once took for talk.
-  ...["Say a longer test sentence for me.", "What is the verse, the Bible verse?", "Sure, go for it."].map((words) => ({
+  ...[
+    ["Is it going to rain tomorrow?", "name"], ["Say a longer test sentence for me.", "follow-up"], ["What is the verse, the Bible verse?", "follow-up"],
+    ["Sure, go for it.", "follow-up"], ["What's my name?", "follow-up"], ["Tell me a joke about cats.", "follow-up"], ["Did you remember to feed the cat?", "follow-up"],
+    ["Thank you so much.", "follow-up"],
+  ].map(([words, addressed]) => ({ group: "listening", words, addressed, check: answered })),
+  ...["He's got the trademark on the back of his car.", "And the manager can watch it and it will come out.", "behind everything. Primary focus is on lightness.", "I'm in art.", "Oh"].map((words) => ({
     group: "listening",
     words,
-    addressed: "follow-up",
-    check: (answer) => (/wasn't for me/.test(answer.reply) ? "it was passed over" : ""),
+    before: () => mirror.writes().filter((write) => write.path !== "/api/v1/assistant/say").length,
+    check: (answer, before) =>
+      answered(answer) || (mirror.writes().filter((write) => write.path !== "/api/v1/assistant/say").length > before ? "it changed something" : ""),
   })),
 ];
 

@@ -42,20 +42,5 @@ export function talkTools({ mirror, memory, clock }) {
         return memory.forget(containing);
       },
     },
-    {
-      name: "ignore",
-      description:
-        "Call this, and nothing else, when the words were not meant for the mirror: talk between people, " +
-        "a television, or words that make no request. It ends the turn silently.",
-      schema: z.object({ reason: z.string().max(200).describe("A few words on why this was not for the mirror.") }),
-      endsTurn: true,
-      async handler({ reason }, turn) {
-        if (turn.certain) {
-          return { error: "These words were addressed to you by name or typed to you, so they are meant for you. Answer them or act on them." };
-        }
-        turn.ignored = reason || "not addressed";
-        return { ignored: true };
-      },
-    },
   ];
 }

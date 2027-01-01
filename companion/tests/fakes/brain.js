@@ -1,5 +1,4 @@
 import { BrainError } from "../../src/brain.js";
-import { addresseeSystem } from "../../src/prompt.js";
 import { closingOf, runTool } from "../../src/tools.js";
 
 /**
@@ -23,14 +22,7 @@ export function scriptedBrain(clock, script = []) {
     /** What each run was given and what its tools answered. */
     runs: [],
     prepared: [],
-    /** What it was asked about whom words were said to; those in `talk` it takes for said to people. */
-    judged: [],
-    talk: [],
-    /** Awaited before it says so, when set. */
-    judging: null,
     ended: 0,
-    /** How many turns had aside were made part of the open conversation. */
-    kept: 0,
     ready: true,
     detail: "",
     script,
@@ -49,19 +41,11 @@ export function scriptedBrain(clock, script = []) {
 
     async run(run) {
       if (!brain.ready) throw new BrainError("not-ready", brain.detail);
-      // The question of whom words were said to takes no turn of the script.
-      if (run.system === addresseeSystem()) {
-        brain.judged.push(run.prompt);
-        await brain.judging?.();
-        return { text: brain.talk.some((words) => run.prompt.includes(`: "${words}"`)) ? "people" : "mirror" };
-      }
       const turn = brain.script.shift() ?? { text: "Done." };
       const results = [];
-      const answer = (said) => (run.aside ? { ...said, keep: () => (brain.kept += 1) } : said);
       brain.runs.push({
         session: run.session,
         fresh: run.fresh ?? false,
-        aside: run.aside ?? false,
         signal: run.signal,
         system: run.system,
         prompt: run.prompt,
@@ -84,10 +68,10 @@ export function scriptedBrain(clock, script = []) {
         const result = await runTool(tool, args, run.turn);
         results.push(result);
         const line = closingOf(tool, args, result, run.turn, turn.calls.length);
-        if (line) return answer({ text: line, closing: true });
-        if (tool.endsTurn && !result.error) return answer({ text: "" });
+        if (line) return { text: line, closing: true };
+        if (tool.endsTurn && !result.error) return { text: "" };
       }
-      return answer({ text: typeof turn.text === "function" ? turn.text(results) : turn.text ?? "" });
+      return { text: typeof turn.text === "function" ? turn.text(results) : turn.text ?? "" };
     },
   };
   return brain;
