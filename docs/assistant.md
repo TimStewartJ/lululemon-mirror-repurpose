@@ -285,6 +285,9 @@ to play need an address, which nobody dictates.
    Mirror or to people. The words are shown once it is known that they were
    for the Mirror, and nothing is changed before that. Talk between people
    is let pass, and an open conversation goes on as if it had not been said.
+   For four seconds the glass then shows the words with **I thought that
+   wasn't for me**, without saying it aloud, so that nobody who did mean the
+   Mirror is left waiting.
    The model that answers has tools for the Mirror, may use several of them,
    and may look at a picture of the glass.
 5. The companion's answer comes back and is shown. What is said next, within
@@ -432,7 +435,7 @@ also is. All are answered with:
 |---|---|
 | `heard` | What was understood, for **Asked lately**. |
 | `reply` | The line to show, at most 200 characters; longer is cut. Empty shows nothing. |
-| `ignored` | True if the request was not meant for the Mirror or held nothing. **One moment** goes away and nothing is shown. |
+| `ignored` | True if the request held nothing, or was not meant for the Mirror and nothing is to be shown of that. **One moment** goes away. |
 | `listen` | True if the Mirror should go on listening after `reply`: what is said within the next eight seconds, or ten if `reply` ends in a question mark, is sent as a `follow-up`. With `ignored` and the `reason` `nothing-heard` it means that the name was said and nothing after it: the Mirror then shows **Listening** and waits for the request. |
 | `acted` | The names of what the companion did. If `set_power` is among them, a dark Mirror is not woken for the answer. |
 | `details` | Optional: up to five rows to show under `reply`, which is then their heading. Each is `{"label": "Weather", "text": "Clear, 31° later"}`: a label of at most 14 characters, which may be empty or left out, and a text of 1 to 90. More rows are dropped and longer ones cut. |

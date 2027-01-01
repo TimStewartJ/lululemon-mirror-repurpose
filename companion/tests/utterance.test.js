@@ -10,6 +10,8 @@ import { until } from "./fakes/clock.js";
 import { speech } from "./fakes/stt.js";
 import { SECRET, startCompanion } from "./helpers.js";
 
+/** What the glass says when words were taken for talk. */
+const PASSED_OVER = `I thought that wasn't for me. Say "mirror" if it was.`;
 const sleep = { calls: [{ tool: "set_power", args: { state: "asleep" } }], text: "Good night." };
 
 test("an utterance is heard, shown as heard, acted on and answered", async (t) => {
@@ -198,9 +200,9 @@ test("words that lack the name are answered aside, and somebody else decides who
   assert.match(brain.runs[0].prompt, /^Your name was heard, though recognition did not write it down, and then:\n"What time is it\?"\n.*do not call ignore/);
   assert.equal(brain.kept, 1, "it is part of the conversation from here on");
   const dropped = (await say(speech("I told him the meeting was moved"), { id: "utt-2" })).body;
-  assert.deepEqual([dropped.ignored, dropped.reason, dropped.reply, dropped.listen, dropped.error], [true, "not-addressed", "", false, undefined], "the answer is held back");
+  assert.deepEqual([dropped.ignored, dropped.reason, dropped.reply, dropped.listen, dropped.error], [false, "not-addressed", PASSED_OVER, false, undefined], "the answer is held back");
   await say(speech("Miro, make it brighter"), { id: "utt-3" });
-  assert.deepEqual(brain.judged, ['Heard: "What time is it?"', 'Heard: "I told him the meeting was moved"'], "with the name there is nothing to decide");
+  assert.deepEqual(brain.judged.map((prompt) => /then heard: "(.*)"/.exec(prompt)[1]), ["What time is it?", "I told him the meeting was moved"], "with the name there is nothing to decide");
   assert.deepEqual(brain.runs.map((run) => [run.fresh, run.aside]), [[true, true], [false, true], [false, false]]);
   assert.equal(brain.kept, 1);
   await until(() => mirror.state.said.some((caption) => caption.text === "make it brighter"), "the caption of the words that had the name");
@@ -238,7 +240,7 @@ test("talk ends the run that answers it at once and leaves the open conversation
   brain.talk = ["he told me so"];
   // No time passes on the clock here, so nothing but the decision ends the run that hangs.
   const talk = (await say(speech("he told me so"), { addressed: "follow-up" })).body;
-  assert.deepEqual([talk.ignored, talk.ms.agent], [true, 0]);
+  assert.deepEqual([talk.reply, talk.ms.agent], [PASSED_OVER, 0]);
   assert.equal(brain.runs[1].signal.aborted, true);
   // One that was for the mirror and failed, and one that took too long, do no harm either.
   assert.equal((await say(speech("and on Saturday?"), { addressed: "follow-up" })).body.reply, "Something went wrong on my side.");
@@ -275,7 +277,7 @@ test("no tool acts on doubtful words before it is known whom they were for", asy
   assert.equal(mirror.state.automation.sleeping, false);
   decide();
   const talk = (await pending).body;
-  assert.deepEqual([talk.ignored, talk.acted, mirror.state.automation.sleeping], [true, [], false]);
+  assert.deepEqual([talk.reply, talk.acted, mirror.state.automation.sleeping], [PASSED_OVER, [], false]);
   assert.deepEqual((await say(speech("Turn off the display"))).body.reply, "Good night.");
   assert.equal(mirror.state.automation.sleeping, true);
   const failed = (await say(speech("Good boy"))).body;
@@ -324,10 +326,10 @@ test("after a statement a follow-up may be talk; after a question or a plea to r
   assert.deepEqual([more.reply, more.listen], ["And eggs.", true]);
   assert.match(brain.runs[1].prompt, /^You last answered: "Milk is on your list\."\nHeard next, while you were still listening:\n"and eggs"\n/);
   const talk = (await say(speech("I told him so"), { addressed: "follow-up" })).body;
-  assert.deepEqual([talk.ignored, talk.listen], [true, false]);
+  assert.deepEqual([talk.reply, talk.listen], [PASSED_OVER, false]);
   assert.equal(brain.judged.length, 2);
-  assert.match(brain.judged[0], /^The mirror has just answered: "Milk is on your list\."\nHeard next, without its name: "and eggs"\n/);
-  assert.match(brain.judged[1], /^The mirror has just answered: "And eggs\."\nHeard next, without its name: "I told him so"\n/);
+  assert.match(brain.judged[0], /It has just answered: "Milk is on your list\."\nHeard within the next seconds: "and eggs"$/);
+  assert.match(brain.judged[1], /It has just answered: "And eggs\."\nHeard within the next seconds: "I told him so"$/);
   await say(speech("Mirror, change the film"));
   await say(speech("I told him so"), { addressed: "follow-up" });
   assert.match(brain.runs[4].prompt, /^You asked: "Which film\?"\nHeard in answer:\n/);
@@ -389,13 +391,14 @@ test("words not meant for the mirror are ignored by the model's decision", async
   assert.deepEqual(body, {
     id: "utt-1",
     heard: "The mirror in the hall needs cleaning before the guests arrive.",
-    reply: "",
+    reply: PASSED_OVER,
     details: [],
-    ignored: true,
+    ignored: false,
     reason: "not-addressed",
     listen: false,
     acted: ["ignore", "ignore"],
     ms: body.ms,
+    seconds: 4,
   });
   assert.equal(mirror.state.automation.sleeping, false, "ignore ends the turn");
   assert.equal(brain.runs.length, 2);
@@ -448,9 +451,9 @@ test("words that were surely for the mirror cannot be passed over as talk: the m
   // Without the name in the transcript it may be talk, and that is asked apart; what followed the name after a pause is weighed twice.
   brain.talk = ["Which reminders are due tomorrow?"];
   const unnamed = (await say(speech("Which reminders are due tomorrow?"))).body;
-  assert.deepEqual([unnamed.ignored, unnamed.reason, unnamed.reply], [true, "not-addressed", ""]);
+  assert.deepEqual([unnamed.ignored, unnamed.reason, unnamed.reply], [false, "not-addressed", PASSED_OVER]);
   const later = (await say(speech("Which reminders are due tomorrow?"), { addressed: "window" })).body;
-  assert.equal(later.ignored, true);
+  assert.equal(later.reply, PASSED_OVER);
   assert.equal(brain.runs.length, 7);
   assert.match(brain.runs[6].prompt, /^Weigh those words once more/, "it is only dropped at a second look");
   assert.equal(brain.runs[6].fresh, false);

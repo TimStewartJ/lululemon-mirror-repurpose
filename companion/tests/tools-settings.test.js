@@ -525,3 +525,16 @@ test("set_sound chooses the voice by its name, and says which there are", async 
   delete fake.state.sound.voice;
   assert.match((await tool.handler({ voice: "Hugh" }, {})).error, /Update Mirror Home first/);
 });
+
+test("set_sound ends the spoken answers only for someone whose words are about that", async (t) => {
+  const { mirror, clock, memory, fake } = await startTools(t);
+  const tool = createTools({ mirror, memory, clock, log: () => {} }).find(({ name }) => name === "set_sound");
+  fake.state.sound.speak = true;
+  const words = "No, I want you to return it to me in text and remove it from the story now.";
+  assert.match((await tool.handler({ speakAnswers: false }, { words })).error, /Nothing was changed/);
+  assert.equal(fake.state.sound.speak, true);
+  for (const meant of ["stop talking", "Just show it", "Be quiet.", "Don't read your answers out any more", undefined]) {
+    fake.state.sound.speak = true;
+    assert.equal((await tool.handler({ speakAnswers: false }, { words: meant })).speaksAnswers, false, meant);
+  }
+});

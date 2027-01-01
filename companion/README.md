@@ -501,10 +501,12 @@ The separate question is asked beside the run that answers the words, so a
 request does not wait for it. That run has a copy of the open conversation,
 and the copy takes its place only if the words were for the mirror. No tool
 acts before the decision is there. If the words were for people, the run is
-stopped at once, and the conversation and its time stay as they were. If they
+stopped at once, the conversation and its time stay as they were, and the
+glass says for four seconds that the words were not taken for the mirror. If they
 were for the mirror, they are shown on the glass as heard. The model that has
 the tools and the mirror's state is not the one to ask: it either answers
-what people ask each other or lets requests pass. The question has six
+what people ask each other or lets requests pass. In doubt the words are for
+the mirror, whatever they are about: an assistant is asked for anything. The question has six
 seconds. If it brings no decision, the words are answered; if the answer
 fails as well, nothing is shown. The log line `request.judged` has each
 decision.

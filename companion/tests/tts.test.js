@@ -228,3 +228,16 @@ test("a voice can be heard before it is chosen", async (t) => {
   tts.ready = false;
   assert.equal((await hear("Preston")).status, 503);
 });
+
+test("that words were taken for talk is shown and not said, and the log still has them as let pass", async (t) => {
+  const { call, brain, tts, events } = await startCompanion(t, [{ text: "Never said." }]);
+  brain.talk = ["I told him so"];
+  const { body } = await call("POST", "/v1/utterance", {
+    body: speech("I told him so"), headers: { "Content-Type": "audio/wav", "X-Mirror-Addressed": "name", "X-Mirror-Speech": "pcm" },
+  });
+  assert.match(body.reply, /^I thought that wasn't for me\. Say ".+" if it was\.$/);
+  assert.deepEqual([body.ignored, body.listen, body.speech, body.quiet], [false, false, undefined, undefined]);
+  assert.deepEqual(tts.said, []);
+  const logged = events().find((entry) => entry.event === "exchange");
+  assert.deepEqual([logged.ignored, logged.reply], [true, ""]);
+});
