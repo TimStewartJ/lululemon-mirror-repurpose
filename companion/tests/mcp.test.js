@@ -175,7 +175,7 @@ test("the mirror's clock is read for a change, kept for the next ones, and read 
   const { use, fake, clock } = await startMcp(t);
   const reads = () => fake.requests().filter((request) => request.path === "/api/v1/status").length;
   const first = await use("show_moment", { kind: "countdown", countdownSeconds: 300, id: "tea" });
-  assert.deepEqual(first.value, { showing: "tea", kind: "countdown", leavesIn: "320 s", runsOutIn: "300 s" });
+  assert.deepEqual(first.value, { showing: "tea", kind: "countdown", leavesIn: "360 s", runsOutIn: "300 s" });
   assert.equal(fake.state.moments[0].endsAt, clock.now() + 300_000);
   await use("show_moment", { kind: "text", text: "Dinner is ready" });
   assert.equal(reads(), 1, "two changes in a row read the clock once");

@@ -197,7 +197,7 @@ answer, and the Mirror takes it away again by itself:
 
 | Say | What appears |
 |---|---|
-| "Mirror, set a timer for five minutes", "how long until seven?" | A countdown that runs on the glass, with a line under it that shortens. A timer is also a reminder on the board, so it is announced when due. |
+| "Mirror, set a timer for five minutes", "how long until seven?" | A countdown that runs on the glass, with a line under it that shortens. A timer [rings](#timers). |
 | "Mirror, write happy birthday Sam really big", "leave a note for Sam: back at six" | Words, as large as there is room for. |
 | "Mirror, show me how to make pour-over coffee, step by step", "what should I pack for the gym?" | A list of up to eight rows. |
 | "Mirror, show me how the temperature goes over the next hours" | A small chart, as bars or as a line. |
@@ -222,10 +222,27 @@ smaller, oldest first, and when that is not enough the oldest leave. The
 column keeps clear of where the answer appears while it can. Ask for a
 place ("at the top", "on the left") to have a moment there instead. It stays for about a minute unless told how long, six
 hours at most; a countdown stays until it has run out and twenty seconds
-more, with its digits pulsing at the end. The glass holds six at a time.
+more, a timer until it has rung, with its digits pulsing at the end. The
+glass holds six at a time. Except for timers, moments are gone if Mirror Home
+restarts.
 
-Moments are not kept. If Mirror Home restarts, they are gone; the timer's
-reminder on the board is not.
+### Timers
+
+When a timer runs out the Mirror rings: four soft notes, every four seconds,
+for a minute. It does so at any hour, with the chime switched off as well, and
+lights the display if that is dark. Say "hey mirror", or whatever you call it,
+and it is silent; "stop" also takes the timer off the glass. Nobody has to
+be there for the display: it goes dark again after the minute.
+
+It rings at the Mirror's [volume](voice.md#how-loud), which is at most 1 at
+night unless you change that, and not at all when the sound is off. The
+Mirror keeps and rings its timers itself, so one that is running needs no
+companion and survives a restart. "Clear the screen" leaves running timers
+alone.
+
+A reminder is not a timer. It shows a card for twenty seconds when it is due,
+without a sound, and waits until morning if that is in the quiet hours. A timer
+of more than six hours becomes a reminder.
 
 ### Settings you can ask for
 

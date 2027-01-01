@@ -54,6 +54,7 @@ public final class MirrorHomeApplication extends Application {
         WeatherProvider.getInstance(this);
         VoiceManager.getInstance(this).start();
         AssistantManager.getInstance(this).start();
+        TimerBell.getInstance(this).start();
         startService(new Intent(this, ControlServerService.class));
         WatchdogReceiver.schedule(this);
     }

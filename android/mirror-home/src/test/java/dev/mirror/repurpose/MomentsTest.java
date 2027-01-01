@@ -106,6 +106,65 @@ public class MomentsTest {
         refused(box("countdown").put("endsAt", NOW + 7 * 3_600_000L), "endsAt");
     }
 
+    private static JSONObject timer(String id, long endsAt) throws Exception {
+        return box("countdown").put("id", id).put("endsAt", endsAt).put("rings", true);
+    }
+
+    @Test
+    public void aTimerRingsFromItsEndUntilItIsAnsweredOrAMinuteHasPassed() throws Exception {
+        moments.put(timer("tea", NOW + 5_000L), NOW);
+        moments.put(timer("cake", NOW + 30_000L), NOW);
+        moments.put(box("countdown").put("id", "seven").put("endsAt", NOW + 1_000L), NOW);
+        assertEquals("only a timer is waited for", NOW + 5_000L, moments.nextEnd(NOW));
+        assertEquals(0, moments.ringsUntil(NOW + 4_999L));
+        assertEquals(NOW + 65_000L, moments.ringsUntil(NOW + 5_000L));
+        assertEquals(NOW + 30_000L, moments.nextEnd(NOW + 5_000L));
+
+        moments.answer(NOW + 6_000L);
+        assertEquals(0, moments.ringsUntil(NOW + 6_000L));
+        assertTrue("it shows on", moments.shows("tea", NOW + 64_999L));
+        // Hearing one is not hearing the next.
+        assertEquals(NOW + 90_000L, moments.ringsUntil(NOW + 30_000L));
+        assertEquals(0, moments.ringsUntil(NOW + 90_000L));
+        assertEquals(0, moments.nextEnd(NOW + 90_000L));
+        refused(timer("tea", NOW + 5_000L).put("seconds", 10), "seconds");
+        refused(timer("tea", NOW + 5_000L).put("rings", "yes"), "rings");
+    }
+
+    @Test
+    public void aTimerIsPushedOutByNothing() throws Exception {
+        moments.put(timer("tea", NOW + 60_000L), NOW);
+        for (int index = 0; index < Moments.LIMIT; index++) {
+            moments.put(words("n" + index, "Number " + index), NOW);
+        }
+        assertTrue(moments.shows("tea", NOW));
+        assertFalse(moments.shows("n0", NOW));
+        for (int index = 1; index < Moments.LIMIT; index++) {
+            moments.put(timer("t" + index, NOW + 60_000L), NOW);
+        }
+        refused(timer("one-more", NOW + 60_000L), "kind");
+        moments.put(timer("tea", NOW + 90_000L), NOW);
+        assertEquals(Moments.LIMIT, moments.timers(NOW).length());
+    }
+
+    @Test
+    public void aRestartKeepsTheTimersThatAreNotOver() throws Exception {
+        moments.put(words("hello", "Hello"), NOW);
+        moments.put(timer("tea", NOW + 10_000L), NOW);
+        moments.put(timer("cake", NOW + 600_000L), NOW);
+        String kept = moments.timers(NOW).toString();
+        moments.clear();
+
+        // Mirror Home is back while one should be ringing; much later it would be old news.
+        moments.restore(new JSONArray(kept), NOW + 20_000L);
+        assertFalse(moments.shows("hello", NOW + 20_000L));
+        assertEquals(NOW + 70_000L, moments.ringsUntil(NOW + 20_000L));
+        assertEquals(NOW + 600_000L, moments.nextEnd(NOW + 20_000L));
+        moments.clear();
+        moments.restore(new JSONArray(kept), NOW + 100_000L);
+        assertEquals(1, moments.timers(NOW + 100_000L).length());
+    }
+
     @Test
     public void aListAChartAndADrawingAreTakenAsDescribed() throws Exception {
         JSONObject list = moments.put(box("list").put("rows", new JSONArray()

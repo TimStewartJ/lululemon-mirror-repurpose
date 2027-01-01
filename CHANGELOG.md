@@ -32,6 +32,13 @@
   "brighter".
 - A chime, off until switched on, says when it is your turn to speak
   ([The chime](docs/voice.md#the-chime)).
+- Timers ring. When one runs out the Mirror plays four soft notes every four
+  seconds for a minute, and lights a dark display for it, also at night
+  ([Timers](docs/assistant.md#timers)). Saying its name silences it. Until now
+  a timer only showed a card, up to half a minute late, and nothing during
+  the quiet hours. The Mirror keeps and rings its timers itself, through a
+  restart and without the companion, and they are no longer on the board too.
+  Ordinary reminders are as they were.
 - The Mirror can say the assistant's answers aloud, in an English voice made
   on the companion ([Spoken answers](docs/assistant.md#spoken-answers)). It is
   off until switched on under **Settings > Sound** or by asking, "speak your
@@ -345,9 +352,7 @@
   moments are drawn smaller, and then the oldest leave. Each stands on a
   slight dark backing for the film or photo behind it. A moment arrives and leaves with a fade, stays about a minute
   unless told otherwise and six hours at most, and is replaced where it
-  stands when it is sent again under its id. A timer is both a countdown and
-  a reminder on the board, so that it is still announced if Mirror Home
-  restarts. The emulator suite has a check for it, `moments`.
+  stands when it is sent again under its id. The emulator suite has a check for it, `moments`.
 - Let the assistant change the Mirror's standing settings when asked, where
   it could only be asked about them. The companion's model has seven more
   tools: `set_clock` (12 or 24 hours, and the time zone: "use military

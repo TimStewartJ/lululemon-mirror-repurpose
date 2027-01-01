@@ -103,6 +103,9 @@ until you switch it on. The chime sounds
 It never sounds while you speak: a request said in one breath with the name
 gets no chime. You need not wait for it to end.
 
+A [timer](assistant.md#timers) has a sound of its own, the same two notes to
+and fro. It rings with the chime off as well, and waits while you speak.
+
 ### How loud
 
 One volume, from 0 to 10, holds for all that the Mirror plays. It is on

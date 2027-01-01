@@ -30,7 +30,12 @@ export function describeMoments(document, now) {
       const seen = { id: moment.id, kind: moment.kind };
       const shows = moment.title || moment.text || "";
       if (shows) seen.shows = shows.length > 40 ? shows.slice(0, 37) + "..." : shows;
-      if (moment.kind === "countdown") seen.runsOutIn = `${Math.max(0, Math.round((moment.endsAt - now) / 1000))} s`;
+      if (moment.kind === "countdown") {
+        const left = Math.round((moment.endsAt - now) / 1000);
+        if (left > 0) seen.runsOutIn = `${left} s`;
+        else seen.ranOut = `${-left} s ago`;
+        seen.rings = Boolean(moment.rings);
+      }
       seen.leavesIn = `${Math.max(1, Math.round((moment.until - now) / 1000))} s`;
       return seen;
     });
@@ -60,7 +65,7 @@ const shape = z.object({
 const HOW_IT_IS_MADE =
   "kind is one of: " +
   "text (text: up to 280 characters, a line break for a new line); " +
-  "countdown (countdownSeconds from now, or countdownTo as an ISO time with the mirror's UTC offset; six hours at most; it runs on the glass, stays 20 seconds after it has run out, and gives no alert: add a reminder to the board for that); " +
+  "countdown (countdownSeconds from now, or countdownTo as an ISO time with the mirror's UTC offset; six hours at most; it runs on the glass and rings when it has run out, day or night, until somebody speaks to the mirror or a minute has passed; rings: false for one that is only to be looked at, such as \"how long until seven?\"); " +
   "list (rows: up to 8 of {label, text}; a label is a number, a time or nothing); " +
   "chart (values: 2 to 12 of {label, value}; chart: bars, or line for how something goes over time); " +
   "drawing (shapes on a square 100 units wide and high, 0,0 at its top left: line {x1,y1,x2,y2}, circle {x,y,r}, " +
@@ -99,6 +104,7 @@ export function momentTools({ mirror, clock }) {
         text: z.string().max(280).optional(),
         countdownSeconds: z.number().min(1).max(MOST_SECONDS).optional(),
         countdownTo: z.string().optional(),
+        rings: z.boolean().optional(),
         rows: z.array(z.object({ label: z.string().max(14).optional(), text: z.string().min(1).max(60) })).max(8).optional(),
         values: z.array(z.object({ label: z.string().max(8), value: z.number() })).max(12).optional(),
         chart: z.enum(["bars", "line"]).optional(),
@@ -112,8 +118,6 @@ export function momentTools({ mirror, clock }) {
       }),
       changes: true,
       settled: ["showing", "kind", "leavesIn", "runsOutIn", "replaced"],
-      // A timer is also a reminder on the board: nobody is told when a countdown alone runs out.
-      halfOf: ({ kind }) => kind === "countdown",
       async handler(args, turn) {
         const { kind } = args;
         const moment = { kind };
@@ -146,6 +150,7 @@ export function momentTools({ mirror, clock }) {
           if (moment.endsAt > now + MOST_SECONDS * 1000) {
             return { error: "A countdown runs for six hours at most. For something further off, add a reminder to the board instead." };
           }
+          if (args.rings !== false) moment.rings = true;
         }
         let answer;
         try {
@@ -161,30 +166,47 @@ export function momentTools({ mirror, clock }) {
         const shown = answer.moment;
         const result = { showing: shown.id, kind, leavesIn: `${Math.round((shown.until - now) / 1000)} s` };
         if (kind === "countdown") result.runsOutIn = `${Math.round((shown.endsAt - now) / 1000)} s`;
+        if (moment.rings && !shown.rings) {
+          result.note = "This mirror's software cannot ring yet: add a reminder to the board for the same moment, which shows a card when it is over.";
+        }
         if (answer.replaced) result.replaced = true;
-        if (answer.shown === false) result.note = "The display is dark, so nobody sees it yet.";
+        // A timer lights the display by itself when it is over.
+        if (answer.shown === false && !shown.rings) result.note ??= "The display is dark, so nobody sees it yet.";
         return result;
       },
     },
     {
       name: "end_moment",
       description:
-        "Takes a moment off the glass before its time is up: \"take that down\", \"clear the screen\", \"stop the timer\" (whose reminder on the board is removed with board_remove). " +
-        "Give its id from moments in the state, or \"all\" for every one. Widgets and the board are not moments: they stay as they are.",
+        "Takes a moment off the glass before its time is up: \"take that down\", \"stop the timer\". " +
+        "Give its id from moments in the state. \"all\" is for \"clear the screen\": it takes everything down and leaves timers running, as it should, since somebody relies on them. " +
+        "Stop a running timer only when a timer is what the person speaks of. Widgets and the board are not moments: they stay as they are.",
       schema: z.object({ id: z.string().min(1).max(32) }),
       changes: true,
       async handler({ id }) {
-        const everything = id.trim().toLowerCase() === "all";
-        const answer = await mirror.request("DELETE", everything ? "/api/v1/moments" : `/api/v1/moments/${encodeURIComponent(id.trim())}`);
-        // A Mirror Home without moments has none to take down.
-        if (answer.status === 404 && everything) return { removed: 0, note: "No moment was on the glass." };
-        if (answer.status === 404) {
-          const showing = await mirror.request("GET", "/api/v1/moments");
-          const ids = (showing.body?.moments ?? []).map((moment) => moment.id);
+        const takeDown = async (one) => {
+          const answer = await mirror.request("DELETE", `/api/v1/moments/${encodeURIComponent(one)}`);
+          if (answer.status === 404) return false;
+          if (answer.status !== 200) throw new MirrorRefused(answer.status, answer.body?.error || `the mirror answered ${answer.status}.`);
+          return true;
+        };
+        /** What is on the glass; nothing on a Mirror Home without moments. */
+        const look = async () => {
+          const { body } = await mirror.request("GET", "/api/v1/moments");
+          return { moments: body?.moments ?? [], now: body?.now };
+        };
+        if (id.trim().toLowerCase() !== "all") {
+          if (await takeDown(id.trim())) return { removed: 1 };
+          const ids = (await look()).moments.map((moment) => moment.id);
           return { error: ids.length > 0 ? `No moment is called "${id}". Showing now: ${ids.join(", ")}.` : "No moment is on the glass." };
         }
-        if (answer.status !== 200) throw new MirrorRefused(answer.status, answer.body?.error || `the mirror answered ${answer.status}.`);
-        const removed = Number(answer.body?.removed) || 0;
+        const { moments, now } = await look();
+        const running = moments.filter((moment) => moment.rings && moment.endsAt > now).map((moment) => moment.id);
+        let removed = 0;
+        for (const moment of moments) {
+          if (!running.includes(moment.id) && (await takeDown(moment.id))) removed += 1;
+        }
+        if (running.length > 0) return { removed, timersLeftRunning: running };
         return removed > 0 ? { removed } : { removed: 0, note: "No moment was on the glass." };
       },
     },

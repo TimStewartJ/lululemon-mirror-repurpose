@@ -12,17 +12,19 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Keeps the Mirror as loud as its owner wants it, and plays its chime. The
- * volume is put on Android's own media volume, through which films, casts
- * and the chime all pass, so that nothing plays past it.
+ * Keeps the Mirror as loud as its owner wants it, and plays its
+ * sounds. The volume is put on Android's own media volume, through which
+ * films, casts and those sounds all pass, so that nothing plays past it.
  */
 public final class SoundManager {
     /** How long after it is asked for the chime may still be heard: Android is slow to begin, and rooms echo. */
     static final long CHIME_HEARD_MS = 1_200L;
+    /** The same for one ring of a timer. */
+    static final long RING_HEARD_MS = 1_800L;
 
     private static final String TAG = "SoundManager";
     private static final int STREAM = AudioManager.STREAM_MUSIC;
-    private static final int CHIME_RATE = 48_000;
+    private static final int CLIP_RATE = 48_000;
     /** The night begins and ends within this of its time. */
     private static final long CHECK_INTERVAL_MS = 30_000L;
     private static volatile SoundManager instance;
@@ -38,10 +40,11 @@ public final class SoundManager {
             handler.postDelayed(this, CHECK_INTERVAL_MS);
         }
     };
-    /** Made for the first chime and kept: making it takes longer than playing it may wait. */
-    private AudioTrack track;
+    private final Clip chime = new Clip(Chime::samples);
+    private final Clip ring = new Clip(Chime::ring);
     private boolean started;
     private int chimes;
+    private int rings;
 
     private SoundManager(Context context) {
         this.context = context.getApplicationContext();
@@ -117,6 +120,7 @@ public final class SoundManager {
         return level.toJson()
                 .put("inForce", level.inForce(now, minuteOfDay(now)))
                 .put("chimes", chimes)
+                .put("rings", rings)
                 .put("nightLimitHolds", level.limited(now, minuteOfDay(now)))
                 .put("system", new JSONObject()
                         .put("step", audio.getStreamVolume(STREAM))
@@ -149,15 +153,60 @@ public final class SoundManager {
      * @return whether it plays
      */
     synchronized boolean chime(boolean asked) {
-        if ((!asked && !configStore.getSoundLevel().chime) || inForce() == 0) {
+        if ((!asked && !configStore.getSoundLevel().chime) || !play(chime)) {
+            return false;
+        }
+        chimes++;
+        return true;
+    }
+
+    /**
+     * Rings once for a timer that has run out. Whoever set it wants to hear
+     * it, so this does not ask whether the chime is switched on.
+     *
+     * @return whether it plays
+     */
+    synchronized boolean ring() {
+        if (!play(ring)) {
+            return false;
+        }
+        rings++;
+        return true;
+    }
+
+    private boolean play(Clip clip) {
+        if (inForce() == 0) {
             return false;
         }
         apply();
         try {
+            clip.play();
+            return true;
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "A sound could not be played", unavailable);
+            clip.release();
+            return false;
+        }
+    }
+
+    /** One of the Mirror's own sounds. Made when it is first played and kept: making it takes longer than playing it may wait. */
+    private static final class Clip {
+        interface Source {
+            short[] samples(int rate);
+        }
+
+        private final Source source;
+        private AudioTrack track;
+
+        Clip(Source source) {
+            this.source = source;
+        }
+
+        void play() {
             if (track == null) {
-                short[] sound = Chime.samples(CHIME_RATE);
+                short[] sound = source.samples(CLIP_RATE);
                 AudioTrack made = new AudioTrack(
-                        STREAM, CHIME_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                        STREAM, CLIP_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
                         sound.length * 2, AudioTrack.MODE_STATIC);
                 if (made.write(sound, 0, sound.length) != sound.length) {
                     made.release();
@@ -169,15 +218,13 @@ public final class SoundManager {
                 track.reloadStaticData();
             }
             track.play();
-            chimes++;
-            return true;
-        } catch (RuntimeException unavailable) {
-            Log.w(TAG, "The chime could not be played", unavailable);
+        }
+
+        void release() {
             if (track != null) {
                 track.release();
                 track = null;
             }
-            return false;
         }
     }
 

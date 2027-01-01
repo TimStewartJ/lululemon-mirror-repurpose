@@ -26,16 +26,17 @@ test("show_moment puts words on the glass for about a minute, and leaves the pla
   assert.equal((await fetchState(tools.mirror, clock)).snapshot.moments, undefined);
 });
 
-test("a countdown runs to its instant and stays a little longer", async (t) => {
+test("a countdown runs to its instant and rings there, unless it is only to be looked at", async (t) => {
   const tools = await startTools(t);
   const { use, fake, clock } = tools;
   const answer = await use("show_moment", { kind: "countdown", countdownSeconds: 600, title: "Tea", id: "tea", seconds: 60 }, await turnWithState(tools));
-  assert.deepEqual(answer, { showing: "tea", kind: "countdown", leavesIn: "620 s", runsOutIn: "600 s" });
-  // It stays until it has run out and a little longer: seconds that would end it sooner are not passed on.
-  assert.deepEqual(posted(fake)[0], { kind: "countdown", id: "tea", title: "Tea", endsAt: clock.now() + 600_000 });
+  assert.deepEqual(answer, { showing: "tea", kind: "countdown", leavesIn: "660 s", runsOutIn: "600 s" });
+  // It stays until it has rung: seconds that would end it sooner are not passed on.
+  assert.deepEqual(posted(fake)[0], { kind: "countdown", id: "tea", title: "Tea", endsAt: clock.now() + 600_000, rings: true });
   // To a time of day, as the model writes one.
-  const until = await use("show_moment", { kind: "countdown", countdownTo: "2026-10-03T08:00:00-07:00", title: "Leave" }, await turnWithState(tools));
+  const until = await use("show_moment", { kind: "countdown", countdownTo: "2026-10-03T08:00:00-07:00", title: "Eight", rings: false }, await turnWithState(tools));
   assert.equal(until.runsOutIn, "2880 s");
+  assert.ok(!("rings" in posted(fake)[1]));
   assert.match((await use("show_moment", { kind: "countdown" })).error, /needs countdownSeconds or countdownTo/);
   assert.match((await use("show_moment", { kind: "countdown", countdownSeconds: 60, countdownTo: "2026-10-03T08:00:00-07:00" })).error, /one of them/);
   assert.match((await use("show_moment", { kind: "countdown", countdownTo: "eight" })).error, /ISO time with its UTC offset/);
@@ -91,9 +92,34 @@ test("a dark display is told, and a Mirror Home without moments says so", async 
   const { use, fake } = await startTools(t);
   fake.state.automation.sleeping = true;
   assert.equal((await use("show_moment", { kind: "text", text: "Hello" })).note, "The display is dark, so nobody sees it yet.");
+  // A timer needs nobody to see it: it lights the display when it is over.
+  assert.equal((await use("show_moment", { kind: "countdown", countdownSeconds: 300 })).note, undefined);
   fake.state.moments = null;
   assert.match((await use("show_moment", { kind: "text", text: "Hello" })).error, /cannot show moments yet.*Answer in words/);
   assert.deepEqual(await use("end_moment", { id: "all" }), { removed: 0, note: "No moment was on the glass." });
+});
+
+test("a Mirror Home that cannot ring yet is given a reminder as well", async (t) => {
+  const { use, mirror } = await startTools(t);
+  const call = mirror.call.bind(mirror);
+  t.mock.method(mirror, "call", async (...args) => {
+    const answer = await call(...args);
+    if (answer.moment) delete answer.moment.rings;
+    return answer;
+  });
+  assert.match((await use("show_moment", { kind: "countdown", countdownSeconds: 300 })).note, /cannot ring yet: add a reminder/);
+  assert.equal((await use("show_moment", { kind: "countdown", countdownSeconds: 300, rings: false })).note, undefined);
+});
+
+test("clearing the glass leaves the timers that are still running", async (t) => {
+  const { use, fake, clock } = await startTools(t);
+  await use("show_moment", { kind: "countdown", countdownSeconds: 10, id: "egg" });
+  await use("show_moment", { kind: "countdown", countdownSeconds: 300, id: "tea" });
+  await use("show_moment", { kind: "countdown", countdownSeconds: 300, id: "seven", rings: false });
+  await use("show_moment", { kind: "text", text: "Hello", id: "hello" });
+  await clock.advance(15_000);
+  assert.deepEqual(await use("end_moment", { id: "all" }), { removed: 3, timersLeftRunning: ["tea"] });
+  assert.deepEqual(fake.state.moments.map((moment) => moment.id), ["tea"]);
 });
 
 test("end_moment takes one moment down, or all of them", async (t) => {
@@ -113,14 +139,16 @@ test("the state tells of each moment what the model needs to speak of it", () =>
   const now = 1_000_000;
   const document = {
     moments: [
-      { id: "tea", kind: "countdown", title: "Tea", endsAt: now + 90_000, until: now + 110_000 },
+      { id: "tea", kind: "countdown", title: "Tea", endsAt: now + 90_000, until: now + 150_000, rings: true },
+      { id: "egg", kind: "countdown", endsAt: now - 12_000, until: now + 48_000, rings: true },
       { id: "m2", kind: "text", text: "A sentence that is a good deal longer than forty characters", until: now + 30_400 },
       { id: "gone", kind: "text", text: "Over", until: now },
       { id: "art", kind: "drawing", until: now + 5_000 },
     ],
   };
   assert.deepEqual(describeMoments(document, now), [
-    { id: "tea", kind: "countdown", shows: "Tea", runsOutIn: "90 s", leavesIn: "110 s" },
+    { id: "tea", kind: "countdown", shows: "Tea", runsOutIn: "90 s", rings: true, leavesIn: "150 s" },
+    { id: "egg", kind: "countdown", ranOut: "12 s ago", rings: true, leavesIn: "48 s" },
     { id: "m2", kind: "text", shows: "A sentence that is a good deal longer...", leavesIn: "30 s" },
     { id: "art", kind: "drawing", leavesIn: "5 s" },
   ]);

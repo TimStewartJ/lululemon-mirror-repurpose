@@ -29,8 +29,6 @@ import { talkTools } from "./tools/talk.js";
  * @property {string[]} [settled] What a result holds when the call did what it was asked and there is nothing to tell
  *   about it. Only a tool that names these can bring the line that ends the turn, and only with a result that holds
  *   nothing else; see {@link closingOf}.
- * @property {(args: any) => boolean} [halfOf] True for a call that, made alone, is seldom all there is to do, so that
- *   the line it brings does not end the turn.
  * @property {boolean} [closes] True when a call takes that line; see {@link withClosing}.
  * @property {(args: any, turn: Turn) => Promise<object>} handler
  */
@@ -146,7 +144,7 @@ export function withClosing(tool) {
 export function closingOf(tool, args, result, turn, calls) {
   if (!tool.closes || typeof args?.closing !== "string" || result.changed === false) return "";
   if (Object.keys(result).some((field) => !tool.settled?.includes(field))) return "";
-  if (calls > 1 || turn.changes > 1 || turn.severalAsked || tool.halfOf?.(args)) return "";
+  if (calls > 1 || turn.changes > 1 || turn.severalAsked) return "";
   return oneLine(args.closing);
 }
 

@@ -1455,7 +1455,13 @@ def check_moments(ctx: Context) -> None:
             if api.expect("DELETE", "/api/v1/moments")["removed"] != len(full):
                 raise CheckFailed("Clearing the glass did not remove the moments it showed")
             wait_for("the glass to be clear of moments", lambda: glass()["moments"] == [], timeout=15)
-            # Two that cannot both be on the glass at any size: the older leaves for the newer, and the Mirror is told.
+            # Two lists that cannot both be on the glass at any size: the older leaves for the newer, and the Mirror
+            # is told. The timer is older than both and stays, for somebody relies on it.
+            now = api.expect("GET", "/api/v1/moments")["now"]
+            api.expect(
+                "POST", "/api/v1/moments",
+                {"id": "oven", "kind": "countdown", "title": "Oven", "endsAt": now + 600_000, "rings": True}, status=201,
+            )
             rows = [{"text": f"Row {number} of a list that is much too long for this glass"} for number in range(1, 9)]
             for title in ("First", "Second"):
                 api.expect(
@@ -1465,8 +1471,8 @@ def check_moments(ctx: Context) -> None:
                 time.sleep(1.5)
             wait_for(
                 "the first long list to have left for the second, on the glass and in the Mirror's list",
-                lambda: [moment["id"] for moment in api.expect("GET", "/api/v1/moments")["moments"]] == ["second"]
-                and [moment["text"][:6] for moment in glass()["moments"]] == ["Second"],
+                lambda: [moment["id"] for moment in api.expect("GET", "/api/v1/moments")["moments"]] == ["oven", "second"]
+                and [moment["text"][:4] for moment in glass()["moments"]] == ["Oven", "Seco"],
                 timeout=20,
             )
             time.sleep(1.0)
@@ -3682,6 +3688,53 @@ def check_restart(ctx: Context) -> None:
     )
 
 
+def check_timers(ctx: Context) -> None:
+    """A timer outlives Mirror Home, and rings on a display that was told to stay dark."""
+    api = ctx.api
+    first = api.expect("GET", "/api/v1/sound")
+    before = wait_past_start(ctx)
+    ctx.set_automation(enabled=False)
+
+    def rings() -> int:
+        return api.expect("GET", "/api/v1/sound")["rings"]
+
+    def listed() -> list[str]:
+        return [moment["id"] for moment in api.expect("GET", "/api/v1/moments")["moments"]]
+
+    try:
+        # As at night, and with the chime off: that is for turns to speak, and a timer does not ask it.
+        api.expect("PUT", "/api/v1/sound", {"volume": 1, "chime": False, "muted": False})
+        now = api.expect("GET", "/api/v1/moments")["now"]
+        ends = now + 60_000
+        api.expect("POST", "/api/v1/moments", {"id": "words", "kind": "text", "text": "Not kept", "seconds": 600}, status=201)
+        put = api.expect("POST", "/api/v1/moments", {"id": "tea", "kind": "countdown", "title": "Tea", "endsAt": ends, "rings": True}, status=201)
+        require(put["moment"]["until"] == ends + 60_000, f"The timer does not stay until it has rung: {describe(put)}")
+        ctx.restart_home()
+        wait_for_run(ctx, before["process"]["runId"] + 1)
+        ctx.wait_dashboard()
+        require(listed() == ["tea"], f"After a restart the Mirror has {listed()}, not the timer alone")
+        api.expect("POST", "/api/v1/automation/sleep", {})
+        ctx.wait_peak("dark", lambda peak: peak <= BLACK_PEAK, "timer-dark")
+        require(rings() == 0 and asleep(ctx), "The Mirror rings or is lit before the timer's time")
+        require(ctx.device_now() < ends, "This host was too slow to see the timer run out")
+        wait_for("the timer to ring", lambda: rings() == 1, timeout=(ends - ctx.device_now()) / 1000 + 5)
+        late = ctx.device_now() - ends
+        require(0 <= late < 3_000, f"The timer rang {late} ms after its end")
+        require(not asleep(ctx), "The timer rang and the display stayed dark")
+        ctx.wait_peak("lit for the timer", lambda peak: peak >= MINIMUM_AWAKE_PEAK, "timer-rings")
+        wait_for("it to go on ringing", lambda: rings() >= 3, timeout=12)
+        api.expect("DELETE", "/api/v1/moments/tea")
+        heard = rings()
+        time.sleep(6)
+        require(rings() == heard, "A timer that was taken down rings on")
+        wait_for("the display to go dark again by itself", lambda: asleep(ctx), timeout=70)
+    finally:
+        api.call("DELETE", "/api/v1/moments")
+        api.expect("PUT", "/api/v1/sound", {"volume": first["volume"], "chime": first["chime"], "muted": first["muted"]})
+        ctx.set_automation(enabled=False)
+    ctx.wait_lit("timer-over")
+
+
 def check_quick_restart(ctx: Context) -> None:
     before = wait_past_start(ctx)
     first = before["process"]["runId"]
@@ -4010,7 +4063,28 @@ def check_chime(ctx: Context) -> None:
                     timeout=5,
                 )
             require(chimes() == first["chimes"] + 2, "The Mirror chimed for a command said in one breath")
+
+            # Whoever speaks to the Mirror has heard its timer. It is silent from there on, and shows on.
+            def rings() -> int:
+                return ctx.api.expect("GET", "/api/v1/sound")["rings"]
+
+            light_is(ctx, "off", "The light goes out after a command", timeout=VOICE_FOLLOW_UP_SECONDS + 2)
+            rung = rings()
+            ctx.api.expect(
+                "POST", "/api/v1/moments",
+                {"id": "tea", "kind": "countdown", "endsAt": ctx.device_now() + 2_000, "rings": True}, status=201,
+            )
+            wait_for("the timer to ring twice", lambda: rings() == rung + 2, timeout=12)
+            light_is(ctx, "off", "The ring is not taken for somebody speaking", timeout=1)
+            say(ctx, "mirror")
+            light_is(ctx, "waiting", "Called while a timer rings, the Mirror listens", timeout=2)
+            light_is(ctx, "off", "Nobody having spoken, the light goes out", timeout=VOICE_FOLLOW_UP_SECONDS + 4)
+            time.sleep(5)
+            require(rings() == rung + 2, "The timer rang on though somebody had called the Mirror")
+            shown = ctx.api.expect("GET", "/api/v1/moments")["moments"]
+            require([moment["id"] for moment in shown] == ["tea"], f"The timer that was heard no longer shows: {describe(shown)}")
         finally:
+            ctx.api.call("DELETE", "/api/v1/moments")
             ctx.api.expect("PUT", "/api/v1/sound", {"chime": first["chime"], "volume": first["volume"]})
             ctx.set_automation(enabled=False)
 
@@ -4229,6 +4303,7 @@ EMULATOR_CHECKS: list[tuple[str, str, Callable[[Context], None], bool]] = [
     ("wakes-display", "A display that Android put to sleep is woken again", check_wakes_display, False),
     ("cold-start", "Starting Home never lights the whole screen", check_cold_start, False),
     ("restart", "A stopped process is recorded and Home comes back paired", check_restart, False),
+    ("timers", "A timer outlives a restart, rings on time, lights a display that was told to sleep and leaves it dark again", check_timers, False),
     ("quick-restart", "A process stopped while starting is counted, not reported as the previous run", check_quick_restart, False),
     ("reboot", "After a reboot the dashboard appears by itself with its settings", check_reboot, True),
     ("voice-returns", "After the restarts voice listens again by itself; switched off, nothing remains", check_voice_returns, False),

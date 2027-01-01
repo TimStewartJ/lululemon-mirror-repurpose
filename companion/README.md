@@ -332,7 +332,7 @@ access.
 | `set_name` | Gives the mirror the name it shows on the glass and in the controls, without changing the wake phrase. |
 | `set_wake_phrase` | Reads or changes the complete phrase people say first: a custom phrase, or the default "hey" plus the selected character's name ("hey mirror" without one). Changes only when asked, leaves the voice switch alone, and reports the new phrase. |
 | `habits` | Tells and changes what the companion does unasked: the greeting, the morning briefing, the reminder cards, the tidying and how often, and the quiet hours. "Stop greeting me", "nothing by yourself after nine at night". |
-| `board_add`, `board_update`, `board_remove` | Notes, to-dos and reminders on the board. A timer is a reminder. A hidden board is shown for a new item, at a free place if another widget has taken its own. |
+| `board_add`, `board_update`, `board_remove` | Notes, to-dos and reminders on the board. A hidden board is shown for a new item, at a free place if another widget has taken its own. |
 | `present` | Answers with a card when the answer is a list or has several parts: "what's on my list?", "what's the forecast?". |
 | `briefing` | Answers a greeting or "what did I miss?" with the briefing. |
 | `say` | Shows a line when it greets. In a conversation its answer is the line or the card, and it has no other. |
@@ -346,8 +346,8 @@ happened, so it is used only for one simple act whose result has nothing to
 tell. Each tool names the fields its result holds in that case (`settled`);
 with any other field in it, such as a note or a darkening that stays, the
 model reads the result first and then answers. It also does so when it makes
-more than one call, when the request may be several ("brighter, add milk"),
-and for a countdown, since a timer is a reminder as well. Programs on the network and what the companion does by
+more than one call, and when the request may be several ("brighter, add milk").
+Programs on the network and what the companion does by
 itself do not have this argument.
 
 A request within two minutes of the last one continues the same
@@ -391,11 +391,13 @@ on a slight dark backing, for the film or photo behind it. A height or a
 side is passed on only when a person asked for one.
 
 A moment stays 45 seconds if nothing is said (a list 90, a chart 60), six
-hours at most, and a countdown until 20 seconds after it has run out.
+hours at most, a countdown until 20 seconds after it has run out, and one
+that rings until a minute after.
 Showing the same `id` again replaces a moment where it stands. The glass
-holds six at once. None is kept across a restart of Mirror Home: a timer is
-therefore both a reminder on the board, which is announced when due and
-survives, and a countdown to the same instant. The state the model reads
+holds six at once. A timer is a countdown that rings, which a countdown
+does unless the model says otherwise. Ringing it, lighting the display for it
+and keeping it across a restart are the mirror's own doing (`TimerBell.java`),
+so that it is on time and needs no companion. The state the model reads
 lists what is showing, so that "stop the timer" or "take that down" has
 something to name.
 

@@ -507,7 +507,6 @@ test("a closing line ends the turn only for one simple call that did what it was
     schema: z.object({ name: z.string() }),
     changes: true,
     settled: ["name", "changed"],
-    halfOf: ({ name }) => name === "Half",
     handler: async ({ name }) => (name === "" ? { error: "A name has letters." } : { name, ...{ Bo: { note: "That is the name already." }, Al: { changed: false }, Di: { alsoCalled: "Diana" } }[name] }),
   });
   const list = [withClosing({ ...tools[0], settled: ["power"] }), named, tools[1]];
@@ -531,7 +530,6 @@ test("a closing line ends the turn only for one simple call that did what it was
     ["it has something to tell", [name("Bo")]],
     ["nothing changed", [name("Al")]],
     ["the result has a field that nobody called settled", [name("Di")]],
-    ["it is half of something", [name("Half")]],
     ["the line is empty", [name("Ada", "  ")]],
     ["two things were asked for", [power], { severalAsked: true }],
   ]) {
@@ -548,14 +546,13 @@ test("only tools of a conversation that say what a settled result holds take a c
   const settles = (name, result, args = {}) =>
     closingOf(withClosing(all.find((tool) => tool.name === name)), { ...args, closing: "Done." }, result, newTurn("conversation"), 1) === "Done.";
   assert.ok(settles("board_add", { added: {} }) && settles("set_brightness", { wakeBrightness: 200, was: 150, changed: true }) && settles("set_power", { power: "asleep" }));
-  assert.ok(settles("set_background", { showing: {} }) && settles("show_moment", { showing: "a", kind: "text", leavesIn: "45 s" }, { kind: "text" }));
+  assert.ok(settles("set_background", { showing: {} }) && settles("show_moment", { showing: "a", kind: "countdown", leavesIn: "85 s", runsOutIn: "25 s" }));
   for (const [name, result, args] of [
     ["set_background", { background: "film", darkenedBy: "0%" }],
     ["set_weather", { weather: "on", place: "Portland", units: "celsius", changed: true, forecast: "It is being fetched." }],
     ["set_weather", { weather: "off", place: "Portland", units: "celsius", changed: true, otherPlacesOfThatName: ["Portland, Maine"] }],
     ["set_brightness", { wakeBrightness: 200, changed: false }],
     ["board_add", { added: {}, boardMoved: "down" }],
-    ["show_moment", { showing: "a", kind: "countdown", leavesIn: "45 s", runsOutIn: "25 s" }, { kind: "countdown" }],
     ["set_power", { error: "no" }],
   ]) assert.ok(!settles(name, result, args), `${name} ${JSON.stringify(result)}`);
   const takes = (list) => list.filter((tool) => "closing" in tool.schema.toJSONSchema().properties).map((tool) => tool.name);

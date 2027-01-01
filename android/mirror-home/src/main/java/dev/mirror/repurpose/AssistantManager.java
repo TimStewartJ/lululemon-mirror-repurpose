@@ -295,6 +295,11 @@ public final class AssistantManager {
         return "";
     }
 
+    /** Whether an answer is being said aloud. Any thread. */
+    boolean speaking() {
+        return speaker.speaking();
+    }
+
     /** Stops saying an answer at once, for something newer: nothing follows it. Any thread. */
     void hush() {
         speaker.drop();
