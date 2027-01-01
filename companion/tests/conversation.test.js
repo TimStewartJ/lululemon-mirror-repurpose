@@ -37,23 +37,6 @@ test("each turn moves the 120 seconds on", async (t) => {
   assert.equal(brain.ended, 1);
 });
 
-test("overheard talk does not keep a conversation open", async (t) => {
-  const { ask, say, brain, clock } = await startCompanion(t, [
-    { text: "The clock is showing." },
-    { calls: [{ tool: "ignore", args: { reason: "talk" } }] },
-    { calls: [{ tool: "ignore", args: { reason: "talk, also at a second look" } }] },
-    { text: "Bigger than what?" },
-  ]);
-  await ask("show the clock");
-  await clock.advance(100_000);
-  await say(speech("and then she said no"), { addressed: "window" });
-  assert.equal(brain.runs[1].fresh, false, "it is heard within the conversation");
-  await clock.advance(20_000);
-  assert.equal(brain.ended, 1, "but the 120 seconds still count from the last real turn");
-  await ask("make it bigger");
-  assert.equal(brain.runs[3].fresh, true);
-});
-
 test("an answer to a question arrives in the conversation that asked", async (t) => {
   const { say, brain } = await startCompanion(t, [
     { text: "Which film: the flowers or the seasons?" },
@@ -64,7 +47,7 @@ test("an answer to a question arrives in the conversation that asked", async (t)
   const second = (await say(speech("the flowers"), { addressed: "follow-up", id: "utt-2" })).body;
   assert.equal(second.reply, "The flowers are on.");
   assert.equal(brain.runs[1].fresh, false);
-  assert.match(brain.runs[1].prompt, /You asked: "Which film: the flowers or the seasons\?"/);
+  assert.match(brain.runs[1].prompt, /You last asked: "Which film: the flowers or the seasons\?"/);
 });
 
 test("a session is asked for while the words are still being transcribed", async (t) => {
@@ -106,10 +89,4 @@ test("what the mirror is asked to remember is in the instructions of the next co
   await clock.advance(121_000);
   await ask("hello");
   assert.match(brain.runs[3].system, /- Nothing yet\.$/);
-});
-
-test("typed words are marked as certainly meant for the mirror", async (t) => {
-  const { ask, brain } = await startCompanion(t, [{ text: "Hello." }]);
-  await ask("hello mirror");
-  assert.match(brain.runs[0].prompt, /^Typed to you in the phone controls, so certainly meant for you:\n"hello mirror"/);
 });

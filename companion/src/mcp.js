@@ -47,7 +47,6 @@ export const KEPT_BACK = {
   say: "It speaks as the assistant in its own turn; programs get a say of their own, which shows a notice.",
   briefing: "It makes a card the answer of the assistant's turn; a program reads the state and shows what it likes.",
   present: "It makes a card the answer of the assistant's turn; programs give rows to say.",
-  ignore: "It ends a turn of the assistant silently.",
   remember: "What the household told the mirror goes into every conversation; a program is not to write there.",
   forget: "As remember.",
   habits: "What the companion does unasked is for its owner to say.",
@@ -242,8 +241,6 @@ export function createMcp({ tools, mirror, queue, clock, version, log = () => {}
     const started = clock.now();
     const seen = fromAssistant.has(tool.name) && tool.changes ? await stateNow() : { state: null, at: 0 };
     const turn = newTurn("conversation", seen.state, seen.at);
-    // Nothing a program sends was overheard.
-    turn.certain = true;
     const result = await runTool(tool, args, turn, logged);
     // get_state read everything afresh, and that serves the next call as well.
     if (turn.state && turn.state !== seen.state) known = { state: turn.state, at: turn.stateAt };

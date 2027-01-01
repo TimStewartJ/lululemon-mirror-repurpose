@@ -41,10 +41,6 @@ import { talkTools } from "./tools/talk.js";
  * @typedef {Object} Turn
  * @property {"conversation"|"greeting"|"tend"} kind
  * @property {string[]} acted Names of the tools that ran, in order.
- * @property {string|null} ignored The reason given to the ignore tool, if it ran.
- * @property {Promise<boolean>} [meant] Settles when it is known whether the words were for the mirror; no tool runs before
- *   that, and none if they were not.
- * @property {boolean} [certain] True when the words were surely meant for the mirror: typed, or begun with its name.
  * @property {string} [words] What the person said or typed.
  * @property {boolean} [severalAsked] Whether the request seems to ask for more than one thing.
  * @property {string} closing The line that came with the call that ended the turn, or "".
@@ -65,7 +61,7 @@ import { talkTools } from "./tools/talk.js";
 
 /** @returns {Turn} */
 export function newTurn(kind, state = null, stateAt = 0) {
-  return { kind, acted: [], ignored: null, closing: "", closed: false, changes: 0, state, stateAt };
+  return { kind, acted: [], closing: "", closed: false, changes: 0, state, stateAt };
 }
 
 // In a conversation the answer itself is the line on the glass. Given the say
@@ -198,7 +194,6 @@ export async function runTool(tool, args, turn, log = () => {}) {
 }
 
 async function runOne(tool, args, turn, log) {
-  if (turn.meant && !(await turn.meant)) return { error: "These words were not meant for you. Do nothing more." };
   if (turn.closed) return { error: "This request is over. Do nothing more." };
   turn.acted.push(tool.name);
   if (turn.kind === "tend" && tool.changes && turn.changes >= 1) {

@@ -279,20 +279,17 @@ to play need an address, which nobody dictates.
    to the companion. If you paused after the name, the sound of the name is
    put in front of the request and the pause is left out, so that the
    companion can check for itself that the Mirror was called.
-4. The companion transcribes it and looks for the name in the words. If the
-   name is there, the words are shown on the glass and always answered. If
-   it is not, the model is asked separately whether they were said to the
-   Mirror or to people. The words are shown once it is known that they were
-   for the Mirror, and nothing is changed before that. Talk between people
-   is let pass, and an open conversation goes on as if it had not been said.
-   For four seconds the glass then shows the words with **I thought that
-   wasn't for me**, without saying it aloud, so that nobody who did mean the
-   Mirror is left waiting.
+4. The companion transcribes it, and the glass shows the words. Whatever
+   they are, they are answered: nobody and nothing decides whether they were
+   meant for the Mirror.
    The model that answers has tools for the Mirror, may use several of them,
    and may look at a picture of the glass.
 5. The companion's answer comes back and is shown. What is said next, within
    eight seconds or ten after a question, goes to the companion as well, name
-   or no name. It is checked in the same way unless it answers a question.
+   or no name, and is answered in the same way. So while the light is on, talk
+   in the room gets an answer too. "Stop", "never mind", "that's all", "thank
+   you" or "bye" ends the conversation at once, silence ends it, and after ten
+   requests in a row without the name it is over as well.
 
 From the last word to the answer takes about three to four seconds with the
 companion in this repository: one for the Mirror to be sure that you have
@@ -308,10 +305,10 @@ With it switched on:
 - **The sound of each request** goes to the companion, over your own
   network and nowhere else: from a second before the name to half a
   second after you stop. Talk that does not begin with the Mirror's name is
-  not sent, except in the seconds after an answer in which the light is on. The recogniser can take other talk for its name, about as often
-  as it would otherwise have shown **Didn't catch that**; that stretch is
-  then sent too, and the companion is told to drop what was not meant for
-  the Mirror.
+  not sent, except in the seconds after an answer in which the light is on. The recogniser can take other
+  talk for its name, about as often as it would otherwise have shown **Didn't
+  catch that**; that stretch is then sent too, and gets one answer. The Mirror
+  does not go on listening after it.
 - **What the companion does with it** is the companion's business, and the
   one in this repository says so in its [README](../companion/README.md):
   the sound is transcribed on your computer, which keeps the last twenty
@@ -435,7 +432,7 @@ also is. All are answered with:
 |---|---|
 | `heard` | What was understood, for **Asked lately**. |
 | `reply` | The line to show, at most 200 characters; longer is cut. Empty shows nothing. |
-| `ignored` | True if the request held nothing, or was not meant for the Mirror and nothing is to be shown of that. **One moment** goes away. |
+| `ignored` | True if nothing is to be shown: the request held no words. A companion of your own may also say so of words that it does not want to answer. **One moment** goes away. |
 | `listen` | True if the Mirror should go on listening after `reply`: what is said within the next eight seconds, or ten if `reply` ends in a question mark, is sent as a `follow-up`. With `ignored` and the `reason` `nothing-heard` it means that the name was said and nothing after it: the Mirror then shows **Listening** and waits for the request. |
 | `acted` | The names of what the companion did. If `set_power` is among them, a dark Mirror is not woken for the answer. |
 | `details` | Optional: up to five rows to show under `reply`, which is then their heading. Each is `{"label": "Weather", "text": "Clear, 31° later"}`: a label of at most 14 characters, which may be empty or left out, and a text of 1 to 90. More rows are dropped and longer ones cut. |
