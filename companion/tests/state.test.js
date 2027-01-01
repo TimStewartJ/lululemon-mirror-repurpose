@@ -32,7 +32,7 @@ test("the snapshot has the display, the widgets, the background, the board, the 
   assert.match(snapshot.layoutUnits, /thousandths of the screen.*0,0 is the top left/);
   assert.equal(snapshot.widgets.length, 16);
   assert.deepEqual(snapshot.widgets[0], { id: "clock", visible: true, x: 50, y: 52, w: 560, h: 150, align: "start" });
-  assert.equal(snapshot.background.mode, "video");
+  assert.equal(snapshot.background.mode, "film", "as set_background calls it");
   assert.deepEqual(snapshot.background.films, [
     { id: "546e5d02", name: "four-seasons-spatial-120s.mp4", showing: true },
     { id: "9c1f44e7", name: "luminous-flowers-spatial-180s.mp4" },
@@ -99,7 +99,7 @@ test("a part that cannot be read is left out, but no status means no state", asy
   const { mirror, clock, fake } = await startTools(t);
   fake.state.failing.set("/api/v1/background-videos", 500);
   const partial = await fetchState(mirror, clock);
-  assert.deepEqual(partial.snapshot.background, { mode: "video" });
+  assert.deepEqual(partial.snapshot.background, { mode: "film" });
   fake.state.failing.set("/api/v1/status", 500);
   await assert.rejects(fetchState(mirror, clock), MirrorUnreachable);
 });

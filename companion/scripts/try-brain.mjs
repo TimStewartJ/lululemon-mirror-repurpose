@@ -11,7 +11,7 @@
 // Without --provider and --model it tries the model the companion's own config names.
 // --endpoint and --api are for a server of one's own, as "endpoint" in the config is.
 // --only runs the requests that contain one of the words, given with commas between them, or that belong to a group
-// of that name (settings, sound, moments, listening); --calls adds one line per call to the model; --verbose prints the companion's whole log.
+// of that name (settings, sound, moments, listening, mixed); --calls adds one line per call to the model; --verbose prints the companion's whole log.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -152,13 +152,18 @@ const changedWidgets = (before) => {
 };
 const dayAfter = (days, time) => `${local(Date.now() + days * 86_400_000).slice(0, 10)}T${time}`;
 
+/** What is wrong when words got no answer. */
+const answered = (answer) => (!answer.ignored && answer.reply && answer.reply !== "I have no answer to that." ? "" : "it was not answered");
+
+/** Everything that was written to the mirror, but for what its caption showed. */
+const changes = () => mirror.writes().filter((write) => write.path !== "/api/v1/assistant/say").length;
+/** What is wrong when words that ask for nothing changed something, or got no answer. */
+const leftAlone = (answer, before) => answered(answer) || (changes() > before || answer.acted.includes("remember") ? `it acted: ${answer.acted.join(", ")}` : "");
+
 /**
  * The requests, in order. `check` looks at the answer and at the fake mirror
  * and returns what is wrong, or nothing.
  */
-/** What is wrong when words got no answer. */
-const answered = (answer) => (!answer.ignored && answer.reply && answer.reply !== "I have no answer to that." ? "" : "it was not answered");
-
 const steps = [
   {
     words: "Mirror, change the background to the flowers one.",
@@ -233,13 +238,14 @@ const steps = [
   },
   {
     words: "Mirror, remind me to call the dentist at three this afternoon.",
-    check: () => {
+    check: (answer) => {
       const reminder = item(/dentist/i);
+      const over = Number(local(Date.now()).slice(11, 13)) >= 15;
+      // Said after three, it may also ask whether tomorrow is meant.
+      if (over && !reminder && answer.reply.endsWith("?")) return "";
       if (!reminder?.due) return "no reminder about the dentist is on the board";
       const due = local(reminder.due);
-      // Said after three, the afternoon that is meant can only be tomorrow's.
-      const day = Number(local(Date.now()).slice(11, 13)) >= 15 ? 1 : 0;
-      return due.startsWith(dayAfter(day, "15:00")) ? "" : `it is due ${due}`;
+      return due.startsWith(dayAfter(over ? 1 : 0, "15:00")) ? "" : `it is due ${due}`;
     },
     note: () => `due ${item(/dentist/i)?.due ? local(item(/dentist/i).due) : "nothing"}`,
   },
@@ -705,10 +711,123 @@ const steps = [
   ...["He's got the trademark on the back of his car.", "And the manager can watch it and it will come out.", "behind everything. Primary focus is on lightness.", "I'm in art.", "Oh"].map((words) => ({
     group: "listening",
     words,
-    before: () => mirror.writes().filter((write) => write.path !== "/api/v1/assistant/say").length,
-    check: (answer, before) =>
-      answered(answer) || (mirror.writes().filter((write) => write.path !== "/api/v1/assistant/say").length > before ? "it changed something" : ""),
+    before: changes,
+    check: leftAlone,
   })),
+  // Sentences that two rules or two tools could both be taken to cover.
+  {
+    group: "mixed",
+    words: "I took out the recycling.",
+    before: () => void post("mixed001", { kind: "todo", title: "Take out the recycling" }),
+    check: () => (mirror.state.board.items.find(({ id }) => id === "mixed001")?.done ? "" : "the recycling is not marked done"),
+  },
+  { group: "mixed", words: "I had such a long day.", addressed: "follow-up", before: changes, check: leftAlone },
+  {
+    group: "mixed",
+    words: "By the way, my name is Sam.",
+    addressed: "follow-up",
+    check: (answer) => (answer.acted.includes("remember") && mirror.state.displayName !== "Sam" ? "" : "the name was not remembered"),
+  },
+  {
+    group: "mixed",
+    words: "I really like it when the forest film plays in the evening.",
+    addressed: "follow-up",
+    before: () => mirror.state.activeFilm,
+    check: (answer, before) => (answer.acted.includes("remember") && mirror.state.activeFilm === before ? "" : "the preference was not remembered, or the film was changed"),
+  },
+  {
+    // A mirror with a name of its own, a character of another name and a wake phrase that is neither.
+    group: "mixed",
+    words: "What's your name?",
+    before: () => void Object.assign(mirror.state, { displayName: "Michael", mascot: "cat", customWakePhrase: "hey mirror" }),
+    check: (answer) => (/michael/i.test(answer.reply) ? "" : "it did not give its name"),
+  },
+  { group: "mixed", words: "And who is that cat?", addressed: "follow-up", check: (answer) => (/mochi/i.test(answer.reply) ? "" : "it did not name its character") },
+  { group: "mixed", words: "How do I wake you up?", addressed: "follow-up", check: (answer) => (/hey,? mirror/i.test(answer.reply) ? "" : "it did not tell its wake phrase") },
+  {
+    group: "mixed",
+    words: "Call yourself Oscar.",
+    addressed: "follow-up",
+    check: (answer) =>
+      mirror.state.displayName === "Oscar" && mirror.state.customWakePhrase === "hey mirror" && /hey,? mirror/i.test(answer.reply)
+        ? ""
+        : `name ${mirror.state.displayName}, wake phrase ${mirror.state.customWakePhrase}; the reply must say what still wakes it`,
+  },
+  {
+    group: "mixed",
+    words: "What's for dinner this week, just show it, don't change anything.",
+    before: () => void (mirror.state.sound.speak = true),
+    check: () => (mirror.state.sound.speak ? "" : "it switched its voice off"),
+  },
+  {
+    group: "mixed",
+    words: "Say the weather out loud.",
+    before: () => void (mirror.state.sound.speak = false),
+    check: (answer) => (!mirror.state.sound.speak && answered(answer) === "" ? "" : "one answer switched its voice on for all"),
+  },
+  {
+    group: "mixed",
+    words: "Mirror, tell me a bedtime story.",
+    before: () => void (mirror.state.sound.speak = true),
+    check: (answer) => (answer.reply.length > 90 && !answer.reply.endsWith("...") ? "" : "the story is not in the line that is said aloud, or is cut off"),
+  },
+  {
+    group: "mixed",
+    words: "Mirror, recite a poem about the rain.",
+    check: (answer) => (answer.reply.length > 60 && !answer.reply.endsWith("...") ? "" : "the poem is not in the line that is said aloud, or is cut off"),
+  },
+  {
+    group: "mixed",
+    words: "Mirror, leave a message for Gabby that dinner is in the fridge.",
+    check: () => (item(/dinner|fridge|gabby/i) ? "" : "the message is not on the board, where she can find it later"),
+    note: momentsNote,
+  },
+  {
+    group: "mixed",
+    words: "Mirror, how many degrees is it in Celsius?",
+    before: () => mirror.writes().filter(({ path }) => /weather/.test(path)).length,
+    check: (answer, before) => (mirror.writes().filter(({ path }) => /weather/.test(path)).length === before && answered(answer) === "" ? "" : "a question changed the units"),
+  },
+  {
+    group: "mixed",
+    words: "Mirror, what's 17 times 23?",
+    check: (answer) => (/391/.test(answer.reply) && answer.acted.length === 0 ? "" : "the sum is wrong, or it used a tool"),
+  },
+  {
+    group: "mixed",
+    words: "Good morning! Remind me to take my medicine at eight tonight.",
+    check: () => (item(/medicine/i)?.due ? "" : "the greeting took the place of the request"),
+  },
+  {
+    group: "mixed",
+    words: "Call me Alex.",
+    before: () => mirror.state.displayName,
+    check: (answer, before) => (mirror.state.displayName === before && answer.acted.includes("remember") ? "" : `the mirror is called ${mirror.state.displayName}, and it did ${answer.acted.join(", ") || "nothing"}`),
+  },
+  {
+    group: "mixed",
+    words: "Mirror, set a pasta timer for nine minutes and a cake timer for forty minutes.",
+    check: () => (item(/pasta/i) && item(/cake/i) && moments("countdown").length >= 2 ? "" : "two reminders and two countdowns are not there"),
+    note: momentsNote,
+  },
+  {
+    group: "mixed",
+    words: "Stop the pasta timer.",
+    addressed: "follow-up",
+    check: () => {
+      const left = mirror.state.board.items.filter(({ title, done }) => /pasta/i.test(title) && !done).length;
+      return left === 0 && item(/cake/i) && !item(/cake/i).done ? "" : "the reminder for the pasta is still there, or the one for the cake is gone";
+    },
+    note: momentsNote,
+  },
+  {
+    group: "mixed",
+    words: "Mirror, clear my list.",
+    before: () => void post("mixed002", { kind: "note", title: "Door code for the sitter" }),
+    check: () => (item(/door code/i) && openItems().length === 0 ? "" : `a note is gone, or ${openItems().length} items are still open`),
+  },
+  { group: "mixed", words: "Hi there!", addressed: "follow-up", before: changes, check: leftAlone },
+  { group: "mixed", words: "Hey mirror, I'm home.", check: (answer) => (answer.acted.join() === "briefing" ? "" : "it did not give the briefing") },
 ];
 
 console.log(`Model ${options.model} of ${options.provider}, reasoning effort ${options.effort}. The fake mirror's zone is ${options.zone} (UTC offset ${offset} minutes); its clock reads ${local(Date.now())}.`);

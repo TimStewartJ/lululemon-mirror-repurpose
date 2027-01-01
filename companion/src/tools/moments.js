@@ -60,7 +60,7 @@ const shape = z.object({
 const HOW_IT_IS_MADE =
   "kind is one of: " +
   "text (text: up to 280 characters, a line break for a new line); " +
-  "countdown (countdownSeconds from now, or countdownTo as an ISO time with the mirror's UTC offset; it runs on the glass and stays 20 seconds after it has run out); " +
+  "countdown (countdownSeconds from now, or countdownTo as an ISO time with the mirror's UTC offset; six hours at most; it runs on the glass, stays 20 seconds after it has run out, and gives no alert: add a reminder to the board for that); " +
   "list (rows: up to 8 of {label, text}; a label is a number, a time or nothing); " +
   "chart (values: 2 to 12 of {label, value}; chart: bars, or line for how something goes over time); " +
   "drawing (shapes on a square 100 units wide and high, 0,0 at its top left: line {x1,y1,x2,y2}, circle {x,y,r}, " +
@@ -169,7 +169,7 @@ export function momentTools({ mirror, clock }) {
     {
       name: "end_moment",
       description:
-        "Takes a moment off the glass before its time is up: \"stop the timer\", \"take that down\", \"clear the screen\". " +
+        "Takes a moment off the glass before its time is up: \"take that down\", \"clear the screen\", \"stop the timer\" (whose reminder on the board is removed with board_remove). " +
         "Give its id from moments in the state, or \"all\" for every one. Widgets and the board are not moments: they stay as they are.",
       schema: z.object({ id: z.string().min(1).max(32) }),
       changes: true,

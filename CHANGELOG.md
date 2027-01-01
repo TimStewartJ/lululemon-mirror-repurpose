@@ -50,6 +50,14 @@
   - Transcribing a typical request takes about half as long, and Whisper no
     longer returns a sentence that nobody said.
   - A simple action is confirmed without a second call to the model.
+- What the assistant is told is shorter, and says which of two things a
+  request means where both seem to fit: one answer said aloud or all of them,
+  now or every day, a message to find later or words to see now, and its name,
+  its character or its wake phrase. A story is told whole in the answer, a
+  greeting with a request in it gets the request done, and "clear my list"
+  leaves the notes. In the state that agents read, `background.mode` is now
+  `film` or `color`, as `set_background` calls them, and `sound` has the voice
+  and the night limit.
 
 - Two messages that anyone on the network could send no longer end a program
   (both found by [@repairman29](https://github.com/repairman29)):

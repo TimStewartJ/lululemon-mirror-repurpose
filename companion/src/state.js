@@ -83,8 +83,7 @@ export function buildState({ status, layout, board, films, assistant = null, mom
   };
   // Only a Mirror Home that has a volume of its own is asked for it.
   if (status.sound) {
-    snapshot.sound = { volume: status.sound.inForce, chime: Boolean(status.sound.chime) };
-    if (typeof status.sound.speak === "boolean") snapshot.sound.speaksAnswers = status.sound.speak;
+    snapshot.sound = describeSound(status.sound);
   }
   if (typeof status.voice?.wakePhrase === "string") {
     snapshot.wakePhrase = status.voice.wakePhrase;
@@ -166,12 +165,14 @@ function describeStay(seconds) {
 }
 
 function describeBackground(layout, films) {
-  const seen = { mode: layout?.background?.mode ?? "unknown" };
+  // The kinds have the names that set_background gives them.
+  const mode = layout?.background?.mode ?? "unknown";
+  const seen = { mode: { video: "film", solid: "color" }[mode] ?? mode };
   if (seen.mode === "photo") seen.photo = layout.background.photo;
   if (!films) return seen;
   seen.films = (films.videos ?? []).map((video) => {
     const film = { id: shortId(video.id), name: video.name };
-    if (video.showing && seen.mode === "video") film.showing = true;
+    if (video.showing && mode === "video") film.showing = true;
     return film;
   });
   const schedule = films.schedule;

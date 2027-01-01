@@ -52,26 +52,19 @@ test("the model is told what was said and how the mirror stands, in the mirror's
   assert.equal(snapshot.now.utcOffset, "-07:00");
   assert.equal(snapshot.widgets.length, 16);
   assert.match(system, /You are the mirror/);
-  assert.match(system, /never more than 200/);
-  assert.match(system, /end with a question mark/);
+  assert.match(system, /At 200 it is cut off/);
+  assert.match(system, /ends with that question/);
   assert.match(system, /"palmer" is "calmer"/);
   assert.match(system, /Never say you did something that a tool refused/);
   assert.match(system, /What you remember about this household\n- Nothing yet\./);
   assert.match(system, /Everything you hear is said to you/);
   assert.equal(tools.length, 26);
   assert.ok(!tools.includes("say"), "the answer is the line; there is no second way to show one");
-  // Who the mirror is on the glass is part of how it stands, and it can be asked to be another.
+  // Who the mirror is on the glass is part of how it stands, and so is where its words stand.
   assert.deepEqual(snapshot.character, { now: "none", choices: ["Blink", "Wisp", "Mochi", "Lune"] });
-  assert.match(system, /"be the cat".*use set_character/);
-  // So is where its words stand.
   assert.equal(snapshot.answersAt, "bottom center");
-  assert.match(system, /"put your answers at the top".*use set_answer_place/);
-  // The standing settings can be asked for as well, and what cannot be changed is named.
   assert.equal(snapshot.name, "Mirror");
-  assert.match(system, /"use military time".*set_clock/);
-  assert.match(system, /Four things you cannot change.*the Wi-Fi/);
-  // It can put something on the glass for a while; with nothing showing, the state says nothing of it.
-  assert.match(system, /put a moment on the glass with show_moment/);
+  // With nothing showing for a while, the state says nothing of it.
   assert.equal(snapshot.moments, undefined);
 });
 
